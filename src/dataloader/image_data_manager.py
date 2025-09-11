@@ -1,0 +1,205 @@
+"""
+图像数据管理器
+专门处理预分割的图像数据集
+"""
+
+import torch
+import numpy as np
+from pathlib import Path
+from typing import Dict, Any, List, Optional, Union
+from torch.utils.data import DataLoader
+import logging
+from .base_data_manager import BaseDataManager
+from .image_dataset import ImageDataset
+
+logger = logging.getLogger(__name__)
+
+
+class ImageDataManager(BaseDataManager):
+    """图像数据管理器 - 预分割数据集"""
+
+    def __init__(self, config: Dict[str, Any]):
+        """初始化图像数据管理器
+
+        Args:
+            config: 数据配置，应包含图片相关配置
+        """
+        super().__init__(config)
+
+        # 优先使用data配置中的路径，如果没有则使用image配置
+        data_config = config.get("data", {})
+        self.image_config = config.get("image", {})
+
+        # 数据目录配置 - 支持基础目录或分别指定
+        base_data_dir = data_config.get("data_dir")
+        if base_data_dir:
+            # 使用基础目录，train/val/test作为子目录
+            base_path = Path(base_data_dir)
+            self.train_dir = base_path / "train"
+            self.val_dir = base_path / "val"
+            self.test_dir = base_path / "test"
+        else:
+            # 分别指定各个目录
+            self.train_dir = Path(
+                data_config.get(
+                    "train_dir", self.image_config.get("train_dir", "./data/train")
+                )
+            )
+            self.val_dir = Path(
+                data_config.get(
+                    "val_dir", self.image_config.get("val_dir", "./data/val")
+                )
+            )
+            self.test_dir = Path(
+                data_config.get(
+                    "test_dir", self.image_config.get("test_dir", "./data/test")
+                )
+            )
+
+        # 对应的掩码和流场目录（默认在各自分割目录下）
+        self.train_mask_dir = data_config.get(
+            "train_mask_dir", self.train_dir / "masks"
+        )
+        self.val_mask_dir = data_config.get("val_mask_dir", self.val_dir / "masks")
+        self.test_mask_dir = data_config.get("test_mask_dir", self.test_dir / "masks")
+
+        self.train_flow_dir = data_config.get(
+            "train_flow_dir", self.train_dir / "flows"
+        )
+        self.val_flow_dir = data_config.get("val_flow_dir", self.val_dir / "flows")
+        self.test_flow_dir = data_config.get("test_flow_dir", self.test_dir / "flows")
+
+        self.image_extensions = data_config.get(
+            "image_formats",
+            self.image_config.get(
+                "extensions", [".jpg", ".jpeg", ".png", ".tiff", ".tif"]
+            ),
+        )
+        self.label_suffix = data_config.get("label_suffix", "_mask")
+        self.label_type = data_config.get("label_type", "mask")
+
+        # 数据加载器配置
+        self.loader_config = config.get("loader", {})
+        self.batch_size = self.loader_config.get("batch_size", 8)
+        self.num_workers = self.loader_config.get("num_workers", 4)
+        self.shuffle = self.loader_config.get("shuffle", True)
+
+        # 数据变换配置
+        self.transform_config = config.get("transform", {})
+
+        # 初始化数据集
+        self._init_datasets()
+
+    def _init_datasets(self):
+        """初始化数据集"""
+        try:
+            # 使用预分割的目录
+            logger.info(
+                f"使用预分割数据目录 - 训练: {self.train_dir}, 验证: {self.val_dir}, 测试: {self.test_dir}"
+            )
+
+            logger.info(f"标签类型: {self.label_type}")
+
+            # 根据标签类型选择标签目录
+            if self.label_type == "flow_labels":
+                train_label_dir = self.train_flow_dir
+                val_label_dir = self.val_flow_dir
+                test_label_dir = self.test_flow_dir
+            else:  # mask
+                train_label_dir = self.train_mask_dir
+                val_label_dir = self.val_mask_dir
+                test_label_dir = self.test_mask_dir
+
+            train_dataset = ImageDataset(
+                data_dir=self.train_dir,
+                image_extensions=self.image_extensions,
+                label_dir=train_label_dir,
+                label_suffix=self.label_suffix,
+                label_type=self.label_type,
+                transform_config=self.transform_config,
+            )
+
+            val_dataset = ImageDataset(
+                data_dir=self.val_dir,
+                image_extensions=self.image_extensions,
+                label_dir=val_label_dir,
+                label_suffix=self.label_suffix,
+                label_type=self.label_type,
+                transform_config=self.transform_config,
+            )
+
+            test_dataset = ImageDataset(
+                data_dir=self.test_dir,
+                image_extensions=self.image_extensions,
+                label_dir=test_label_dir,
+                label_suffix=self.label_suffix,
+                label_type=self.label_type,
+                transform_config=self.transform_config,
+            )
+
+            # 创建数据加载器
+            self.train_loader = DataLoader(
+                train_dataset,
+                batch_size=self.batch_size,
+                shuffle=self.shuffle,
+                num_workers=self.num_workers,
+                pin_memory=True,
+            )
+
+            self.val_loader = DataLoader(
+                val_dataset,
+                batch_size=self.batch_size,
+                shuffle=False,
+                num_workers=self.num_workers,
+                pin_memory=True,
+            )
+
+            self.test_loader = DataLoader(
+                test_dataset,
+                batch_size=self.batch_size,
+                shuffle=False,
+                num_workers=self.num_workers,
+                pin_memory=True,
+            )
+
+            # 记录数据集信息
+            self.dataset_info = {
+                "train_samples": len(train_dataset),
+                "val_samples": len(val_dataset),
+                "test_samples": len(test_dataset),
+                "train_dir": str(self.train_dir),
+                "val_dir": str(self.val_dir),
+                "test_dir": str(self.test_dir),
+                "image_extensions": self.image_extensions,
+                "label_suffix": self.label_suffix,
+            }
+
+            logger.info(f"数据集初始化完成:")
+            logger.info(f"  训练样本: {len(train_dataset)}")
+            logger.info(f"  验证样本: {len(val_dataset)}")
+            logger.info(f"  测试样本: {len(test_dataset)}")
+
+        except Exception as e:
+            logger.error(f"数据集初始化失败: {e}")
+            raise
+
+    def create_train_loader(self) -> DataLoader:
+        """创建训练数据加载器"""
+        return self.train_loader
+
+    def create_val_loader(self) -> DataLoader:
+        """创建验证数据加载器"""
+        return self.val_loader
+
+    def create_test_loader(self) -> DataLoader:
+        """创建测试数据加载器"""
+        return self.test_loader
+
+    def get_data_stats(self) -> Dict[str, Any]:
+        """获取数据统计信息"""
+        stats = {
+            "train_samples": len(self.train_loader.dataset) if self.train_loader else 0,
+            "val_samples": len(self.val_loader.dataset) if self.val_loader else 0,
+            "test_samples": len(self.test_loader.dataset) if self.test_loader else 0,
+        }
+        return stats

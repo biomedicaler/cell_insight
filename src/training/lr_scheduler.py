@@ -1,0 +1,221 @@
+"""
+学习率调度器模块
+提供各种学习率调度策略
+"""
+
+import torch
+import torch.optim as optim
+from abc import ABC, abstractmethod
+from typing import Dict, Any, Optional, Union
+import logging
+
+logger = logging.getLogger(__name__)
+
+
+class BaseLRScheduler(ABC):
+    """学习率调度器基类"""
+
+    def __init__(self, optimizer: torch.optim.Optimizer, config: Dict[str, Any]):
+        """初始化学习率调度器
+
+        Args:
+            optimizer: 优化器
+            config: 调度器配置
+        """
+        self.optimizer = optimizer
+        self.config = config
+        self.scheduler = None
+        self._create_scheduler()
+
+    @abstractmethod
+    def _create_scheduler(self):
+        """创建具体的调度器"""
+        pass
+
+    def step(
+        self, epoch: Optional[int] = None, metrics: Optional[Dict[str, float]] = None
+    ):
+        """更新学习率
+
+        Args:
+            epoch: 当前epoch
+            metrics: 当前指标
+        """
+        if self.scheduler is not None:
+            if isinstance(self.scheduler, optim.lr_scheduler.ReduceLROnPlateau):
+                if metrics is not None and "loss" in metrics:
+                    self.scheduler.step(metrics["loss"])
+                else:
+                    logger.warning("ReduceLROnPlateau需要loss指标，但未提供")
+            else:
+                self.scheduler.step(epoch)
+
+    def get_lr(self) -> float:
+        """获取当前学习率"""
+        if self.scheduler is not None:
+            if hasattr(self.scheduler, "get_last_lr"):
+                return self.scheduler.get_last_lr()[0]
+            elif hasattr(self.scheduler, "get_lr"):
+                return self.scheduler.get_lr()[0]
+        return self.optimizer.param_groups[0]["lr"]
+
+    def state_dict(self) -> Dict[str, Any]:
+        """获取调度器状态"""
+        if self.scheduler is not None:
+            return self.scheduler.state_dict()
+        return {}
+
+    def load_state_dict(self, state_dict: Dict[str, Any]):
+        """加载调度器状态"""
+        if self.scheduler is not None:
+            self.scheduler.load_state_dict(state_dict)
+
+
+class StepLRScheduler(BaseLRScheduler):
+    """步长学习率调度器"""
+
+    def _create_scheduler(self):
+        """创建步长调度器"""
+        step_size = self.config.get("step_size", 30)
+        gamma = self.config.get("gamma", 0.1)
+
+        self.scheduler = optim.lr_scheduler.StepLR(
+            self.optimizer, step_size=step_size, gamma=gamma
+        )
+        logger.info(f"创建StepLR调度器: step_size={step_size}, gamma={gamma}")
+
+
+class MultiStepLRScheduler(BaseLRScheduler):
+    """多步长学习率调度器"""
+
+    def _create_scheduler(self):
+        """创建多步长调度器"""
+        milestones = self.config.get("milestones", [30, 60, 90])
+        gamma = self.config.get("gamma", 0.1)
+
+        self.scheduler = optim.lr_scheduler.MultiStepLR(
+            self.optimizer, milestones=milestones, gamma=gamma
+        )
+        logger.info(f"创建MultiStepLR调度器: milestones={milestones}, gamma={gamma}")
+
+
+class ExponentialLRScheduler(BaseLRScheduler):
+    """指数学习率调度器"""
+
+    def _create_scheduler(self):
+        """创建指数调度器"""
+        gamma = self.config.get("gamma", 0.95)
+
+        self.scheduler = optim.lr_scheduler.ExponentialLR(self.optimizer, gamma=gamma)
+        logger.info(f"创建ExponentialLR调度器: gamma={gamma}")
+
+
+class CosineAnnealingLRScheduler(BaseLRScheduler):
+    """余弦退火学习率调度器"""
+
+    def _create_scheduler(self):
+        """创建余弦退火调度器"""
+        T_max = self.config.get("T_max", 100)
+        eta_min = self.config.get("eta_min", 0)
+
+        self.scheduler = optim.lr_scheduler.CosineAnnealingLR(
+            self.optimizer, T_max=T_max, eta_min=eta_min
+        )
+        logger.info(f"创建CosineAnnealingLR调度器: T_max={T_max}, eta_min={eta_min}")
+
+
+class ReduceLROnPlateauScheduler(BaseLRScheduler):
+    """基于指标的学习率调度器"""
+
+    def _create_scheduler(self):
+        """创建ReduceLROnPlateau调度器"""
+        mode = self.config.get("mode", "min")
+        factor = self.config.get("factor", 0.1)
+        patience = self.config.get("patience", 10)
+        threshold = self.config.get("threshold", 1e-4)
+        min_lr = self.config.get("min_lr", 0)
+
+        self.scheduler = optim.lr_scheduler.ReduceLROnPlateau(
+            self.optimizer,
+            mode=mode,
+            factor=factor,
+            patience=patience,
+            threshold=threshold,
+            min_lr=min_lr,
+        )
+        logger.info(
+            f"创建ReduceLROnPlateau调度器: mode={mode}, factor={factor}, patience={patience}"
+        )
+
+
+class CosineAnnealingWarmRestartsScheduler(BaseLRScheduler):
+    """余弦退火重启学习率调度器"""
+
+    def _create_scheduler(self):
+        """创建余弦退火重启调度器"""
+        T_0 = self.config.get("T_0", 10)
+        T_mult = self.config.get("T_mult", 1)
+        eta_min = self.config.get("eta_min", 0)
+
+        self.scheduler = optim.lr_scheduler.CosineAnnealingWarmRestarts(
+            self.optimizer, T_0=T_0, T_mult=T_mult, eta_min=eta_min
+        )
+        logger.info(
+            f"创建CosineAnnealingWarmRestarts调度器: T_0={T_0}, T_mult={T_mult}"
+        )
+
+
+class LRSchedulerFactory:
+    """学习率调度器工厂"""
+
+    _schedulers = {
+        "step": StepLRScheduler,
+        "multistep": MultiStepLRScheduler,
+        "exponential": ExponentialLRScheduler,
+        "cosine": CosineAnnealingLRScheduler,
+        "plateau": ReduceLROnPlateauScheduler,
+        "cosine_warm_restarts": CosineAnnealingWarmRestartsScheduler,
+    }
+
+    @classmethod
+    def create_scheduler(
+        cls,
+        scheduler_type: str,
+        optimizer: torch.optim.Optimizer,
+        config: Dict[str, Any],
+    ) -> BaseLRScheduler:
+        """创建学习率调度器
+
+        Args:
+            scheduler_type: 调度器类型
+            optimizer: 优化器
+            config: 配置
+
+        Returns:
+            BaseLRScheduler: 学习率调度器实例
+        """
+        if scheduler_type not in cls._schedulers:
+            available_types = ", ".join(cls._schedulers.keys())
+            raise ValueError(
+                f"不支持的学习率调度器类型: {scheduler_type}. 可用类型: {available_types}"
+            )
+
+        scheduler_class = cls._schedulers[scheduler_type]
+        return scheduler_class(optimizer, config)
+
+    @classmethod
+    def list_schedulers(cls):
+        """列出所有可用的调度器类型"""
+        return list(cls._schedulers.keys())
+
+    @classmethod
+    def register_scheduler(cls, name: str, scheduler_class):
+        """注册新的调度器类型"""
+        cls._schedulers[name] = scheduler_class
+
+
+def create_lr_scheduler(
+    scheduler_type: str, optimizer: torch.optim.Optimizer, config: Dict[str, Any]
+) -> BaseLRScheduler:
+    """创建学习率调度器的便捷函数"""
+    return LRSchedulerFactory.create_scheduler(scheduler_type, optimizer, config)

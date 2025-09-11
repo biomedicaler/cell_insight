@@ -1,0 +1,263 @@
+"""
+直接图片载入数据集
+支持从各种格式的图片直接载入数据
+"""
+
+import os
+import torch
+import numpy as np
+from pathlib import Path
+from typing import Dict, Any, List, Optional, Tuple, Union
+from torch.utils.data import Dataset
+import cv2
+from PIL import Image
+import logging
+import random
+
+logger = logging.getLogger(__name__)
+
+
+class ImageDataset(Dataset):
+    """直接图片载入数据集"""
+
+    def __init__(
+        self,
+        data_dir: Union[str, Path],
+        image_extensions: List[str] = [".jpg", ".jpeg", ".png", ".tiff", ".tif"],
+        label_dir: Optional[Union[str, Path]] = None,
+        label_suffix: str = "_mask",
+        label_type: str = "mask",  # "mask" 或 "flow_labels"
+        transform_config: Optional[Dict[str, Any]] = None,
+    ):
+        """初始化图片数据集
+
+        Args:
+            data_dir: 数据根目录
+            image_extensions: 支持的图像扩展名
+            label_dir: 标签目录，如果为None则从图像文件名推断
+            label_suffix: 标签文件后缀
+            label_type: 标签类型，"mask"表示传统掩码，"flow_labels"表示包含细胞概率和流场的组合标签
+            transform_config: 数据变换配置
+        """
+        self.data_dir = Path(data_dir)
+        self.image_extensions = image_extensions
+        self.label_dir = Path(label_dir) if label_dir else None
+        self.label_suffix = label_suffix
+        self.label_type = label_type
+        self.transform_config = transform_config or {}
+
+        # 获取所有图像文件
+        self.image_files = self._get_image_files()
+
+        logger.info(
+            f"初始化数据集: {len(self.image_files)} 个图像文件, 标签类型: {self.label_type}"
+        )
+
+    def _get_image_files(self) -> List[Path]:
+        """获取所有图像文件"""
+        image_files = []
+
+        # 首先尝试在 images 子目录中查找
+        images_dir = self.data_dir / "images"
+        if images_dir.exists():
+            for ext in self.image_extensions:
+                pattern = f"*{ext}"
+                image_files.extend(images_dir.glob(pattern))
+        else:
+            # 如果 images 目录不存在，则在当前目录中查找（排除子目录）
+            for ext in self.image_extensions:
+                pattern = f"*{ext}"
+                image_files.extend(self.data_dir.glob(pattern))
+
+        # 去重并排序
+        image_files = sorted(list(set(image_files)))
+
+        logger.info(f"找到 {len(image_files)} 个图像文件")
+        return image_files
+
+    def _get_label_path(self, image_path: Path) -> Optional[Path]:
+        """获取标签文件路径"""
+        base_name = image_path.stem
+
+        if self.label_type == "mask":
+            # 传统掩码文件
+            label_filename = base_name + self.label_suffix + image_path.suffix
+        else:  # flow_labels
+            # 流场标签文件（.npy格式）
+            label_filename = base_name + self.label_suffix
+
+        if self.label_dir:
+            label_path = self.label_dir / label_filename
+        else:
+            if self.label_type == "mask":
+                # 传统掩码文件在 masks 目录中
+                label_path = image_path.parent.parent / "masks" / label_filename
+            else:  # flow_labels
+                # 流场标签文件在 flows 目录中
+                label_path = image_path.parent.parent / "flows" / label_filename
+        return label_path if label_path.exists() else None
+
+    def _load_label(self, label_path: Path) -> np.ndarray:
+        """加载标签数据
+
+        支持两种格式：
+        1. 传统掩码: 图像文件格式 (.tif, .png等)
+        2. 流场标签: .npy文件，格式为 [cell_prob, flow_y, flow_x]
+        """
+        try:
+            if self.label_type == "mask":
+                # 加载传统掩码
+                if label_path.suffix.lower() in [".tif", ".tiff"]:
+                    mask = cv2.imread(str(label_path), cv2.IMREAD_UNCHANGED)
+                else:
+                    mask = np.array(Image.open(label_path))
+
+                if len(mask.shape) == 3:
+                    mask = mask[:, :, 0]  # 取第一个通道
+
+                return mask.astype(np.uint8)
+
+            else:  # flow_labels
+                # 加载流场标签 [cell_prob, flow_y, flow_x]
+                labels = np.load(label_path)
+
+                if len(labels.shape) == 3 and labels.shape[0] == 3:
+                    # 格式: [cell_prob, flow_y, flow_x]
+                    return labels.astype(np.float32)
+                else:
+                    raise ValueError(f"不支持的流场标签格式: {labels.shape}")
+
+        except Exception as e:
+            logger.error(f"标签加载失败: {label_path}, 错误: {e}")
+            raise
+
+    def _apply_transforms(
+        self, image: np.ndarray, label: np.ndarray
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """应用数据变换"""
+        from ..utils.transforms import random_rotate_and_resize
+
+        target_size = self.transform_config.get("target_size", (256, 256))
+        if isinstance(target_size, int):
+            target_size = (target_size, target_size)
+
+        enable_augmentation = self.transform_config.get("enable_augmentation", True)
+
+        if enable_augmentation:
+            scale_range = self.transform_config.get("scale_range", 1.0)
+            do_flip = self.transform_config.get("do_flip", True)
+            rotate = self.transform_config.get("rotate", True)
+
+            if len(image.shape) == 3:
+                image_transposed = np.transpose(image, (2, 0, 1))
+            else:
+                image_transposed = image[np.newaxis, :, :]
+
+            # 统一处理标签：确保标签为 [C, H, W] 格式
+            if len(label.shape) == 2:
+                # 掩码：[H, W] -> [1, H, W]
+                label_transposed = label[np.newaxis, :, :]
+            else:
+                # 流场标签：[C, H, W] -> [C, H, W]
+                label_transposed = label
+
+            imgi, lbl, scale = random_rotate_and_resize(
+                X=[image_transposed],
+                Y=[label_transposed],
+                scale_range=scale_range,
+                xy=target_size,
+                do_flip=do_flip,
+                rotate=rotate,
+                random_per_image=True,
+            )
+
+            if imgi[0].shape[0] == 3:
+                image = np.transpose(imgi[0], (1, 2, 0))
+            else:
+                image = imgi[0][0]
+
+            label = lbl[0]
+
+        else:
+            # 不使用数据增强，直接调整大小
+            image = cv2.resize(image, target_size)
+
+            if len(label.shape) == 2:
+                # 掩码使用最近邻插值
+                label = cv2.resize(label, target_size, interpolation=cv2.INTER_NEAREST)
+            else:
+                # 多通道标签使用线性插值
+                resized_channels = []
+                for i in range(label.shape[0]):
+                    resized_channel = cv2.resize(
+                        label[i], target_size, interpolation=cv2.INTER_LINEAR
+                    )
+                    resized_channels.append(resized_channel)
+                label = np.stack(resized_channels, axis=0)
+
+        return image, label
+
+    def __len__(self) -> int:
+        return len(self.image_files)
+
+    def __getitem__(self, idx: int) -> Dict[str, Any]:
+        """获取数据项"""
+        image_path = self.image_files[idx]
+
+        # 加载图像
+        if image_path.suffix.lower() in [".tif", ".tiff"]:
+            image = cv2.imread(str(image_path), cv2.IMREAD_UNCHANGED)
+        else:
+            image = np.array(Image.open(image_path))
+
+        if len(image.shape) == 3:
+            image = image[:, :, 0]  # 取第一个通道
+
+        image = image.astype(np.float32)
+
+        # 加载标签
+        label_path = self._get_label_path(image_path)
+        if label_path is None:
+            raise FileNotFoundError(f"标签文件不存在: {image_path}")
+
+        label = self._load_label(label_path)
+
+        # 应用数据变换
+        image, label = self._apply_transforms(image, label)
+
+        # 转换为tensor
+        image = (
+            torch.from_numpy(image).permute(2, 0, 1)
+            if len(image.shape) == 3
+            else torch.from_numpy(image).unsqueeze(0)
+        )
+
+        # 统一处理标签tensor转换
+        if len(label.shape) == 2:
+            # 掩码：[H, W] -> [1, H, W]
+            label = torch.from_numpy(label).unsqueeze(0)
+        else:
+            # 流场标签：[C, H, W] -> [C, H, W]
+            label = torch.from_numpy(label)
+
+        result = {
+            "image": image,
+            "label": label,
+            "image_path": str(image_path),
+            "label_path": str(label_path),
+            "label_type": self.label_type,
+        }
+
+        return result
+
+    def get_image_info(self, idx: int) -> Dict[str, Any]:
+        """获取图像信息"""
+        image_path = self.image_files[idx]
+        label_path = self._get_label_path(image_path)
+
+        return {
+            "image_path": str(image_path),
+            "label_path": str(label_path) if label_path else None,
+            "has_label": label_path is not None,
+            "label_type": self.label_type,
+        }
