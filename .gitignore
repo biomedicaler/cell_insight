@@ -220,7 +220,6 @@ Thumbs.db
 results/
 outputs/
 checkpoints/
-models/
 saved_models/
 
 # Logs
