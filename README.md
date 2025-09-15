@@ -122,7 +122,7 @@ CellInsight/
 conda env create -f environment.yml
 
 # 激活环境
-conda activate cellpose
+conda activate cell_insight
 ```
 
 #### 使用 pip 安装

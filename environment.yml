@@ -1,4 +1,4 @@
-name: cellpose
+name: cell_insight
 channels:
   - conda-forge
   - defaults

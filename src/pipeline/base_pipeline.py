@@ -508,8 +508,18 @@ class BasePipeline(ABC):
                     )
 
                 if self.checkpoint_manager.should_save(epoch, epoch == epochs - 1):
+                    # 检查是否为最佳模型
+                    is_best = self.update_best_metric(
+                        {**{"loss": avg_loss}, **val_metrics}
+                    )
+
                     checkpoint_path = self.checkpoint_manager.save_checkpoint(
-                        checkpoint_data, {**{"loss": avg_loss}, **val_metrics}
+                        self.model,
+                        self.optimizer,
+                        self.lr_scheduler,
+                        epoch,
+                        {**{"loss": avg_loss}, **val_metrics},
+                        is_best=is_best,
                     )
                     self.logger.info(f"检查点已保存: {checkpoint_path}")
 
