@@ -115,7 +115,7 @@ class ImageDataset(Dataset):
                 if len(mask.shape) == 3:
                     mask = mask[:, :, 0]  # 取第一个通道
 
-                return mask.astype(np.uint8)
+                return mask.astype(np.float32)
 
             else:  # flow_labels
                 # 加载流场标签 [cell_prob, flow_y, flow_x]

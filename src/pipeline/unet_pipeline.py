@@ -7,10 +7,10 @@ import torch.nn as nn
 import numpy as np
 from typing import Dict, Any, Optional
 
-from src.utils.transforms import normalize_img
 from .base_pipeline import BasePipeline
 from ..models.registry import register_pipeline
 import logging
+import torchvision.transforms.functional as TF
 
 logger = logging.getLogger(__name__)
 
@@ -20,13 +20,17 @@ class UnetPipeline(BasePipeline):
     def __init__(self, config: Dict[str, Any]):
         super().__init__(config)
         self.normalize = config.get("normalize", True)
-        self.weight_bce = loss_config.get("weight_bce", 1.0)
-        self.weight_dice = loss_config.get("weight_dice", 1.0)
+        self.weight_bce = config.get("weight_bce", 1.0)
+        self.weight_dice = config.get("weight_dice", 1.0)
+        self.mean = config.get("mean", [0.485, 0.456, 0.406])
+        self.std = config.get("std", [0.229, 0.224, 0.225])
         self.bce_loss_fn = nn.BCEWithLogitsLoss().to(self.device)
     
     def prepare_data(self, batch_data: Dict[str, Any]) -> Dict[str, Any]:
         """准备数据，预处理图像.dataloader已经做了dataAugmentation"""
-
+        """这里做归一化"""
+        if self.normalize:
+            batch_data['image'] = TF.normalize(batch_data['image'], self.mean, self.std)
         return {'input': batch_data['image'], 'targets': batch_data['label']}
     
     def _dice_loss(self, inputs, targets, smooth=1):

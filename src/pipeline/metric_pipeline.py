@@ -34,10 +34,9 @@ class MetricPipeline(BasePipeline, ABC):
         # 指标计算配置
         self.metric_config = config.get("metrics", {})
         self.enable_metrics = self.metric_config.get("enabled", True)
-
-        self.threshold = float(metric_config.get("threshold", 0.5))
-        self.zero_division = float(metric_config.get("zero_division", 0.0))
-        self.compute_hausdorff = metric_config.get("compute_hausdorff", False)
+        self.threshold = float(self.metric_config.get("threshold", 0.5))
+        self.zero_division = float(self.metric_config.get("zero_division", 1.0))
+        self.compute_hausdorff = self.metric_config.get("compute_hausdorff", False)
         self._eps = 1e-12   
         
         self.hausdorff_metric_computer = None
@@ -57,13 +56,11 @@ class MetricPipeline(BasePipeline, ABC):
     
     def reset(self):
         """重置所有累积的指标状态，在每次评估开始时调用。"""
-        # 微平均 (Micro) 累加器
         self.total_tp = 0.0
         self.total_fp = 0.0
         self.total_tn = 0.0
         self.total_fn = 0.0
 
-        # 宏平均 (Macro) 指标列表
         self.metric_lists: Dict[str, List[float]] = {
             "dice": [], "iou": [], "precision": [], "recall": [],
             "specificity": [], "hausdorff": []
