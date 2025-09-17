@@ -98,10 +98,11 @@ training:
     betas: [0.9, 0.999]
 # 学习率调度器配置
 lr_scheduler:
-  type: "cosine"
+  type: "cosine_warm_restarts"
   enabled: true
   config:
-    T_max: 100
+    T_max: 10
+    T_mult: 2
     eta_min: 0.000001
 
 # 检查点配置

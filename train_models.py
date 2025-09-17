@@ -140,7 +140,7 @@ def train_single_model(
                 if not config_data_dir:
                     if "data" not in config:
                         config["data"] = {}
-                    config["data"]["data_dir"] = data_i
+                    config["data"]["data_dir"] = data_dir
                     # 如果是COCO格式，也更新coco配置
                     if "coco" in config["data"]:
                         config["data"]["coco"]["data_dir"] = data_dir
