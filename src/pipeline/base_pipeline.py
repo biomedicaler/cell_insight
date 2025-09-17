@@ -48,6 +48,10 @@ class BasePipeline(ABC):
         self.step_callback_frequency = 100  # 每100步调用一次
         self.epoch_callback_frequency = 1  # 每个epoch调用一次
 
+        # 全局步数计数器
+        self.global_step = 0
+        self.epoch = 0
+
         # 初始化数据管理器
         self._init_data_manager()
 
@@ -112,6 +116,14 @@ class BasePipeline(ABC):
         # 创建学习率调度器
         if hasattr(self, "lr_scheduler_config") and self.lr_scheduler_config:
             try:
+                self.logger.info(
+                    f"正在创建学习率调度器: {self.lr_scheduler_config['type']}"
+                )
+                self.logger.info(f"调度器配置: {self.lr_scheduler_config['config']}")
+                self.logger.info(
+                    f"优化器当前学习率: {self.optimizer.param_groups[0]['lr']}"
+                )
+
                 self.lr_scheduler = create_lr_scheduler(
                     self.lr_scheduler_config["type"],
                     self.optimizer,
@@ -120,8 +132,14 @@ class BasePipeline(ABC):
                 self.logger.info(
                     f"学习率调度器创建成功: {self.lr_scheduler_config['type']}"
                 )
+                self.logger.info(
+                    f"调度器内部类型: {type(self.lr_scheduler.scheduler).__name__}"
+                )
             except Exception as e:
                 self.logger.warning(f"学习率调度器创建失败: {e}")
+                import traceback
+
+                self.logger.warning(f"详细错误信息: {traceback.format_exc()}")
                 self.lr_scheduler = None
 
     def save_checkpoint(
@@ -169,7 +187,14 @@ class BasePipeline(ABC):
             load_lr_scheduler: 是否加载学习率调度器状态
 
         Returns:
-            Dict[str, Any]: 检查点数据
+            Dict[str, Any]: 检查点数据，包含以下字段：
+                - epoch: int - 检查点对应的epoch
+                - model_state_dict: Dict[str, torch.Tensor] - 模型状态字典
+                - optimizer_state_dict: Dict[str, Any] - 优化器状态字典（如果加载）
+                - lr_scheduler_state_dict: Dict[str, Any] - 学习率调度器状态字典（如果加载）
+                - metrics: Dict[str, float] - 检查点保存时的指标
+                - config: Dict[str, Any] - 训练配置
+                - 其他检查点特定信息
         """
         if self.checkpoint_manager is None:
             raise ValueError("检查点管理器未初始化")
@@ -205,6 +230,18 @@ class BasePipeline(ABC):
             return self.optimizer.param_groups[0]["lr"]
         else:
             return 0.0
+
+    def get_global_step(self) -> int:
+        """获取当前全局步数
+
+        Returns:
+            int: 当前全局步数
+        """
+        return self.global_step
+
+    def reset_global_step(self):
+        """重置全局步数计数器"""
+        self.global_step = 0
 
     def should_save_checkpoint(self, epoch: int, is_last_epoch: bool = False) -> bool:
         """判断是否应该保存检查点
@@ -243,7 +280,10 @@ class BasePipeline(ABC):
             data: 原始数据字典
 
         Returns:
-            Dict[str, Any]: 处理后的数据
+            Dict[str, Any]: 处理后的数据，包含以下字段：
+                - input: torch.Tensor - 模型输入数据
+                - targets: Dict[str, torch.Tensor] - 目标数据字典，键为任务名称，值为对应的标签
+                - 其他模型特定的字段
         """
         pass
 
@@ -270,7 +310,29 @@ class BasePipeline(ABC):
             predictions: 模型预测结果
 
         Returns:
-            Dict[str, Any]: 后处理后的结果
+            Dict[str, Any]: 后处理后的结果，包含以下字段：
+                - predictions: torch.Tensor - 处理后的预测结果
+                - probabilities: torch.Tensor - 预测概率（如果是分类任务）
+                - confidence: float - 预测置信度
+                - 其他任务特定的指标
+        """
+        pass
+
+    @abstractmethod
+    def validate_epoch(self, val_loader) -> Dict[str, float]:
+        """验证一个epoch，由子类实现具体的验证逻辑
+
+        Args:
+            val_loader: 验证数据加载器
+
+        Returns:
+            Dict[str, float]: 验证指标字典，包含以下字段：
+                - val_loss: float - 验证损失
+                - val_accuracy: float - 验证准确率（如果是分类任务）
+                - val_precision: float - 验证精确率（如果是分类任务）
+                - val_recall: float - 验证召回率（如果是分类任务）
+                - val_f1: float - 验证F1分数（如果是分类任务）
+                - 其他任务特定的验证指标
         """
         pass
 
@@ -283,7 +345,9 @@ class BasePipeline(ABC):
         Args:
             step: 当前步数
             batch_data: 批次数据
-            results: 训练结果
+            results: 训练结果，包含以下字段：
+                - loss: float - 当前步的损失值
+                - predictions: Dict[str, Any] - 预测结果字典
         """
         pass
 
@@ -294,8 +358,12 @@ class BasePipeline(ABC):
 
         Args:
             epoch: 当前epoch
-            train_metrics: 训练指标
-            val_metrics: 验证指标
+            train_metrics: 训练指标，包含以下字段：
+                - loss: float - 平均训练损失
+            val_metrics: 验证指标，包含以下字段：
+                - val_loss: float - 验证损失
+                - val_accuracy: float - 验证准确率（如果有）
+                - 其他验证指标
         """
         pass
 
@@ -303,7 +371,13 @@ class BasePipeline(ABC):
         """训练完成回调方法
 
         Args:
-            final_results: 最终训练结果
+            final_results: 最终训练结果，包含以下字段：
+                - loss_history: List[float] - 训练损失历史
+                - val_metrics: List[float] - 验证指标历史
+                - final_metrics: Dict[str, float] - 最终指标
+                    - final_loss: float - 最终训练损失
+                    - best_val_loss: float - 最佳验证损失
+                - epochs_trained: int - 实际训练的epoch数
         """
         pass
 
@@ -311,7 +385,14 @@ class BasePipeline(ABC):
         """训练开始前回调方法
 
         Args:
-            config: 训练配置
+            config: 训练配置，包含以下字段：
+                - training: Dict[str, Any] - 训练相关配置
+                    - epochs: int - 训练轮数
+                    - optimizer: Dict[str, Any] - 优化器配置
+                - validation: Dict[str, Any] - 验证相关配置
+                    - frequency: int - 验证频率
+                - early_stopping: Dict[str, Any] - 早停配置
+                - 其他配置项
         """
         pass
 
@@ -348,7 +429,15 @@ class BasePipeline(ABC):
         """获取数据集信息
 
         Returns:
-            Dict[str, Any]: 数据集信息
+            Dict[str, Any]: 数据集信息，包含以下字段：
+                - num_classes: int - 类别数量（如果是分类任务）
+                - input_shape: Tuple[int, ...] - 输入数据形状
+                - num_samples: Dict[str, int] - 各数据集样本数量
+                    - train: int - 训练集样本数
+                    - val: int - 验证集样本数
+                    - test: int - 测试集样本数
+                - class_names: List[str] - 类别名称（如果是分类任务）
+                - 其他数据集特定信息
         """
         if self.data_manager is None:
             return {}
@@ -359,7 +448,13 @@ class BasePipeline(ABC):
         """获取数据统计信息
 
         Returns:
-            Dict[str, Any]: 数据统计信息
+            Dict[str, Any]: 数据统计信息，包含以下字段：
+                - mean: float - 数据均值
+                - std: float - 数据标准差
+                - min: float - 数据最小值
+                - max: float - 数据最大值
+                - distribution: Dict[str, int] - 数据分布（如果是分类任务）
+                - 其他统计信息
         """
         if self.data_manager is None:
             return {}
@@ -373,7 +468,9 @@ class BasePipeline(ABC):
             batch_data: 批次数据
 
         Returns:
-            Dict[str, float]: 训练指标
+            Dict[str, float]: 训练指标，包含以下字段：
+                - loss: float - 当前步的损失值
+                - predictions: Dict[str, Any] - 预测结果字典（通过postprocess_predictions处理）
         """
         # 准备数据
         processed_data = self.prepare_data(batch_data)
@@ -392,6 +489,9 @@ class BasePipeline(ABC):
         # 后处理（用于计算指标）
         results = self.postprocess_predictions(predictions)
 
+        # 更新全局步数
+        self.global_step += 1
+
         return {"loss": loss.item(), "predictions": results}
 
     def train(self, config: Dict[str, Any]) -> Dict[str, Any]:
@@ -401,7 +501,13 @@ class BasePipeline(ABC):
             config: 训练配置
 
         Returns:
-            Dict[str, Any]: 训练结果
+            Dict[str, Any]: 训练结果，包含以下字段：
+                - loss_history: List[float] - 训练损失历史
+                - val_metrics: List[float] - 验证指标历史
+                - final_metrics: Dict[str, float] - 最终指标
+                    - final_loss: float - 最终训练损失
+                    - best_val_loss: float - 最佳验证损失
+                - epochs_trained: int - 实际训练的epoch数
         """
         if self.model is None:
             raise ValueError("模型未初始化，请先调用setup_model方法")
@@ -430,8 +536,11 @@ class BasePipeline(ABC):
         patience_counter = 0
 
         # 训练历史记录
-        loss_history = []
+        train_loss_history = []
         val_loss_history = []
+
+        # 重置全局步数计数器
+        self.reset_global_step()
 
         # 训练开始前回调
         self.on_training_start(config)
@@ -448,80 +557,79 @@ class BasePipeline(ABC):
         self.logger.info(f"总训练步数: {epochs * total_batches}")
 
         for epoch in range(epochs):
+            self.epoch = epoch
             # 训练阶段
             self.model.train()
-            epoch_loss = 0.0
             num_batches = 0
 
             for batch_idx, batch in enumerate(train_loader):
                 # 训练步骤
                 step_results = self.train_step(batch)
-                epoch_loss += step_results["loss"]
                 num_batches += 1
 
                 # 步数回调
-                current_step = epoch * len(train_loader) + batch_idx
-                if current_step % self.step_callback_frequency == 0:
-                    self.on_step_callback(current_step, batch, step_results)
-
-            avg_loss = epoch_loss / num_batches if num_batches > 0 else 0.0
-            loss_history.append(avg_loss)
+                if self.global_step % self.step_callback_frequency == 0:
+                    self.on_step_callback(self.global_step, batch, step_results)
 
             # 验证阶段
             val_metrics = {}
             if (epoch + 1) % validation_frequency == 0:
-                val_metrics = self._validate_epoch(val_loader)
-                if "val_loss" in val_metrics:
-                    val_loss_history.append(val_metrics["val_loss"])
+                self.model.eval()
+                train_metrics = self.validate_epoch(train_loader)
+                val_metrics = self.validate_epoch(val_loader)
+                if "loss" in val_metrics:
+                    val_loss_history.append(val_metrics["loss"])
+                if "loss" in train_metrics:
+                    train_loss_history.append(train_metrics["loss"])
 
             # 更新学习率
             if self.lr_scheduler is not None:
-                self.lr_scheduler.step(epoch, val_metrics)
+                # 使用训练指标更新学习率，确保每个epoch都更新
+                train_metrics_for_lr = train_metrics if train_metrics else {"loss": 0.0}
+                self.lr_scheduler.step(epoch, train_metrics_for_lr)
 
             # Epoch回调
             if (epoch + 1) % self.epoch_callback_frequency == 0:
-                self.on_epoch_callback(epoch, {"loss": avg_loss}, val_metrics)
+                self.on_epoch_callback(epoch, train_metrics, val_metrics)
 
             # 记录日志
             self.logger.info(
                 f"Epoch {epoch+1}/{epochs} - "
-                f"Train Loss: {avg_loss:.4f} - "
-                f"Val Loss: {val_metrics.get('val_loss', 0):.4f} - "
+                f"Train Loss: {train_metrics.get('loss', 0):.4f} - "
+                f"Val Loss: {val_metrics.get('loss', 0):.4f} - "
                 f"Batches: {num_batches}"
             )
 
             # 检查点保存
             if self.checkpoint_manager is not None:
-                checkpoint_data = {
-                    "epoch": epoch,
-                    "model_state_dict": self.model.state_dict(),
-                    "optimizer_state_dict": (
-                        self.optimizer.state_dict() if self.optimizer else None
-                    ),
-                    "metrics": {**{"loss": avg_loss}, **val_metrics},
-                    "config": config,
-                }
+                current_metrics = {**val_metrics}
 
-                if self.lr_scheduler is not None:
-                    checkpoint_data["lr_scheduler_state_dict"] = (
-                        self.lr_scheduler.scheduler.state_dict()
+                # 1. 首先检查并保存最佳模型
+                is_best = self.checkpoint_manager.update_best_metric(current_metrics)
+                if is_best:
+                    best_checkpoint_path = self.checkpoint_manager.save_checkpoint(
+                        model=self.model,
+                        optimizer=self.optimizer,
+                        lr_scheduler=self.lr_scheduler,
+                        epoch=epoch,
+                        metrics=current_metrics,
+                        is_best=True,
+                        additional_info={"config": config},
                     )
+                    self.logger.info(f"最佳模型已保存: {best_checkpoint_path}")
 
+                # 2. 然后检查是否按频率保存
                 if self.checkpoint_manager.should_save(epoch, epoch == epochs - 1):
-                    # 检查是否为最佳模型
-                    is_best = self.update_best_metric(
-                        {**{"loss": avg_loss}, **val_metrics}
+                    regular_checkpoint_path = self.checkpoint_manager.save_checkpoint(
+                        model=self.model,
+                        optimizer=self.optimizer,
+                        lr_scheduler=self.lr_scheduler,
+                        epoch=epoch,
+                        metrics=current_metrics,
+                        is_best=False,
+                        additional_info={"config": config},
                     )
-
-                    checkpoint_path = self.checkpoint_manager.save_checkpoint(
-                        self.model,
-                        self.optimizer,
-                        self.lr_scheduler,
-                        epoch,
-                        {**{"loss": avg_loss}, **val_metrics},
-                        is_best=is_best,
-                    )
-                    self.logger.info(f"检查点已保存: {checkpoint_path}")
+                    self.logger.info(f"定期检查点已保存: {regular_checkpoint_path}")
 
             # 早停检查
             if use_early_stopping and monitor_metric in val_metrics:
@@ -546,51 +654,17 @@ class BasePipeline(ABC):
 
         # 训练完成回调
         final_results = {
-            "loss_history": loss_history,
+            "train_loss_history": train_loss_history,
             "val_metrics": val_loss_history,
             "final_metrics": {
-                "final_loss": loss_history[-1] if loss_history else 0.0,
                 "best_val_loss": min(val_loss_history) if val_loss_history else 0.0,
             },
-            "epochs_trained": len(loss_history),
+            "epochs_trained": len(train_loss_history),
         }
         self.on_training_completion(final_results)
 
         # 返回训练结果
         return final_results
-
-    def _validate_epoch(self, val_loader) -> Dict[str, float]:
-        """验证一个epoch"""
-        self.model.eval()
-        total_loss = 0.0
-        num_batches = 0
-
-        with torch.no_grad():
-            for batch_idx, batch in enumerate(val_loader):
-                try:
-                    # 准备数据
-                    processed_data = self.prepare_data(batch)
-                    inputs = processed_data["input"].to(self.device)
-                    targets = {
-                        k: v.to(self.device)
-                        for k, v in processed_data["targets"].items()
-                    }
-
-                    # 前向传播
-                    predictions = self.model(inputs)
-
-                    # 计算损失
-                    loss = self.compute_loss(predictions, targets)
-
-                    # 记录损失
-                    total_loss += loss.item()
-                    num_batches += 1
-
-                except Exception as e:
-                    self.logger.error(f"验证批次 {batch_idx} 出错: {e}")
-                    continue
-        avg_loss = total_loss / num_batches if num_batches > 0 else 0.0
-        return {"val_loss": avg_loss}
 
     def setup_model(self, model):
         """设置模型
@@ -632,6 +706,9 @@ class BasePipeline(ABC):
             raise ValueError(f"不支持的优化器类型: {opt_type}")
 
         self.logger.info(f"优化器创建完成: {opt_type}, 学习率: {lr}")
+
+        # 设置优化器并创建学习率调度器
+        self.set_optimizer(self.optimizer)
 
 
 def create_pipeline(pipeline_type: str, config: Dict[str, Any]) -> BasePipeline:

@@ -140,7 +140,7 @@ def train_single_model(
                 if not config_data_dir:
                     if "data" not in config:
                         config["data"] = {}
-                    config["data"]["data_dir"] = data_i
+                    config["data"]["data_dir"] = data_dir
                     # 如果是COCO格式，也更新coco配置
                     if "coco" in config["data"]:
                         config["data"]["coco"]["data_dir"] = data_dir
@@ -246,7 +246,7 @@ def main():
     """主函数"""
     parser = argparse.ArgumentParser(description="通用模型训练脚本")
     parser.add_argument(
-        "--models", nargs="+", default=["cellpose"], help="要训练的模型列表，按顺序执行"
+        "--models", nargs="+", default=["cellprob"], help="要训练的模型列表，按顺序执行"
     )
     parser.add_argument("--list-models", action="store_true", help="列出所有可用的模型")
     parser.add_argument(
