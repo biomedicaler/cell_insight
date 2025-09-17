@@ -28,10 +28,17 @@ class UnetPipeline(BasePipeline):
     
     def prepare_data(self, batch_data: Dict[str, Any]) -> Dict[str, Any]:
         """准备数据，预处理图像.dataloader已经做了dataAugmentation"""
+        """图像是什么就是什么，所以需要判断是否是灰度图像 or RGB图像，做转换"""
         """这里做归一化"""
+        image = batch_data['image'].to(self.device)
+        label = batch_data['label'].to(self.device)
+        if image.shape[1] == 1:
+            image = image.repeat(1, 3, 1, 1) 
+
         if self.normalize:
-            batch_data['image'] = TF.normalize(batch_data['image'], self.mean, self.std)
-        return {'input': batch_data['image'], 'targets': batch_data['label']}
+            image = TF.normalize(image, self.mean, self.std)
+
+        return {'input': image, 'targets': label}
     
     def _dice_loss(self, inputs, targets, smooth=1):
         """
