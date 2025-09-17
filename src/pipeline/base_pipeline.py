@@ -50,6 +50,7 @@ class BasePipeline(ABC):
 
         # 全局步数计数器
         self.global_step = 0
+        self.epoch = 0
 
         # 初始化数据管理器
         self._init_data_manager()
@@ -556,6 +557,7 @@ class BasePipeline(ABC):
         self.logger.info(f"总训练步数: {epochs * total_batches}")
 
         for epoch in range(epochs):
+            self.epoch = epoch
             # 训练阶段
             self.model.train()
             num_batches = 0
