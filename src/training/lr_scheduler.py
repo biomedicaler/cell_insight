@@ -41,6 +41,7 @@ class BaseLRScheduler(ABC):
             epoch: 当前epoch
             metrics: 当前指标
         """
+        print(f"更新学习率: {self.scheduler.get_lr()}")
         if self.scheduler is not None:
             if isinstance(self.scheduler, optim.lr_scheduler.ReduceLROnPlateau):
                 if metrics is not None and "loss" in metrics:
@@ -48,7 +49,9 @@ class BaseLRScheduler(ABC):
                 else:
                     logger.warning("ReduceLROnPlateau需要loss指标，但未提供")
             else:
-                self.scheduler.step(epoch)
+                # 对于大多数调度器，直接调用step()，不传递参数
+                # 因为PyTorch的调度器通常期望在每次调用时自动递增内部计数器
+                self.scheduler.step()
 
     def get_lr(self) -> float:
         """获取当前学习率"""
