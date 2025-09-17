@@ -27,17 +27,7 @@ class WandBCellposePipeline(WandBPipeline, CellposePipeline):
         WandBPipeline.__init__(self, config)
         # 然后初始化CellposePipeline
         CellposePipeline.__init__(self, config)
-
-    def compute_loss(
-        self, predictions: torch.Tensor, targets: Dict[str, torch.Tensor]
-    ) -> torch.Tensor:
-        """计算Cellpose损失"""
-        return CellposePipeline.compute_loss(self, predictions, targets)
-
-    def postprocess_predictions(self, predictions: torch.Tensor) -> Dict[str, Any]:
-        """后处理Cellpose预测结果"""
-        return CellposePipeline.postprocess_predictions(self, predictions)
-
+        
     def on_train_step_visualization(
         self, batch_data: Dict[str, Any], metrics: Dict[str, float], step: int
     ):
