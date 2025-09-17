@@ -38,7 +38,7 @@ class UnetPipeline(BasePipeline):
         if self.normalize:
             image = TF.normalize(image, self.mean, self.std)
 
-        return {'input': image, 'targets': label}
+        return {'input': image, 'targets': {'mask': label/255.0}}
     
     def _dice_loss(self, inputs, targets, smooth=1):
         """
@@ -62,7 +62,7 @@ class UnetPipeline(BasePipeline):
         
         return self.weight_bce * loss_bce + self.weight_dice * loss_dice
 
-    def compute_loss(self, outputs: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+    def compute_loss(self, outputs: torch.Tensor, targets: Dict) -> torch.Tensor:
         """
         计算损失
         Args:
@@ -71,7 +71,10 @@ class UnetPipeline(BasePipeline):
         Returns:
             torch.Tensor: 损失值
         """
-        loss = self._loss_fn_seg(outputs, targets)
+        mask_target = targets["mask"]
+        flow_target = targets.get("flow", None)
+        loss = self._loss_fn_seg(outputs, mask_target)
+        # print(loss)
         return loss
     
     def postprocess_predictions(self, outputs: torch.Tensor) -> torch.Tensor:

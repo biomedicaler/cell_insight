@@ -107,7 +107,8 @@ checkpoint:
   save_frequency: 10
   save_best: true
   monitor: "val_loss"
-
+  save_dir: "checkpoints/unet"
+  
 # # 损失函数配置
 # loss:
 #   type: "unet"
@@ -143,5 +144,5 @@ visualization:
 wandb:
   project: "cellinsight"
   name: "unet_experiment"
-  entity: "wsy"
+  entity: "crxc"
   tags: ["unet"]

@@ -115,7 +115,7 @@ class ImageDataset(Dataset):
                 if len(mask.shape) == 3:
                     mask = mask[:, :, 0]  # 取第一个通道
 
-                return mask.astype(np.float32)
+                return mask.astype(np.uint8)
 
             else:  # flow_labels
                 # 加载流场标签 [cell_prob, flow_y, flow_x]
@@ -177,7 +177,6 @@ class ImageDataset(Dataset):
                 image = imgi[0][0]
 
             label = lbl[0]
-
         else:
             # 不使用数据增强，直接调整大小
             image = cv2.resize(image, target_size)
