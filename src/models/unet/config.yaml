@@ -19,17 +19,17 @@ model:
 # 数据路径配置
 data:
   # 基础数据目录
-  data_dir: "/mnt/disk1/cell_space/8-27-dataset/cell_3"                         # 基础数据目录，包含train、val、test子目录
+  data_dir: "/mnt/disk1/cell_space/8-27-dataset/cell_1"                         # 基础数据目录，包含train、val、test子目录
   
   # 预分割数据集目录（可选，如果不指定则使用data_dir下的子目录）
-  train_dir: "/mnt/disk1/cell_space/8-27-dataset/cell_3/train"                  # 训练数据目录（可选）
-  val_dir: "/mnt/disk1/cell_space/8-27-dataset/cell_3/val"                      # 验证数据目录（可选）
-  test_dir: "/mnt/disk1/cell_space/8-27-dataset/cell_3/test"                    # 测试数据目录（可选）
+  # train_dir: "/mnt/disk1/cell_space/8-27-dataset/cell_3/train"                  # 训练数据目录（可选）
+  # val_dir: "/mnt/disk1/cell_space/8-27-dataset/cell_3/val"                      # 验证数据目录（可选）
+  # test_dir: "/mnt/disk1/cell_space/8-27-dataset/cell_3/test"                    # 测试数据目录（可选）
   
   # 掩码和流场目录（可选，默认在各自分割目录下）
-  train_mask_dir: "/mnt/disk1/cell_space/8-27-dataset/cell_3/train/removed_holes_masks"      # 训练掩码目录（可选）
-  val_mask_dir: "/mnt/disk1/cell_space/8-27-dataset/cell_3/val/removed_holes_masks"          # 验证掩码目录（可选）
-  test_mask_dir: "/mnt/disk1/cell_space/8-27-dataset/cell_3/test/removed_holes_masks"        # 测试掩码目录（可选）
+  # train_mask_dir: "/mnt/disk1/cell_space/8-27-dataset/cell_3/train/removed_holes_masks"      # 训练掩码目录（可选）
+  # val_mask_dir: "/mnt/disk1/cell_space/8-27-dataset/cell_3/val/removed_holes_masks"          # 验证掩码目录（可选）
+  # test_mask_dir: "/mnt/disk1/cell_space/8-27-dataset/cell_3/test/removed_holes_masks"        # 测试掩码目录（可选）
   # train_flow_dir: "data/train/flows"      # 训练流场目录（可选）
   # val_flow_dir: "data/val/flows"          # 验证流场目录（可选）
   # test_flow_dir: "data/test/flows"        # 测试流场目录（可选）
@@ -39,7 +39,7 @@ data:
   
   # 标签配置
   label_type: "mask"           # 标签类型："mask"表示传统掩码，"flow_labels"表示包含细胞概率和流场的组合标签
-  label_suffix: "_masks"               # 标签文件后缀
+  label_suffix: ""               # 标签文件后缀
   
   # 数据组织结构（使用data_dir配置）：
   # data/
@@ -143,6 +143,6 @@ visualization:
 # WandB配置（当启用可视化时使用）
 wandb:
   project: "cellinsight"
-  name: "unet_experiment"
+  name: "unet-9-18"
   entity: "crxc"
   tags: ["unet"]
