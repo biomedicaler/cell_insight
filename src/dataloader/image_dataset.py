@@ -80,22 +80,37 @@ class ImageDataset(Dataset):
         base_name = image_path.stem
 
         if self.label_type == "mask":
-            # 传统掩码文件
-            label_filename = base_name + self.label_suffix + image_path.suffix
+            # 传统掩码文件 - 尝试多种格式
+            # 格式：原文件名 + 后缀 + 扩展名，如 image1_masks.tif
+            label_base = base_name + self.label_suffix
+            # 首先尝试与图像相同的扩展名
+            label_paths = [label_base + image_path.suffix]
+            # 然后尝试其他支持的格式
+            for ext in self.image_extensions:
+                if ext != image_path.suffix:
+                    label_paths.append(label_base + ext)
         else:  # flow_labels
             # 流场标签文件（.npy格式）
+            # 格式：原文件名 + 后缀，如 image1_masks.npy
             label_filename = base_name + self.label_suffix
+            label_paths = [label_filename]
 
-        if self.label_dir:
-            label_path = self.label_dir / label_filename
-        else:
-            if self.label_type == "mask":
-                # 传统掩码文件在 masks 目录中
-                label_path = image_path.parent.parent / "masks" / label_filename
-            else:  # flow_labels
-                # 流场标签文件在 flows 目录中
-                label_path = image_path.parent.parent / "flows" / label_filename
-        return label_path if label_path.exists() else None
+        # 尝试不同的标签文件路径
+        for label_filename in label_paths:
+            if self.label_dir:
+                label_path = self.label_dir / label_filename
+            else:
+                if self.label_type == "mask":
+                    # 传统掩码文件在 masks 目录中
+                    label_path = image_path.parent.parent / "masks" / label_filename
+                else:  # flow_labels
+                    # 流场标签文件在 flows 目录中
+                    label_path = image_path.parent.parent / "flows" / label_filename
+
+            if label_path.exists():
+                return label_path
+
+        return None
 
     def _load_label(self, label_path: Path) -> np.ndarray:
         """加载标签数据
