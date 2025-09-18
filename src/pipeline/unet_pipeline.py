@@ -38,7 +38,7 @@ class UnetPipeline(BasePipeline):
         if self.normalize:
             image = TF.normalize(image, self.mean, self.std)
 
-        return {'input': image, 'targets': {'mask': label/255.0}}
+        return {'input': image, 'targets': {'mask': label/torch.max(label)}}
     
     def _dice_loss(self, inputs, targets, smooth=1):
         """
