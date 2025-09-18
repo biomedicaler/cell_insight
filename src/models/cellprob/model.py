@@ -89,7 +89,7 @@ class CellposeModel(BaseModel):
             torch.Tensor: 分割输出 [B, 1, H, W] (细胞概率)
         """
         # TransformerMP 返回 (output, features)
-        output, _ = self.net(x)
+        output = self.net(x)
         return output
 
     def predict(

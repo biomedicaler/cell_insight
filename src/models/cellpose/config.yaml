@@ -42,21 +42,21 @@ data:
   
   # 标签配置
   label_type: "flow_labels"           # 标签类型："mask"表示传统掩码，"flow_labels"表示包含细胞概率和流场的组合标签
-  label_suffix: "_masks.npy"               # 标签文件后缀
+  label_suffix: "_masks.npy"               # 标签文件后缀（如"_masks.npy"，包含完整文件名）
   
   # 数据组织结构（使用data_dir配置）：
   # data/
   # ├── train/          # 训练数据
-  # │   ├── images/     # 训练图像 (.tif, .png等)
-  # │   ├── masks/      # 训练掩码 (.tif, .png等)
+  # │   ├── images/     # 训练图像 (支持 .tif, .tiff, .png, .jpg, .jpeg)
+  # │   ├── masks/      # 训练掩码 (支持 .tif, .tiff, .png, .jpg, .jpeg)
   # │   └── flows/      # 训练流场 (.npy文件)
   # ├── val/            # 验证数据
-  # │   ├── images/     # 验证图像 (.tif, .png等)
-  # │   ├── masks/      # 验证掩码 (.tif, .png等)
+  # │   ├── images/     # 验证图像 (支持 .tif, .tiff, .png, .jpg, .jpeg)
+  # │   ├── masks/      # 验证掩码 (支持 .tif, .tiff, .png, .jpg, .jpeg)
   # │   └── flows/      # 验证流场 (.npy文件)
   # └── test/           # 测试数据
-  #     ├── images/     # 测试图像 (.tif, .png等)
-  #     ├── masks/      # 测试掩码 (.tif, .png等)
+  #     ├── images/     # 测试图像 (支持 .tif, .tiff, .png, .jpg, .jpeg)
+  #     ├── masks/      # 测试掩码 (支持 .tif, .tiff, .png, .jpg, .jpeg)
   #     └── flows/      # 测试流场 (.npy文件)
   
   # 或者分别指定各个目录（使用train_dir/val_dir/test_dir配置）：
@@ -89,7 +89,7 @@ training:
   learning_rate: 0.0001  # 降低学习率
   weight_decay: 0.0001
   batch_size: 8
-  num_epochs: 100
+  epochs: 100
   device: "cuda"
   optimizer:
     type: "adam"

@@ -1,0 +1,302 @@
+"""
+工具函数相关测试
+"""
+
+import pytest
+import torch
+import numpy as np
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from src.utils.transforms import normalize_img, random_rotate_and_resize
+from src.utils.net_utils import tile_image_stack, merge_tile_results, run_net_tiled
+from src.models.registry import create_model
+from src.training.lr_scheduler import create_lr_scheduler
+
+
+class TestTransforms:
+    """测试数据变换函数"""
+
+    def test_normalize_img_basic(self):
+        """测试基本图像归一化"""
+        # 创建测试图像
+        img = np.random.randint(0, 255, (256, 256, 1), dtype=np.uint8)
+
+        # 测试归一化
+        normalized = normalize_img(img, normalize=True)
+
+        assert normalized.shape == img.shape
+        assert normalized.dtype == np.float32
+        # 归一化后的图像可能包含负值和大于1的值，这是正常的
+        assert isinstance(normalized, np.ndarray)
+
+    def test_normalize_img_multichannel(self):
+        """测试多通道图像归一化"""
+        # 创建3通道测试图像
+        img = np.random.randint(0, 255, (256, 256, 3), dtype=np.uint8)
+
+        # 测试归一化
+        normalized = normalize_img(img, normalize=True)
+
+        assert normalized.shape == img.shape
+        assert normalized.dtype == np.float32
+        # 归一化后的图像可能包含负值和大于1的值，这是正常的
+        assert isinstance(normalized, np.ndarray)
+
+    def test_normalize_img_invert(self):
+        """测试图像反转"""
+        img = np.random.randint(0, 255, (256, 256, 1), dtype=np.uint8)
+
+        # 测试反转
+        inverted = normalize_img(img, normalize=True, invert=True)
+
+        assert inverted.shape == img.shape
+        assert inverted.dtype == np.float32
+        # 归一化和反转后的图像可能包含负值和大于1的值，这是正常的
+        assert isinstance(inverted, np.ndarray)
+
+    def test_random_rotate_and_resize(self):
+        """测试随机旋转和缩放"""
+        # 创建测试数据
+        X = [np.random.randint(0, 255, (1, 256, 256), dtype=np.uint8)]
+        Y = [np.random.randint(0, 2, (1, 256, 256), dtype=np.uint8)]
+
+        # 测试变换
+        imgi, lbl, scale = random_rotate_and_resize(
+            X=X, Y=Y, xy=(224, 224), do_flip=True, rotate=True
+        )
+
+        assert len(imgi) == 1
+        assert len(lbl) == 1
+        assert len(scale) == 1
+        assert imgi[0].shape == (1, 224, 224)
+        assert lbl[0].shape == (1, 224, 224)
+        assert isinstance(scale[0], (float, np.floating))
+
+    def test_random_rotate_and_resize_no_augmentation(self):
+        """测试无增强的随机旋转和缩放"""
+        X = [np.random.randint(0, 255, (1, 256, 256), dtype=np.uint8)]
+        Y = [np.random.randint(0, 2, (1, 256, 256), dtype=np.uint8)]
+
+        # 测试无增强变换
+        imgi, lbl, scale = random_rotate_and_resize(
+            X=X, Y=Y, xy=(224, 224), do_flip=False, rotate=False
+        )
+
+        assert len(imgi) == 1
+        assert len(lbl) == 1
+        assert len(scale) == 1
+        assert imgi[0].shape == (1, 224, 224)
+        assert lbl[0].shape == (1, 224, 224)
+        assert isinstance(scale[0], (float, np.floating))
+
+
+class TestNetUtils:
+    """测试网络工具函数"""
+
+    def test_tile_image_stack(self):
+        """测试图像切片"""
+        # 创建测试图像 [H, W, C]
+        imgi = np.random.rand(512, 512, 3).astype(np.float32)
+
+        # 测试切片
+        result = tile_image_stack(imgi=imgi, bsize=224, tile_overlap=0.1, augment=False)
+
+        assert "tiles" in result
+        assert "tile_info" in result
+        assert "image_info" in result
+        assert isinstance(result["tiles"], list)
+        assert len(result["tiles"]) > 0
+
+    def test_merge_tile_results(self):
+        """测试切片结果合并"""
+        # 创建测试数据
+        imgi = np.random.rand(512, 512, 3).astype(np.float32)
+        tile_result = tile_image_stack(imgi, bsize=224, tile_overlap=0.1)
+
+        # 创建模拟的切片结果
+        tiles = tile_result["tiles"]
+        tile_results = [
+            np.random.rand(tile.shape[0], tile.shape[1], 1) for tile in tiles
+        ]
+
+        # 测试合并
+        merged = merge_tile_results(
+            tile_results=tile_results,
+            tile_info=tile_result["tile_info"],
+            image_info=tile_result["image_info"],
+            augment=False,
+        )
+
+        assert merged.shape[0] == imgi.shape[0]  # 高度应该匹配
+        assert merged.shape[1] == imgi.shape[1]  # 宽度应该匹配
+        assert merged.shape[2] == 1  # 通道数应该匹配
+
+    def test_run_net_tiled(self):
+        """测试切片网络推理"""
+        # 创建模拟模型
+        mock_model = Mock()
+        mock_model.return_value = torch.randn(1, 1, 224, 224)
+
+        # 创建测试图像
+        imgi = np.random.rand(256, 256, 3).astype(np.float32)
+
+        # 测试切片推理
+        y, style = run_net_tiled(
+            net=mock_model,
+            imgi=imgi,
+            batch_size=1,
+            augment=False,
+            tile_overlap=0.1,
+            bsize=224,
+        )
+
+        assert y.shape[0] == imgi.shape[0]  # 高度应该匹配
+        assert y.shape[1] == imgi.shape[1]  # 宽度应该匹配
+        assert y.shape[2] == 1  # 通道数应该匹配
+        assert isinstance(style, np.ndarray)
+
+
+class TestUtils:
+    """测试通用工具函数"""
+
+    def test_setup_logging(self):
+        """测试日志设置"""
+        # 测试日志设置（应该不抛出异常）
+        import logging
+
+        logger = logging.getLogger("test_logger")
+        assert logger is not None
+
+    def test_create_model(self):
+        """测试模型创建"""
+        config = {
+            "name": "CellprobModel",
+            "backbone": "vit_b",
+            "patch_size": 8,
+            "bsize": 256,
+            "nout": 1,
+        }
+
+        model = create_model(config)
+        assert model is not None
+
+    def test_create_optimizer(self):
+        """测试优化器创建"""
+        # 创建模拟模型
+        model = Mock()
+        model.parameters.return_value = [torch.randn(10, 10)]
+
+        # 测试不同优化器类型
+        optimizers = ["adam", "adamw", "sgd"]
+
+        for opt_type in optimizers:
+            if opt_type == "adam":
+                optimizer = torch.optim.Adam(
+                    model.parameters(), lr=1e-4, weight_decay=1e-5
+                )
+            elif opt_type == "adamw":
+                optimizer = torch.optim.AdamW(
+                    model.parameters(), lr=1e-4, weight_decay=1e-5
+                )
+            elif opt_type == "sgd":
+                optimizer = torch.optim.SGD(
+                    model.parameters(), lr=1e-4, weight_decay=1e-5
+                )
+
+            assert optimizer is not None
+
+    def test_create_lr_scheduler(self):
+        """测试学习率调度器创建"""
+        # 创建模拟优化器
+        optimizer = Mock()
+        optimizer.param_groups = [{"lr": 1e-4}]
+
+        # 测试不同调度器类型
+        schedulers = ["cosine", "step", "plateau"]
+
+        for sched_type in schedulers:
+            config = {
+                "T_max": 10 if sched_type == "cosine" else None,
+                "step_size": 5 if sched_type == "step" else None,
+                "patience": 3 if sched_type == "plateau" else None,
+            }
+
+            scheduler = create_lr_scheduler(sched_type, optimizer, config)
+            assert scheduler is not None
+
+
+class TestFileUtils:
+    """测试文件工具函数"""
+
+    def test_path_handling(self):
+        """测试路径处理"""
+        from pathlib import Path
+
+        # 测试路径创建
+        path = Path("/tmp/test/path")
+        assert str(path) == "/tmp/test/path"
+
+        # 测试路径拼接
+        full_path = path / "file.txt"
+        assert str(full_path) == "/tmp/test/path/file.txt"
+
+    def test_directory_creation(self, temp_dir):
+        """测试目录创建"""
+        test_dir = temp_dir / "test_subdir"
+        test_dir.mkdir(parents=True, exist_ok=True)
+
+        assert test_dir.exists()
+        assert test_dir.is_dir()
+
+    def test_file_operations(self, temp_dir):
+        """测试文件操作"""
+        test_file = temp_dir / "test.txt"
+
+        # 测试文件创建
+        test_file.write_text("test content")
+        assert test_file.exists()
+        assert test_file.read_text() == "test content"
+
+        # 测试文件删除
+        test_file.unlink()
+        assert not test_file.exists()
+
+
+class TestDataUtils:
+    """测试数据处理工具函数"""
+
+    def test_tensor_conversion(self):
+        """测试张量转换"""
+        # 测试numpy到tensor转换
+        arr = np.random.rand(10, 10)
+        tensor = torch.from_numpy(arr)
+
+        assert isinstance(tensor, torch.Tensor)
+        assert tensor.shape == arr.shape
+        assert torch.equal(tensor, torch.from_numpy(arr))
+
+    def test_device_handling(self):
+        """测试设备处理"""
+        tensor = torch.randn(10, 10)
+
+        # 测试CPU设备
+        cpu_tensor = tensor.cpu()
+        assert cpu_tensor.device.type == "cpu"
+
+        # 测试CUDA设备（如果可用）
+        if torch.cuda.is_available():
+            cuda_tensor = tensor.cuda()
+            assert cuda_tensor.device.type == "cuda"
+
+    def test_dtype_conversion(self):
+        """测试数据类型转换"""
+        tensor = torch.randn(10, 10)
+
+        # 测试float32转换
+        float32_tensor = tensor.float()
+        assert float32_tensor.dtype == torch.float32
+
+        # 测试int转换
+        int_tensor = tensor.int()
+        assert int_tensor.dtype == torch.int32

@@ -191,3 +191,18 @@ class CellposePipeline(BasePipeline):
             "cellprob_threshold": self.cellprob_threshold,
             "flow_threshold": self.flow_threshold,
         }
+
+    def inference_dataset(self, dataset_name: str, data_loader, output_dir):
+        """对指定数据集进行推理（Cellpose特定实现）
+
+        Args:
+            dataset_name: 数据集名称 ("train", "val", "test")
+            data_loader: 数据加载器
+            output_dir: 输出目录
+        """
+        self.model.eval()
+        self.logger.info(f"开始推理 {dataset_name} 数据集...")
+
+        # 待实现
+
+        self.logger.info(f"{dataset_name} 数据集推理完成")
