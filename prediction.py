@@ -52,12 +52,10 @@ import torch
 import wandb
 import glob
 import argparse
-from ..src.evaluation import SegMetricsTorch
-from ..src.visualization import SegmentationComparator, plot_model_summary, plot_score_distribution
-
 import os
-os.environ["http_proxy"] = "http://172.168.10.111:1080"
-os.environ["https_proxy"] = "http://172.168.10.111:1080"
+from typing import Dict, Any, List, Tuple
+from src.evaluation import SegMetricsTorch
+from src.visualization import SegmentationComparator, plot_model_summary, plot_score_distribution
 
 
 class SegmentationEvaluator:
@@ -182,7 +180,8 @@ class SegmentationEvaluator:
                 project=wandb_project,
                 entity=wandb_entity,
                 name=wandb_run_name,
-                mode="online"
+                dir='experiment/metrics_logs',
+                mode="offline"
             )
 
             metrics_summary, metrics_by_image, filenames = self._calculate_metrics()
@@ -250,23 +249,23 @@ def main():
     parser = argparse.ArgumentParser(description="Evaluate and compare segmentation models.")
 
     parser.add_argument('--model-names', nargs='+', 
-                        default=[],
+                        default=['U-Net-livecell', 'Deeplabv3-livecell', 'cellpose-base-livecell'],
                         help='model_name_1, model_name_2 ...')
 
     parser.add_argument('--img-dir', type=str, 
-                        default='',
+                        default='/home/wsy_cellspace/livecell/livecell_coco_test/images',
                         help='/path/to/your/images/')
 
     parser.add_argument('--mask-dir', type=str, 
-                        default='',
+                        default='/home/wsy_cellspace/livecell/livecell_coco_test/masks',
                         help='/path/to/your/masks/')
 
     parser.add_argument('--root-pred-dir', type=str, 
-                        default='',
+                        default='/mnt/disk1/cell_space/preds',
                         help='/path/to/your/pred/')
 
     parser.add_argument('--dataset-name', type=str, 
-                        default='',
+                        default='livecell',
                         help='使用的数据集名称(deepcell、livecell、incucyte)，用于W&B运行命名.')
 
     parser.add_argument('--plot-bad-cases', action='store_false',
@@ -297,7 +296,7 @@ def main():
         wandb_project=args.wandb_project,
         wandb_entity=args.wandb_entity,
         wandb_run_name=f'{args.dataset_name}-compare',
-        mode = 'online'
+        mode='offline' #线上自行选择
     )
 
 if __name__ == "__main__":
