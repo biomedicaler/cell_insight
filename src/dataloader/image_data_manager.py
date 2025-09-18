@@ -110,36 +110,39 @@ class ImageDataManager(BaseDataManager):
                 val_label_dir = self.val_mask_dir
                 test_label_dir = self.test_mask_dir
 
-            train_dataset = ImageDataset(
+            self.train_dataset = ImageDataset(
                 data_dir=self.train_dir,
                 image_extensions=self.image_extensions,
                 label_dir=train_label_dir,
                 label_suffix=self.label_suffix,
                 label_type=self.label_type,
                 transform_config=self.transform_config,
+                is_training=True,  # 训练集应用数据增强
             )
 
-            val_dataset = ImageDataset(
+            self.val_dataset = ImageDataset(
                 data_dir=self.val_dir,
                 image_extensions=self.image_extensions,
                 label_dir=val_label_dir,
                 label_suffix=self.label_suffix,
                 label_type=self.label_type,
                 transform_config=self.transform_config,
+                is_training=True,
             )
 
-            test_dataset = ImageDataset(
+            self.test_dataset = ImageDataset(
                 data_dir=self.test_dir,
                 image_extensions=self.image_extensions,
                 label_dir=test_label_dir,
                 label_suffix=self.label_suffix,
                 label_type=self.label_type,
                 transform_config=self.transform_config,
+                is_training=True,
             )
 
             # 创建数据加载器
             self.train_loader = DataLoader(
-                train_dataset,
+                self.train_dataset,
                 batch_size=self.batch_size,
                 shuffle=self.shuffle,
                 num_workers=self.num_workers,
@@ -147,7 +150,7 @@ class ImageDataManager(BaseDataManager):
             )
 
             self.val_loader = DataLoader(
-                val_dataset,
+                self.val_dataset,
                 batch_size=self.batch_size,
                 shuffle=False,
                 num_workers=self.num_workers,
@@ -155,7 +158,7 @@ class ImageDataManager(BaseDataManager):
             )
 
             self.test_loader = DataLoader(
-                test_dataset,
+                self.test_dataset,
                 batch_size=self.batch_size,
                 shuffle=False,
                 num_workers=self.num_workers,
@@ -164,9 +167,9 @@ class ImageDataManager(BaseDataManager):
 
             # 记录数据集信息
             self.dataset_info = {
-                "train_samples": len(train_dataset),
-                "val_samples": len(val_dataset),
-                "test_samples": len(test_dataset),
+                "train_samples": len(self.train_dataset),
+                "val_samples": len(self.val_dataset),
+                "test_samples": len(self.test_dataset),
                 "train_dir": str(self.train_dir),
                 "val_dir": str(self.val_dir),
                 "test_dir": str(self.test_dir),
@@ -175,9 +178,9 @@ class ImageDataManager(BaseDataManager):
             }
 
             logger.info(f"数据集初始化完成:")
-            logger.info(f"  训练样本: {len(train_dataset)}")
-            logger.info(f"  验证样本: {len(val_dataset)}")
-            logger.info(f"  测试样本: {len(test_dataset)}")
+            logger.info(f"  训练样本: {len(self.train_dataset)}")
+            logger.info(f"  验证样本: {len(self.val_dataset)}")
+            logger.info(f"  测试样本: {len(self.test_dataset)}")
 
         except Exception as e:
             logger.error(f"数据集初始化失败: {e}")
@@ -194,6 +197,31 @@ class ImageDataManager(BaseDataManager):
     def create_test_loader(self) -> DataLoader:
         """创建测试数据加载器"""
         return self.test_loader
+
+    def set_training_mode(self, is_training: bool):
+        """设置所有数据集的训练模式
+
+        Args:
+            is_training: 是否为训练模式
+        """
+        if hasattr(self, "train_dataset"):
+            self.train_dataset.set_training_mode(is_training)
+        if hasattr(self, "val_dataset"):
+            self.val_dataset.set_training_mode(is_training)
+        if hasattr(self, "test_dataset"):
+            self.test_dataset.set_training_mode(is_training)
+
+        logger.info(f"所有数据集训练模式已设置为: {'训练' if is_training else '推理'}")
+
+    def set_visualization_mode(self):
+        """设置为可视化模式（训练时使用，带数据增强）"""
+        self.set_training_mode(True)
+        logger.info("已设置为可视化模式（带数据增强）")
+
+    def set_inference_mode(self):
+        """设置为推理模式（最终推理时使用，不带数据增强）"""
+        self.set_training_mode(False)
+        logger.info("已设置为推理模式（不带数据增强）")
 
     def get_data_stats(self) -> Dict[str, Any]:
         """获取数据统计信息"""

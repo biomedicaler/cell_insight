@@ -8,6 +8,7 @@ import numpy as np
 from abc import ABC, abstractmethod
 from typing import Dict, Any, Union, Tuple, List, Optional
 import logging
+from pathlib import Path
 from ..training.lr_scheduler import create_lr_scheduler
 from ..training.checkpoint_manager import CheckpointManager
 from ..dataloader.data_manager_factory import DataManagerFactory
@@ -51,6 +52,15 @@ class BasePipeline(ABC):
         # 全局步数计数器
         self.global_step = 0
         self.epoch = 0
+
+        # 推理配置
+        self.inference_config = self.config.get("inference", {})
+        self.inference_output_dir = self.inference_config.get(
+            "output_dir", "inference_results"
+        )
+        self.inference_datasets = self.inference_config.get(
+            "datasets", {"train": True, "val": True, "test": True}
+        )
 
         # 初始化数据管理器
         self._init_data_manager()
@@ -517,7 +527,7 @@ class BasePipeline(ABC):
 
         # 获取数据加载器
         train_loader, val_loader, test_loader = self.get_data_loaders()
-
+        self.data_manager.set_training_mode(True)
         # 训练配置
         training_config = config.get("training", {})
         epochs = training_config.get("epochs", 100)
@@ -662,7 +672,9 @@ class BasePipeline(ABC):
             "epochs_trained": len(train_loss_history),
         }
         self.on_training_completion(final_results)
-
+        # 训练完成后运行推理
+        self.data_manager.set_training_mode(False)
+        self.run_inference()
         # 返回训练结果
         return final_results
 
@@ -709,6 +721,93 @@ class BasePipeline(ABC):
 
         # 设置优化器并创建学习率调度器
         self.set_optimizer(self.optimizer)
+
+    def run_inference(self, checkpoint_path: Optional[str] = None):
+        """运行统一推理
+
+        Args:
+            checkpoint_path: 检查点路径，如果为None则使用当前模型
+        """
+        if checkpoint_path:
+            self.load_checkpoint(checkpoint_path)
+
+        # 设置为推理模式（不应用数据增强）
+        if self.data_manager:
+            self.data_manager.set_inference_mode()
+
+        self.logger.info("开始统一推理...")
+
+        # 创建输出目录
+        output_dir = Path(self.inference_output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+
+        # 对配置的数据集进行推理
+        if self.inference_datasets.get("train", False):
+            self._inference_dataset("train", output_dir)
+
+        if self.inference_datasets.get("val", False):
+            self._inference_dataset("val", output_dir)
+
+        if self.inference_datasets.get("test", False):
+            self._inference_dataset("test", output_dir)
+
+        self.logger.info(f"统一推理完成，结果保存在: {output_dir}")
+
+    def _inference_dataset(self, dataset_name: str, output_dir: Path):
+        """对指定数据集进行推理（由子类实现具体逻辑）
+
+        Args:
+            dataset_name: 数据集名称 ("train", "val", "test")
+            output_dir: 输出目录
+        """
+        if not self.data_manager:
+            self.logger.warning("数据管理器未初始化")
+            return
+
+        # 获取对应的数据加载器
+        if dataset_name == "train":
+            data_loader = self.data_manager.create_train_loader()
+        elif dataset_name == "val":
+            data_loader = self.data_manager.create_val_loader()
+        elif dataset_name == "test":
+            data_loader = self.data_manager.create_test_loader()
+        else:
+            self.logger.error(f"未知的数据集名称: {dataset_name}")
+            return
+
+        if not data_loader:
+            self.logger.warning(f"{dataset_name} 数据加载器未创建")
+            return
+
+        # 创建数据集输出目录
+        dataset_output_dir = output_dir / dataset_name
+        dataset_output_dir.mkdir(parents=True, exist_ok=True)
+
+        # 调用子类实现的推理方法
+        self.inference_dataset(dataset_name, data_loader, dataset_output_dir)
+
+    @abstractmethod
+    def inference_dataset(self, dataset_name: str, data_loader, output_dir: Path):
+        """对指定数据集进行推理（由子类实现）
+
+        Args:
+            dataset_name: 数据集名称 ("train", "val", "test")
+            data_loader: 数据加载器
+            output_dir: 输出目录
+        """
+        pass
+
+
+
+    def set_visualization_mode(self):
+        """设置为可视化模式（训练时使用，带数据增强）"""
+        if self.data_manager:
+            self.data_manager.set_visualization_mode()
+
+    def set_inference_mode(self):
+        """设置为推理模式（最终推理时使用，不带数据增强）"""
+        if self.data_manager:
+            self.data_manager.set_inference_mode()
 
 
 def create_pipeline(pipeline_type: str, config: Dict[str, Any]) -> BasePipeline:

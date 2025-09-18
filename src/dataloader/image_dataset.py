@@ -28,6 +28,7 @@ class ImageDataset(Dataset):
         label_suffix: str = "_mask",
         label_type: str = "mask",  # "mask" 或 "flow_labels"
         transform_config: Optional[Dict[str, Any]] = None,
+        is_training: bool = True,  # 是否为训练模式，训练时应用数据增强，推理时不应用
     ):
         """初始化图片数据集
 
@@ -38,6 +39,7 @@ class ImageDataset(Dataset):
             label_suffix: 标签文件后缀
             label_type: 标签类型，"mask"表示传统掩码，"flow_labels"表示包含细胞概率和流场的组合标签
             transform_config: 数据变换配置
+            is_training: 是否为训练模式，训练时应用数据增强，推理时不应用
         """
         self.data_dir = Path(data_dir)
         self.image_extensions = image_extensions
@@ -45,6 +47,7 @@ class ImageDataset(Dataset):
         self.label_suffix = label_suffix
         self.label_type = label_type
         self.transform_config = transform_config or {}
+        self.is_training = is_training
 
         # 获取所有图像文件
         self.image_files = self._get_image_files()
@@ -158,7 +161,8 @@ class ImageDataset(Dataset):
 
         enable_augmentation = self.transform_config.get("enable_augmentation", True)
 
-        if enable_augmentation:
+        # 只有在训练模式下才应用数据增强
+        if enable_augmentation and self.is_training:
             scale_range = self.transform_config.get("scale_range", 1.0)
             do_flip = self.transform_config.get("do_flip", True)
             rotate = self.transform_config.get("rotate", True)
@@ -193,24 +197,16 @@ class ImageDataset(Dataset):
 
             label = lbl[0]
 
-        else:
-            # 不使用数据增强，直接调整大小
-            image = cv2.resize(image, target_size)
-
-            if len(label.shape) == 2:
-                # 掩码使用最近邻插值
-                label = cv2.resize(label, target_size, interpolation=cv2.INTER_NEAREST)
-            else:
-                # 多通道标签使用线性插值
-                resized_channels = []
-                for i in range(label.shape[0]):
-                    resized_channel = cv2.resize(
-                        label[i], target_size, interpolation=cv2.INTER_LINEAR
-                    )
-                    resized_channels.append(resized_channel)
-                label = np.stack(resized_channels, axis=0)
-
         return image, label
+
+    def set_training_mode(self, is_training: bool):
+        """动态设置训练模式
+
+        Args:
+            is_training: 是否为训练模式
+        """
+        self.is_training = is_training
+        logger.info(f"数据集训练模式已设置为: {'训练' if is_training else '推理'}")
 
     def __len__(self) -> int:
         return len(self.image_files)

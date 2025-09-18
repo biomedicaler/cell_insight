@@ -23,7 +23,7 @@ model:
 # 数据路径配置
 data:
   # 基础数据目录
-  data_dir: "/home/zhoucan/data/8-27-dataset/8-27-dataset/cell_3"                         # 基础数据目录，包含train、val、test子目录
+  data_dir: "/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1"                         # 基础数据目录，包含train、val、test子目录
   
   # 预分割数据集目录（可选，如果不指定则使用data_dir下的子目录）
   # train_dir: "data/train"                  # 训练数据目录（可选）
@@ -87,7 +87,7 @@ training:
   learning_rate: 0.0001  # 降低学习率
   weight_decay: 0.0001
   batch_size: 8
-  num_epochs: 100
+  epochs: 0
   device: "cuda"
   optimizer:
     type: "adam"
@@ -147,3 +147,11 @@ wandb:
   name: "cellprob-9-18"
   entity: "crxc"
   tags: ["cellprob"]
+
+# 推理配置
+inference:
+  output_dir: "/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1/inference_results/cellprob"  # 推理结果输出目录
+  datasets:  # 指定要对哪些数据集进行推理
+    train: true   # 对训练集进行推理
+    val: true     # 对验证集进行推理
+    test: true    # 对测试集进行推理

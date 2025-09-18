@@ -85,7 +85,7 @@ def average_tiles(y, ysub, xsub, Ly, Lx):
     return yf
 
 
-def make_tiles(imgi, bsize=224, augment=False, tile_overlap=0.1):
+def make_tiles(imgi, bsize=256, augment=False, tile_overlap=0.1):
     """Make tiles of image to run at test-time.
 
     Args:

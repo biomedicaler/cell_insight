@@ -1,0 +1,22 @@
+# 测试依赖
+pytest>=6.0.0
+pytest-cov>=2.10.0
+pytest-xdist>=2.0.0
+pytest-mock>=3.6.0
+pytest-timeout>=1.4.0
+pytest-html>=2.1.0
+pytest-benchmark>=3.2.0
+
+# 代码质量
+black>=21.0.0
+flake8>=3.8.0
+isort>=5.0.0
+mypy>=0.800
+
+# 性能监控
+psutil>=5.8.0
+memory-profiler>=0.60.0
+
+# 测试工具
+coverage>=5.0.0
+codecov>=2.1.0

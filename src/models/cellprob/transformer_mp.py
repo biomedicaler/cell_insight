@@ -99,7 +99,7 @@ class TransformerMP(nn.Module):
         x = self.encoder.neck(x.permute(0, 3, 1, 2))
         x = self.out(x)
         x = F.conv_transpose2d(x, self.W2, stride=self.ps, padding=0)
-        return x, torch.randn((x.shape[0], 256), device=x.device)
+        return x
 
     def load_model(self, fname, multigpu=True, strict=True):
         """
