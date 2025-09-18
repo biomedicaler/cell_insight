@@ -186,7 +186,7 @@ class SegmentationComparator:
             axes[0, 2].set_title('Ground Truth (Boundary)')
             axes[0, 3].axis('off')
 
-            wandb_caption = "Segmentation Comparison:\n"
+            wandb_caption = "Segmentation Comparison:"
 
             # --- 后续行：模型对比 ---
             for i, (model_name, results) in enumerate(predictions.items()):
@@ -247,7 +247,7 @@ class SegmentationComparator:
                 ax_err_map.set_title(f'Error Map ({model_name})')
 
                 # --- 6b. W&B更友好 ---
-                wandb_caption += f"- {model_name}: Dice={dice_str}, IoU={iou_str}, FP={fp_pct:.2%}, FN={fn_pct:.2%}\n"
+                wandb_caption += f" {model_name}: Dice={dice_str}, IoU={iou_str}, FP={fp_pct:.2%}, FN={fn_pct:.2%};"
 
             for ax in axes.flatten():
                 ax.axis('off')
@@ -262,7 +262,8 @@ class SegmentationComparator:
                 else:
                     print("错误: output_mode='save' 需要提供 save_path 参数。")
             elif output_mode == 'wandb':
-                wandb_image = wandb.Image(fig, caption=wandb_caption)
+                # wandb_image = wandb.Image(fig, caption=wandb_caption)
+                wandb_image = wandb.Image(fig)
                 plt.close(fig)
                 return wandb_image
             plt.close(fig)

@@ -1,0 +1,148 @@
+# Unet模型配置文件
+# 
+# 使用说明：
+# 1. 修改 data 部分中的路径配置，支持相对路径和绝对路径
+# 2. 相对路径相对于项目根目录，绝对路径以 / 开头
+# 3. 训练时可通过命令行参数覆盖配置中的路径：
+#    python train_models.py --models unet  --output_dir /mnt/disk1/cell_space/preds/cell_3/unet_results
+# 4. 确保所有指定的目录存在，或程序会自动创建输出目录
+
+# 模型配置
+# 构建模型时需要的参数
+model:
+  name: "UnetModel"
+  n_channels: 3        
+  n_classes: 1         
+  bilinear: false
+  device: "cuda"
+
+# 数据路径配置
+data:
+  # 基础数据目录
+  data_dir: "/mnt/disk1/cell_space/8-27-dataset/cell_1"                         # 基础数据目录，包含train、val、test子目录
+  
+  # 预分割数据集目录（可选，如果不指定则使用data_dir下的子目录）
+  # train_dir: "/mnt/disk1/cell_space/8-27-dataset/cell_3/train"                  # 训练数据目录（可选）
+  # val_dir: "/mnt/disk1/cell_space/8-27-dataset/cell_3/val"                      # 验证数据目录（可选）
+  # test_dir: "/mnt/disk1/cell_space/8-27-dataset/cell_3/test"                    # 测试数据目录（可选）
+  
+  # 掩码和流场目录（可选，默认在各自分割目录下）
+  # train_mask_dir: "/mnt/disk1/cell_space/8-27-dataset/cell_3/train/removed_holes_masks"      # 训练掩码目录（可选）
+  # val_mask_dir: "/mnt/disk1/cell_space/8-27-dataset/cell_3/val/removed_holes_masks"          # 验证掩码目录（可选）
+  # test_mask_dir: "/mnt/disk1/cell_space/8-27-dataset/cell_3/test/removed_holes_masks"        # 测试掩码目录（可选）
+  # train_flow_dir: "data/train/flows"      # 训练流场目录（可选）
+  # val_flow_dir: "data/val/flows"          # 验证流场目录（可选）
+  # test_flow_dir: "data/test/flows"        # 测试流场目录（可选）
+  
+  # 文件格式配置
+  image_formats: [".tif", ".tiff", ".png", ".jpg", ".jpeg"]  # 支持的图像格式
+  
+  # 标签配置
+  label_type: "mask"           # 标签类型："mask"表示传统掩码，"flow_labels"表示包含细胞概率和流场的组合标签
+  label_suffix: ""               # 标签文件后缀
+  
+  # 数据组织结构（使用data_dir配置）：
+  # data/
+  # ├── train/          # 训练数据
+  # │   ├── images/     # 训练图像 (.tif, .png等)
+  # │   ├── masks/      # 训练掩码 (.tif, .png等)
+  # │   └── flows/      # 训练流场 (.npy文件)
+  # ├── val/            # 验证数据
+  # │   ├── images/     # 验证图像 (.tif, .png等)
+  # │   ├── masks/      # 验证掩码 (.tif, .png等)
+  # │   └── flows/      # 验证流场 (.npy文件)
+  # └── test/           # 测试数据
+  #     ├── images/     # 测试图像 (.tif, .png等)
+  #     ├── masks/      # 测试掩码 (.tif, .png等)
+  #     └── flows/      # 测试流场 (.npy文件)
+  
+  # 或者分别指定各个目录（使用train_dir/val_dir/test_dir配置）：
+  # train_dir: "/path/to/train"
+  # val_dir: "/path/to/val"  
+  # test_dir: "/path/to/test"
+  
+  # 路径配置示例（注释掉，实际使用时取消注释并修改）
+  # train_dir: "/home/user/dataset/train"     # 绝对路径示例
+  # val_dir: "/home/user/dataset/val"         # 绝对路径示例
+  # test_dir: "/home/user/dataset/test"       # 绝对路径示例
+
+# 数据预处理
+preprocessing:
+  normalize: true
+  invert: false
+  rescale: null
+  diameter: null
+
+# 数据变换配置
+transform:
+  target_size: [256, 256]           # 目标图像大小
+  enable_augmentation: true         # 是否启用数据增强
+  scale_range: 1.0                  # 缩放范围
+  do_flip: true                     # 是否启用翻转
+  rotate: true                      # 是否启用旋转
+
+# 训练参数
+training:
+  learning_rate: 0.0001  # 降低学习率
+  weight_decay: 0.0001
+  batch_size: 8
+  num_epochs: 100
+  device: "cuda"
+  optimizer:
+    type: "adam"
+    lr: 0.0001  # 降低学习率
+    weight_decay: 0.0001
+    betas: [0.9, 0.999]
+# 学习率调度器配置
+lr_scheduler:
+  type: "cosine"
+  enabled: true
+  config:
+    T_max: 100
+    eta_min: 0.000001
+
+# 检查点配置
+checkpoint:
+  enabled: true
+  save_frequency: 10
+  save_best: true
+  monitor: "val_loss"
+  save_dir: "checkpoints/unet"
+  
+# # 损失函数配置
+# loss:
+#   type: "unet"
+#   cell_prob_weight: 1.0
+#   flow_weight: 0.5
+
+# # 后处理配置
+# postprocessing:
+#   flow_threshold: 0.4
+#   cellprob_threshold: 0.0
+#   min_size: 15
+#   stitch_threshold: 0.0
+
+# Pipeline配置
+pipeline:
+  type: "wandb_unet" 
+  config:
+    weight_bce: 1.0
+    weight_dice: 1.0
+    normalize: true
+    mean: [0.485, 0.456, 0.406]
+    std: [0.229, 0.224, 0.225]
+
+visualization:
+  enabled: true
+  type: "wandb"
+  log_frequency: 1
+  log_images: true
+  log_metrics: true
+  max_images: 8
+
+# WandB配置（当启用可视化时使用）
+wandb:
+  project: "cellinsight"
+  name: "unet-9-18"
+  entity: "crxc"
+  tags: ["unet"]
