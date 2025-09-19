@@ -120,6 +120,9 @@ def train_single_model(
         model_config = load_model_config(model_name)
         config = merge_configs(base_config, model_config)
 
+        # 设置日志
+        logger = setup_logging(config, model_name)
+        
         # 处理数据目录
         if data_dir:
             if force_data_dir:
@@ -144,9 +147,6 @@ def train_single_model(
                     logger.info(f"配置中未指定数据目录，使用: {data_dir}")
                 else:
                     logger.info(f"使用配置中的数据目录: {config_data_dir}")
-
-        # 设置日志
-        logger = setup_logging(config, model_name)
 
         # 创建Pipeline
         factory = AutoModelFactory()

@@ -55,13 +55,11 @@ class MetricPipeline(BasePipeline, ABC):
 
     def reset(self):
         """重置所有累积的指标状态，在每次评估开始时调用。"""
-        # 微平均 (Micro) 累加器
         self.total_tp = 0.0
         self.total_fp = 0.0
         self.total_tn = 0.0
         self.total_fn = 0.0
 
-        # 宏平均 (Macro) 指标列表
         self.metric_lists: Dict[str, List[float]] = {
             "dice": [],
             "iou": [],

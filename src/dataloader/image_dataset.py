@@ -25,7 +25,7 @@ class ImageDataset(Dataset):
         data_dir: Union[str, Path],
         image_extensions: List[str] = [".jpg", ".jpeg", ".png", ".tiff", ".tif"],
         label_dir: Optional[Union[str, Path]] = None,
-        label_suffix: str = "_mask",
+        label_suffix: str = "_masks",
         label_type: str = "mask",  # "mask" 或 "flow_labels"
         transform_config: Optional[Dict[str, Any]] = None,
         is_training: bool = True,  # 是否为训练模式，训练时应用数据增强，推理时不应用
