@@ -101,7 +101,12 @@ def train_single_model(
     base_config: Dict[str, Any],
     output_dir: Path,
     data_dir: Optional[str] = None,
-    force_data_dir: bool = False,
+    force_config: bool = False,
+    epochs: Optional[int] = None,
+    learning_rate: Optional[float] = None,
+    batch_size: Optional[int] = None,
+    device: Optional[str] = None,
+    inference_datasets: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """训练单个模型
 
@@ -110,7 +115,12 @@ def train_single_model(
         base_config: 基础配置
         output_dir: 输出目录
         data_dir: 数据目录（覆盖配置文件）
-        force_data_dir: 是否强制使用data_dir，覆盖所有配置中的数据路径
+        force_config: 是否强制使用命令行参数，覆盖配置文件中的所有对应设置
+        epochs: 训练轮数（覆盖配置文件）
+        learning_rate: 学习率（覆盖配置文件）
+        batch_size: 批次大小（覆盖配置文件）
+        device: 训练设备（覆盖配置文件）
+        inference_datasets: 推理数据集列表（覆盖配置文件）
 
     Returns:
         Dict[str, Any]: 训练结果
@@ -122,10 +132,10 @@ def train_single_model(
 
         # 设置日志
         logger = setup_logging(config, model_name)
-        
+
         # 处理数据目录
         if data_dir:
-            if force_data_dir:
+            if force_config:
                 # 强制覆盖模式：无论配置如何都使用命令行指定的路径
                 if "data" not in config:
                     config["data"] = {}
@@ -147,6 +157,71 @@ def train_single_model(
                     logger.info(f"配置中未指定数据目录，使用: {data_dir}")
                 else:
                     logger.info(f"使用配置中的数据目录: {config_data_dir}")
+
+        # 处理训练参数覆盖
+        if force_config:
+            # 强制覆盖模式：使用命令行参数覆盖所有对应设置
+            if epochs is not None:
+                if "training" not in config:
+                    config["training"] = {}
+                config["training"]["epochs"] = epochs
+                logger.info(f"强制设置训练轮数: {epochs}")
+
+            if learning_rate is not None:
+                if "training" not in config:
+                    config["training"] = {}
+                config["training"]["learning_rate"] = learning_rate
+                # 同时更新optimizer中的lr
+                if "optimizer" not in config["training"]:
+                    config["training"]["optimizer"] = {}
+                config["training"]["optimizer"]["lr"] = learning_rate
+                logger.info(f"强制设置学习率: {learning_rate}")
+
+            if batch_size is not None:
+                if "training" not in config:
+                    config["training"] = {}
+                config["training"]["batch_size"] = batch_size
+                logger.info(f"强制设置批次大小: {batch_size}")
+
+            if device is not None:
+                if "training" not in config:
+                    config["training"] = {}
+                config["training"]["device"] = device
+                logger.info(f"强制设置训练设备: {device}")
+        else:
+            # 智能选择模式：如果配置中没有设置，则使用命令行参数
+            if epochs is not None and config.get("training", {}).get("epochs") is None:
+                if "training" not in config:
+                    config["training"] = {}
+                config["training"]["epochs"] = epochs
+                logger.info(f"配置中未指定训练轮数，使用: {epochs}")
+
+            if (
+                learning_rate is not None
+                and config.get("training", {}).get("learning_rate") is None
+            ):
+                if "training" not in config:
+                    config["training"] = {}
+                config["training"]["learning_rate"] = learning_rate
+                if "optimizer" not in config["training"]:
+                    config["training"]["optimizer"] = {}
+                config["training"]["optimizer"]["lr"] = learning_rate
+                logger.info(f"配置中未指定学习率，使用: {learning_rate}")
+
+            if (
+                batch_size is not None
+                and config.get("training", {}).get("batch_size") is None
+            ):
+                if "training" not in config:
+                    config["training"] = {}
+                config["training"]["batch_size"] = batch_size
+                logger.info(f"配置中未指定批次大小，使用: {batch_size}")
+
+            if device is not None and config.get("training", {}).get("device") is None:
+                if "training" not in config:
+                    config["training"] = {}
+                config["training"]["device"] = device
+                logger.info(f"配置中未指定训练设备，使用: {device}")
 
         # 创建Pipeline
         factory = AutoModelFactory()
@@ -181,6 +256,35 @@ def train_single_model(
             "results": training_results,
             "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
         }
+
+        # 更新推理配置
+        if "inference" not in config:
+            config["inference"] = {}
+
+        # 设置推理输出目录为 output_dir/model_name
+        config["inference"]["output_dir"] = str(output_dir / model_name)
+
+        # 设置推理数据集
+        if inference_datasets is not None:
+            if force_config:
+                # 强制覆盖模式：无论配置如何都使用命令行参数
+                config["inference"]["datasets"] = {
+                    "train": "train" in inference_datasets,
+                    "val": "val" in inference_datasets,
+                    "test": "test" in inference_datasets,
+                }
+                logger.info(f"强制设置推理数据集: {inference_datasets}")
+            else:
+                # 智能选择模式：如果配置中没有设置推理数据集，则使用命令行参数
+                if "datasets" not in config["inference"]:
+                    config["inference"]["datasets"] = {
+                        "train": "train" in inference_datasets,
+                        "val": "val" in inference_datasets,
+                        "test": "test" in inference_datasets,
+                    }
+                    logger.info(f"配置中未指定推理数据集，使用: {inference_datasets}")
+                else:
+                    logger.info(f"使用配置中的推理数据集设置")
 
         # 保存结果到文件
         results_file = output_dir / model_name / "training_results.json"
@@ -246,7 +350,10 @@ def main():
     """主函数"""
     parser = argparse.ArgumentParser(description="通用模型训练脚本")
     parser.add_argument(
-        "--models", nargs="+", default=["cellprob"], help="要训练的模型列表，按顺序执行"
+        "--models",
+        nargs="+",
+        default=["cellprob", "unet", "deeplab"],
+        help="要训练的模型列表，按顺序执行",
     )
     parser.add_argument("--list-models", action="store_true", help="列出所有可用的模型")
     parser.add_argument(
@@ -262,11 +369,41 @@ def main():
         help="数据目录（智能模式：如果配置中未指定则使用此路径）",
     )
     parser.add_argument(
-        "--force_data_dir",
+        "--force_config",
         action="store_true",
-        help="强制模式：无论配置如何都使用--data_dir指定的路径",
+        default=True,
+        help="强制模式：使用命令行参数覆盖配置文件中的所有对应设置",
     )
-    parser.add_argument("--output_dir", type=str, default="./results", help="输出目录")
+    parser.add_argument(
+        "--output_dir",
+        type=str,
+        default="/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1/inference_results",
+        help="输出目录（推理配置中output_dir的父目录，会为每个模型创建子目录）",
+    )
+
+    # 训练参数
+    parser.add_argument(
+        "--epochs", type=int, default=1, help="训练轮数（覆盖配置文件设置）"
+    )
+    parser.add_argument(
+        "--learning_rate", type=float, default=None, help="学习率（覆盖配置文件设置）"
+    )
+    parser.add_argument(
+        "--batch_size", type=int, default=None, help="批次大小（覆盖配置文件设置）"
+    )
+    parser.add_argument(
+        "--device", type=str, default=None, help="训练设备（覆盖配置文件设置）"
+    )
+
+    # 推理参数
+    parser.add_argument(
+        "--inference_datasets",
+        nargs="+",
+        choices=["train", "val", "test"],
+        default=["val", "test"],
+        help="指定推理数据集（默认：train val test）",
+    )
+
     parser.add_argument(
         "--resume", type=str, default=None, help="从检查点恢复训练（指定模型名）"
     )
@@ -328,7 +465,16 @@ def main():
         print("-" * 40)
 
         result = train_single_model(
-            model_name, base_config, output_dir, args.data_dir, args.force_data_dir
+            model_name,
+            base_config,
+            output_dir,
+            args.data_dir,
+            args.force_config,
+            args.epochs,
+            args.learning_rate,
+            args.batch_size,
+            args.device,
+            args.inference_datasets,
         )
         all_results.append(result)
 

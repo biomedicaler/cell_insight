@@ -32,7 +32,9 @@ class WandBPipeline(VisualizationPipeline):
         self.experiment_name = self.wandb_config.get("name", None)
         self.tags = self.wandb_config.get("tags", [])
         self.max_images = self.visualization_config.get("max_images", 1)
-        self.train_visual_images = self.visualization_config.get("train_visual_images", 1)
+        self.train_visual_images = self.visualization_config.get(
+            "train_visual_images", 1
+        )
         self.val_visual_images = self.visualization_config.get("val_visual_images", 1)
         self.test_visual_images = self.visualization_config.get("test_visual_images", 1)
         self.entity = self.wandb_config.get("entity", None)
@@ -118,7 +120,7 @@ class WandBPipeline(VisualizationPipeline):
         """训练步骤可视化"""
         if not self.enable_visualization or self.wandb_run is None:
             return
-        
+
         # 使用全局步数进行记录
         wandb.log({"train_step/loss": metrics["loss"]}, step=self.get_global_step())
 
@@ -141,7 +143,15 @@ class WandBPipeline(VisualizationPipeline):
         }
 
         # 记录到wandb
-        wandb.log(log_data,step=self.get_global_step())
+        wandb.log(log_data, step=self.get_global_step())
+
+    def on_val_visualization(self):
+        """验证数据可视化 - 子类可重写此方法"""
+        pass
+
+    def on_test_visualization(self):
+        """测试数据可视化 - 子类可重写此方法"""
+        pass
 
     def __del__(self):
         """析构函数，确保wandb正确关闭"""

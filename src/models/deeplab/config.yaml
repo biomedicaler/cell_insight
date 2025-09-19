@@ -139,8 +139,8 @@ visualization:
 
 # WandB配置（当启用可视化时使用）
 wandb:
-  project: "cellinsight"
-  name: "deeplab-9-18"
+  project: "cellinsight-main"
+  name: "deeplab-9-19"
   entity: "crxc"
   tags: ["deeplab"]
 
@@ -148,6 +148,6 @@ wandb:
 inference:
   output_dir: "/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1/inference_results/deeplab"  # 推理结果输出目录
   datasets:  # 指定要对哪些数据集进行推理
-    train: true   # 对训练集进行推理
+    train: false   # 对训练集进行推理
     val: true     # 对验证集进行推理
     test: true    # 对测试集进行推理
