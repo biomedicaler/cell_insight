@@ -26,84 +26,213 @@ class WandBUnetPipeline(WandBPipeline, UnetPipeline):
         # 然后初始化CellposePipeline
         UnetPipeline.__init__(self, config)
 
-    def on_train_step_visualization(
-        self, batch_data: Dict[str, Any], metrics: Dict[str, float], step: int
-    ):
-        """训练步骤可视化"""
-        if not self.enable_visualization or self.wandb_run is None:
-            return
+    def _extract_visualization_data_from_dataloader(
+        self, dataloader, split_name: str, max_images: int
+    ) -> tuple:
+        """从数据加载器中抽取可视化数据
+
+        Args:
+            dataloader: 数据加载器
+            split_name: 数据集分割名称 (Train/Val/Test)
+            max_images: 最大可视化图片数量
+
+        Returns:
+            tuple: (images, masks, predictions) 用于可视化的数据
+        """
         self.model.eval()
 
-        train_loader = self.data_manager.create_train_loader()
-
-        train_visual_images = self.train_visual_images
+        images = []
+        masks = []
+        predictions = []
 
         with torch.no_grad():
-            total_batches = len(train_loader)
+            # 随机选择批次
+            total_batches = len(dataloader)
+            if total_batches == 0:
+                logger.warning(f"{split_name}数据加载器为空")
+                return images, masks, predictions
+
             random_batch_idx = np.random.randint(0, total_batches)
 
-            for i, batch in enumerate(train_loader):
+            # 获取随机批次的数据
+            for i, batch in enumerate(dataloader):
                 if i == random_batch_idx:
+                    # 准备数据（包含数据增强）
                     processed_data = self.prepare_data(batch)
                     inputs = processed_data["input"].to(self.device)
                     targets = processed_data["targets"]
 
-                    predictions = self.model(inputs)
+                    # 模型推理
+                    predictions_raw = self.model(inputs)
 
-                    postprocessed = self.postprocess_predictions(predictions)
-
-                    # 转换为numpy数组用于可视化
-                    train_images = []
-                    train_masks = []
-                    train_predictions = []
+                    # 后处理预测结果
+                    postprocessed = self.postprocess_predictions(predictions_raw)
 
                     # 限制可视化图片数量
-                    num_samples = min(train_visual_images, inputs.shape[0])
+                    num_samples = min(max_images, inputs.shape[0])
 
                     for j in range(num_samples):
                         # 输入图像
                         img = inputs[j].cpu().numpy()
                         if img.ndim == 3 and img.shape[0] in [1, 3]:
                             img = img[0]  # 取第一个通道
-                        train_images.append(img)
+                        images.append(img)
 
                         # 真实标签
                         if isinstance(targets, dict) and "mask" in targets:
                             mask = targets["mask"][j].cpu().numpy()
                             if mask.ndim == 3 and mask.shape[0] == 1:
                                 mask = mask[0]
-                            train_masks.append(mask)
+                            masks.append(mask)
                         else:
-                            train_masks.append(None)
+                            masks.append(None)
 
+                        # 预测结果
                         if "logits" in postprocessed:
                             pred = postprocessed["logits"][j].cpu().numpy()
                             if pred.ndim == 3 and pred.shape[0] == 1:
                                 pred = pred[0]
-                            train_predictions.append(pred)
+                            predictions.append(pred)
                         else:
-                            train_predictions.append(None)
+                            predictions.append(None)
 
                     break
 
+        return images, masks, predictions
+
+    def on_train_step_visualization(
+        self, batch_data: Dict[str, Any], metrics: Dict[str, float], step: int
+    ):
+        """训练步骤可视化"""
+        if not self.enable_visualization or self.wandb_run is None:
+            return
+
+        # 获取训练数据加载器
+        train_loader = self.data_manager.create_train_loader()
+        val_loader = self.data_manager.create_val_loader()
+        test_loader = self.data_manager.create_test_loader()
+
+        # 抽取可视化数据
+        train_images, train_masks, train_predictions = (
+            self._extract_visualization_data_from_dataloader(
+                train_loader, "Train", self.train_visual_images
+            )
+        )
+        val_images, val_masks, val_predictions = (
+            self._extract_visualization_data_from_dataloader(
+                val_loader, "Val", self.val_visual_images
+            )
+        )
+        test_images, test_masks, test_predictions = (
+            self._extract_visualization_data_from_dataloader(
+                test_loader, "Test", self.test_visual_images
+            )
+        )
+        
         # 生成可视化
         train_visualizations = _generate_sample_visualizations(
             train_images,
             train_masks,
             train_predictions,
             "Train",
-            train_visual_images,
+            self.train_visual_images,
+            self.epoch,
+            self.get_global_step(),
+        )
+
+        val_visualizations = _generate_sample_visualizations(
+            val_images,
+            val_masks,
+            val_predictions,
+            "Val",
+            self.val_visual_images,
+            self.epoch,
+            self.get_global_step(),
+        )
+        test_visualizations = _generate_sample_visualizations(
+            test_images,
+            test_masks,
+            test_predictions,
+            "Test",
+            self.test_visual_images,
+            self.epoch,
+            self.get_global_step(),
+        )
+        
+        # 记录到WandB
+        wandb.log(
+            {
+                "train_step/visualization": train_visualizations,
+                "train_step/loss": metrics["loss"],
+                "val_step/visualization": val_visualizations,
+                "test_step/visualization": test_visualizations,
+            },
+            step=self.get_global_step(),
+        )
+        self.model.train()
+
+    def on_val_visualization(self):
+        """验证数据可视化"""
+        if not self.enable_visualization or self.wandb_run is None:
+            return
+
+        # 获取验证数据加载器
+        val_loader = self.data_manager.create_val_loader()
+
+        # 抽取可视化数据
+        val_images, val_masks, val_predictions = (
+            self._extract_visualization_data_from_dataloader(
+                val_loader, "Val", self.val_visual_images
+            )
+        )
+
+        # 生成可视化
+        val_visualizations = _generate_sample_visualizations(
+            val_images,
+            val_masks,
+            val_predictions,
+            "Val",
+            self.val_visual_images,
             self.epoch,
             self.get_global_step(),
         )
 
         # 记录到WandB
-        if train_visualizations:
+        if val_visualizations:
             wandb.log(
-                {
-                    "train_step/visualization": train_visualizations,
-                    "train_step/loss": metrics["loss"],
-                },
+                {"val/visualization": val_visualizations},
                 step=self.get_global_step(),
             )
-        self.model.train()
+
+    def on_test_visualization(self):
+        """测试数据可视化"""
+        if not self.enable_visualization or self.wandb_run is None:
+            return
+
+        # 获取测试数据加载器
+        test_loader = self.data_manager.create_test_loader()
+
+        # 抽取可视化数据
+        test_images, test_masks, test_predictions = (
+            self._extract_visualization_data_from_dataloader(
+                test_loader, "Test", self.test_visual_images
+            )
+        )
+
+        # 生成可视化
+        test_visualizations = _generate_sample_visualizations(
+            test_images,
+            test_masks,
+            test_predictions,
+            "Test",
+            self.test_visual_images,
+            self.epoch,
+            self.get_global_step(),
+        )
+
+        # 记录到WandB
+        if test_visualizations:
+            wandb.log(
+                {"test/visualization": test_visualizations},
+                step=self.get_global_step(),
+            )
