@@ -7,6 +7,7 @@ import torch.nn as nn
 import numpy as np
 from typing import Dict, Any, Optional
 
+from src.utils import net_utils
 from .base_pipeline import BasePipeline
 from ..models.registry import register_pipeline
 import logging
@@ -92,3 +93,70 @@ class UnetPipeline(BasePipeline):
             "probability_map": probs,
         }
 
+    def inference_dataset(self, dataset_name: str, data_loader, output_dir):
+        self.model.eval()
+        self.logger.info(f"开始推理 {dataset_name} 数据集...")
+
+        with torch.no_grad():
+            for batch_idx, batch in enumerate(data_loader):
+                # 准备数据
+                processed_data = self.prepare_data(batch)
+                inputs = processed_data["input"].to(self.device)
+
+                # 模型大图推理
+                predictions= net_utils.run_net_tiled(
+                    self.model,
+                    inputs,
+                    batch_size=data_loader.batch_size,
+                    augment=False,
+                    tile_overlap=0.1,
+                    bsize=256,
+                )
+
+                # 保存结果
+                self.save_inference_results(batch, predictions, output_dir, batch_idx)
+
+        self.logger.info(f"{dataset_name} 数据集推理完成")
+
+    def save_inference_results(
+        self,
+        batch: Dict[str, Any],
+        predictions: Dict[str, Any],
+        output_dir,
+        batch_idx: int,
+    ):
+        import cv2
+        from pathlib import Path
+
+        # 确保输出目录存在
+        output_dir = Path(output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+
+        # 获取图像路径
+        image_paths = batch.get("image_path", [])
+        if not image_paths:
+            self.logger.warning(f"批次 {batch_idx} 没有图像路径信息")
+            return
+        cell_prob = predictions[:,:,:, 0]
+        mask = (cell_prob > 0.5).astype(np.uint8)
+        # 只保存binary_mask
+        for i, image_path in enumerate(image_paths):
+            # 获取原图文件名（不含扩展名）
+            original_name = Path(image_path).stem
+            if isinstance(mask, torch.Tensor):
+                mask_array = mask[i].cpu().numpy()
+            else:
+                mask_array = mask[i]
+
+            mask_array = mask_array.transpose(2, 0, 1)
+            # 处理维度
+            if mask_array.ndim == 3 and mask_array.shape[0] == 1:
+                mask_array = mask_array[0]  # 去掉通道维度
+            # 使用原图文件名保存mask
+            mask_filename = f"{original_name}.png"
+            cv2.imwrite(
+                str(output_dir / mask_filename),
+                mask_array,
+            )
+
+            self.logger.info(f"已保存mask: {mask_filename}")

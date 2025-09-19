@@ -11,6 +11,7 @@ from typing import Dict, Any, Optional
 import wandb
 
 from src.pipeline.wandb_pipeline import WandBPipeline
+from src.visualization.visualization import _generate_sample_visualizations
 from .unet_pipeline import UnetPipeline
 from ..models.registry import register_pipeline
 

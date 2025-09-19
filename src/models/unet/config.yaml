@@ -4,7 +4,7 @@
 # 1. 修改 data 部分中的路径配置，支持相对路径和绝对路径
 # 2. 相对路径相对于项目根目录，绝对路径以 / 开头
 # 3. 训练时可通过命令行参数覆盖配置中的路径：
-#    python train_models.py --models unet  --output_dir /mnt/disk1/cell_space/preds/cell_3/unet_results
+#    python train_models.py --models unet
 # 4. 确保所有指定的目录存在，或程序会自动创建输出目录
 
 # 模型配置
@@ -39,7 +39,7 @@ data:
   
   # 标签配置
   label_type: "mask"           # 标签类型："mask"表示传统掩码，"flow_labels"表示包含细胞概率和流场的组合标签
-  label_suffix: ""               # 标签文件后缀
+  label_suffix: "_masks"               # 标签文件后缀
   
   # 数据组织结构（使用data_dir配置）：
   # data/
@@ -86,7 +86,7 @@ training:
   learning_rate: 0.0001  # 降低学习率
   weight_decay: 0.0001
   batch_size: 8
-  num_epochs: 100
+  epochs: 1
   device: "cuda"
   optimizer:
     type: "adam"
@@ -146,3 +146,11 @@ wandb:
   name: "unet-9-18"
   entity: "crxc"
   tags: ["unet"]
+
+# 推理配置
+inference:
+  output_dir: "/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1/inference_results/unet"  # 推理结果输出目录
+  datasets:  # 指定要对哪些数据集进行推理
+    train: true   # 对训练集进行推理
+    val: true     # 对验证集进行推理
+    test: true    # 对测试集进行推理
