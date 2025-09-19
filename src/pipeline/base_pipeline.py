@@ -797,8 +797,6 @@ class BasePipeline(ABC):
         """
         pass
 
-
-
     def set_visualization_mode(self):
         """设置为可视化模式（训练时使用，带数据增强）"""
         if self.data_manager:

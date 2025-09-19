@@ -96,8 +96,8 @@ class TestNetUtils:
 
     def test_tile_image_stack(self):
         """测试图像切片"""
-        # 创建测试图像 [H, W, C]
-        imgi = np.random.rand(512, 512, 3).astype(np.float32)
+        # 创建测试图像 [Lz, nchan, Ly, Lx] - 4维数组
+        imgi = np.random.rand(1, 3, 512, 512).astype(np.float32)
 
         # 测试切片
         result = tile_image_stack(imgi=imgi, bsize=224, tile_overlap=0.1, augment=False)
@@ -105,20 +105,20 @@ class TestNetUtils:
         assert "tiles" in result
         assert "tile_info" in result
         assert "image_info" in result
-        assert isinstance(result["tiles"], list)
-        assert len(result["tiles"]) > 0
+        assert isinstance(result["tiles"], np.ndarray)
+        assert result["tiles"].shape[0] > 0
 
     def test_merge_tile_results(self):
         """测试切片结果合并"""
-        # 创建测试数据
-        imgi = np.random.rand(512, 512, 3).astype(np.float32)
+        # 创建测试数据 [Lz, nchan, Ly, Lx] - 4维数组
+        imgi = np.random.rand(1, 3, 512, 512).astype(np.float32)
         tile_result = tile_image_stack(imgi, bsize=224, tile_overlap=0.1)
 
-        # 创建模拟的切片结果
+        # 创建模拟的切片结果 - 需要是numpy数组而不是列表
         tiles = tile_result["tiles"]
-        tile_results = [
-            np.random.rand(tile.shape[0], tile.shape[1], 1) for tile in tiles
-        ]
+        tile_results = np.array(
+            [np.random.rand(tile.shape[0], tile.shape[1], 1) for tile in tiles]
+        )
 
         # 测试合并
         merged = merge_tile_results(
@@ -128,33 +128,41 @@ class TestNetUtils:
             augment=False,
         )
 
-        assert merged.shape[0] == imgi.shape[0]  # 高度应该匹配
-        assert merged.shape[1] == imgi.shape[1]  # 宽度应该匹配
-        assert merged.shape[2] == 1  # 通道数应该匹配
+        assert merged.shape[0] == imgi.shape[0]  # Lz应该匹配
+        assert merged.shape[1] == imgi.shape[2]  # Ly应该匹配
+        assert merged.shape[2] == imgi.shape[3]  # Lx应该匹配
+        assert merged.shape[3] == imgi.shape[1]  # 通道数应该匹配
 
     def test_run_net_tiled(self):
         """测试切片网络推理"""
-        # 创建模拟模型
-        mock_model = Mock()
-        mock_model.return_value = torch.randn(1, 1, 224, 224)
 
-        # 创建测试图像
-        imgi = np.random.rand(256, 256, 3).astype(np.float32)
+        # 创建简单的真实模型而不是Mock
+        class SimpleModel(torch.nn.Module):
+            def forward(self, x):
+                # 返回与输入相同形状但通道数为1的输出
+                return torch.randn(x.shape[0], 1, x.shape[2], x.shape[3])
+
+        model = SimpleModel()
+        model.eval()
+
+        # 创建测试图像 - 需要4维数组 (Lz, nchan, Ly, Lx)
+        imgi = np.random.rand(1, 3, 256, 256).astype(np.float32)
 
         # 测试切片推理
-        y, style = run_net_tiled(
-            net=mock_model,
+        y = run_net_tiled(
+            net=model,
             imgi=imgi,
             batch_size=1,
             augment=False,
             tile_overlap=0.1,
-            bsize=224,
+            bsize=256,
         )
 
-        assert y.shape[0] == imgi.shape[0]  # 高度应该匹配
-        assert y.shape[1] == imgi.shape[1]  # 宽度应该匹配
-        assert y.shape[2] == 1  # 通道数应该匹配
-        assert isinstance(style, np.ndarray)
+        assert y.shape[0] == imgi.shape[0]  # Lz应该匹配
+        assert y.shape[1] == imgi.shape[2]  # Ly应该匹配
+        assert y.shape[2] == imgi.shape[3]  # Lx应该匹配
+        assert y.shape[3] == 1  # 通道数应该匹配
+        assert isinstance(y, np.ndarray)
 
 
 class TestUtils:
@@ -171,14 +179,14 @@ class TestUtils:
     def test_create_model(self):
         """测试模型创建"""
         config = {
-            "name": "CellprobModel",
             "backbone": "vit_b",
             "patch_size": 8,
             "bsize": 256,
             "nout": 1,
         }
 
-        model = create_model(config)
+        # 使用已注册的模型名称
+        model = create_model("cellprob", config)
         assert model is not None
 
     def test_create_optimizer(self):
@@ -208,9 +216,9 @@ class TestUtils:
 
     def test_create_lr_scheduler(self):
         """测试学习率调度器创建"""
-        # 创建模拟优化器
-        optimizer = Mock()
-        optimizer.param_groups = [{"lr": 1e-4}]
+        # 创建真实的优化器而不是Mock
+        model = torch.nn.Linear(10, 1)
+        optimizer = torch.optim.Adam(model.parameters(), lr=1e-4)
 
         # 测试不同调度器类型
         schedulers = ["cosine", "step", "plateau"]

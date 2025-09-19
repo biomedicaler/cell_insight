@@ -1,6 +1,7 @@
 """
 Copyright © 2025 Howard Hughes Medical Institute, Authored by Carsen Stringer , Michael Rariden and Marius Pachitariu.
 """
+
 import logging
 
 import cv2
@@ -30,8 +31,10 @@ def _taper_mask(ly=224, lx=224, sig=7.5):
     xm = np.abs(xm - xm.mean())
     mask = 1 / (1 + np.exp((xm - (bsize / 2 - 20)) / sig))
     mask = mask * mask[:, np.newaxis]
-    mask = mask[bsize // 2 - ly // 2:bsize // 2 + ly // 2 + ly % 2,
-                bsize // 2 - lx // 2:bsize // 2 + lx // 2 + lx % 2]
+    mask = mask[
+        bsize // 2 - ly // 2 : bsize // 2 + ly // 2 + ly % 2,
+        bsize // 2 - lx // 2 : bsize // 2 + lx // 2 + lx % 2,
+    ]
     return mask
 
 
@@ -79,8 +82,8 @@ def average_tiles(y, ysub, xsub, Ly, Lx):
     # taper edges of tiles
     mask = _taper_mask(ly=y.shape[-2], lx=y.shape[-1])
     for j in range(len(ysub)):
-        yf[:, ysub[j][0]:ysub[j][1], xsub[j][0]:xsub[j][1]] += y[j] * mask
-        Navg[ysub[j][0]:ysub[j][1], xsub[j][0]:xsub[j][1]] += mask
+        yf[:, ysub[j][0] : ysub[j][1], xsub[j][0] : xsub[j][1]] += y[j] * mask
+        Navg[ysub[j][0] : ysub[j][1], xsub[j][0] : xsub[j][1]] += mask
     yf /= Navg
     return yf
 
@@ -112,10 +115,10 @@ def make_tiles(imgi, bsize=256, augment=False, tile_overlap=0.1):
         if Lx < bsize:
             imgi = np.concatenate((imgi, np.zeros((nchan, Ly, bsize - Lx))), axis=2)
         Ly, Lx = imgi.shape[-2:]
-        
+
         # tiles overlap by half of tile size
-        ny = max(2, int(np.ceil(2. * Ly / bsize)))
-        nx = max(2, int(np.ceil(2. * Lx / bsize)))
+        ny = max(2, int(np.ceil(2.0 * Ly / bsize)))
+        nx = max(2, int(np.ceil(2.0 * Lx / bsize)))
         ystart = np.linspace(0, Ly - bsize, ny).astype(int)
         xstart = np.linspace(0, Lx - bsize, nx).astype(int)
 
@@ -128,7 +131,9 @@ def make_tiles(imgi, bsize=256, augment=False, tile_overlap=0.1):
             for i in range(len(xstart)):
                 ysub.append([ystart[j], ystart[j] + bsize])
                 xsub.append([xstart[i], xstart[i] + bsize])
-                IMG[j, i] = imgi[:, ysub[-1][0]:ysub[-1][1], xsub[-1][0]:xsub[-1][1]]
+                IMG[j, i] = imgi[
+                    :, ysub[-1][0] : ysub[-1][1], xsub[-1][0] : xsub[-1][1]
+                ]
                 # flip tiles to allow for augmentation of overlapping segments
                 if j % 2 == 0 and i % 2 == 1:
                     IMG[j, i] = IMG[j, i, :, ::-1, :]
@@ -142,8 +147,8 @@ def make_tiles(imgi, bsize=256, augment=False, tile_overlap=0.1):
         bsizeY = np.int32(bsizeY)
         bsizeX = np.int32(bsizeX)
         # tiles overlap by 10% tile size
-        ny = 1 if Ly <= bsize else int(np.ceil((1. + 2 * tile_overlap) * Ly / bsize))
-        nx = 1 if Lx <= bsize else int(np.ceil((1. + 2 * tile_overlap) * Lx / bsize))
+        ny = 1 if Ly <= bsize else int(np.ceil((1.0 + 2 * tile_overlap) * Ly / bsize))
+        nx = 1 if Lx <= bsize else int(np.ceil((1.0 + 2 * tile_overlap) * Lx / bsize))
         ystart = np.linspace(0, Ly - bsizeY, ny).astype(int)
         xstart = np.linspace(0, Lx - bsizeX, nx).astype(int)
 
@@ -154,7 +159,9 @@ def make_tiles(imgi, bsize=256, augment=False, tile_overlap=0.1):
             for i in range(len(xstart)):
                 ysub.append([ystart[j], ystart[j] + bsizeY])
                 xsub.append([xstart[i], xstart[i] + bsizeX])
-                IMG[j, i] = imgi[:, ysub[-1][0]:ysub[-1][1], xsub[-1][0]:xsub[-1][1]]
+                IMG[j, i] = imgi[
+                    :, ysub[-1][0] : ysub[-1][1], xsub[-1][0] : xsub[-1][1]
+                ]
 
     return IMG, ysub, xsub, Ly, Lx
 
@@ -174,7 +181,7 @@ def normalize99(Y, lower=1, upper=99, copy=True, downsample=False):
         ndarray: The normalized image.
     """
     X = Y.copy() if copy else Y
-    X = X.astype("float32") if X.dtype!="float64" and X.dtype!="float32" else X
+    X = X.astype("float32") if X.dtype != "float64" and X.dtype != "float32" else X
     if downsample and X.size > 224**3:
         nskip = [max(1, X.shape[i] // 224) for i in range(X.ndim)]
         nskip[0] = max(1, X.shape[0] // 50) if X.ndim == 3 else nskip[0]
@@ -185,15 +192,23 @@ def normalize99(Y, lower=1, upper=99, copy=True, downsample=False):
         x01 = np.percentile(X, lower)
         x99 = np.percentile(X, upper)
     if x99 - x01 > 1e-3:
-        X -= x01 
-        X /= (x99 - x01)
+        X -= x01
+        X /= x99 - x01
     else:
         X[:] = 0
     return X
 
 
-def normalize99_tile(img, blocksize=100, lower=1., upper=99., tile_overlap=0.1,
-                     norm3D=False, smooth3D=1, is3D=False):
+def normalize99_tile(
+    img,
+    blocksize=100,
+    lower=1.0,
+    upper=99.0,
+    tile_overlap=0.1,
+    norm3D=False,
+    smooth3D=1,
+    is3D=False,
+):
     """Compute normalization like normalize99 function but in tiles.
 
     Args:
@@ -220,10 +235,16 @@ def normalize99_tile(img, blocksize=100, lower=1., upper=99., tile_overlap=0.1,
     blocksizeY = np.int32(blocksizeY)
     blocksizeX = np.int32(blocksizeX)
     # tiles overlap by 10% tile size
-    ny = 1 if Ly <= blocksize else int(np.ceil(
-        (1. + 2 * tile_overlap) * Ly / blocksize))
-    nx = 1 if Lx <= blocksize else int(np.ceil(
-        (1. + 2 * tile_overlap) * Lx / blocksize))
+    ny = (
+        1
+        if Ly <= blocksize
+        else int(np.ceil((1.0 + 2 * tile_overlap) * Ly / blocksize))
+    )
+    nx = (
+        1
+        if Lx <= blocksize
+        else int(np.ceil((1.0 + 2 * tile_overlap) * Lx / blocksize))
+    )
     ystart = np.linspace(0, Ly - blocksizeY, ny).astype(int)
     xstart = np.linspace(0, Lx - blocksizeX, nx).astype(int)
     ysub = []
@@ -236,12 +257,13 @@ def normalize99_tile(img, blocksize=100, lower=1., upper=99., tile_overlap=0.1,
     x01_tiles_z = []
     x99_tiles_z = []
     for z in range(Lz):
-        IMG = np.zeros((len(ystart), len(xstart), blocksizeY, blocksizeX, nchan),
-                       "float32")
+        IMG = np.zeros(
+            (len(ystart), len(xstart), blocksizeY, blocksizeX, nchan), "float32"
+        )
         k = 0
         for j in range(len(ystart)):
             for i in range(len(xstart)):
-                IMG[j, i] = img[z, ysub[k][0]:ysub[k][1], xsub[k][0]:xsub[k][1], :]
+                IMG[j, i] = img[z, ysub[k][0] : ysub[k][1], xsub[k][0] : xsub[k][1], :]
                 k += 1
         x01_tiles = np.percentile(IMG, lower, axis=(-3, -2))
         x99_tiles = np.percentile(IMG, upper, axis=(-3, -2))
@@ -254,14 +276,15 @@ def normalize99_tile(img, blocksize=100, lower=1., upper=99., tile_overlap=0.1,
                 fill_vals = np.nonzero(to_fill)
                 fill_neigh = np.nonzero(~to_fill)
                 nearest_neigh = (
-                    (fill_vals[0] - fill_neigh[0][:, np.newaxis])**2 +
-                    (fill_vals[1] - fill_neigh[1][:, np.newaxis])**2).argmin(axis=0)
-                x01_tiles[fill_vals[0], fill_vals[1],
-                          c] = x01_tiles[fill_neigh[0][nearest_neigh],
-                                         fill_neigh[1][nearest_neigh], c]
-                x99_tiles[fill_vals[0], fill_vals[1],
-                          c] = x99_tiles[fill_neigh[0][nearest_neigh],
-                                         fill_neigh[1][nearest_neigh], c]
+                    (fill_vals[0] - fill_neigh[0][:, np.newaxis]) ** 2
+                    + (fill_vals[1] - fill_neigh[1][:, np.newaxis]) ** 2
+                ).argmin(axis=0)
+                x01_tiles[fill_vals[0], fill_vals[1], c] = x01_tiles[
+                    fill_neigh[0][nearest_neigh], fill_neigh[1][nearest_neigh], c
+                ]
+                x99_tiles[fill_vals[0], fill_vals[1], c] = x99_tiles[
+                    fill_neigh[0][nearest_neigh], fill_neigh[1][nearest_neigh], c
+                ]
             elif to_fill.sum() > 0 and to_fill.sum() == x99_tiles[:, :, c].size:
                 x01_tiles[:, :, c] = 0
                 x99_tiles[:, :, c] = 1
@@ -283,21 +306,25 @@ def normalize99_tile(img, blocksize=100, lower=1., upper=99., tile_overlap=0.1,
         x01 = np.zeros((len(x01_tiles_z), Ly, Lx, nchan), "float32")
         x99 = np.zeros((len(x01_tiles_z), Ly, Lx, nchan), "float32")
         for z in range(Lz):
-            x01_rsz = cv2.resize(x01_tiles_z[z], (Lx, Ly),
-                                 interpolation=cv2.INTER_LINEAR)
+            x01_rsz = cv2.resize(
+                x01_tiles_z[z], (Lx, Ly), interpolation=cv2.INTER_LINEAR
+            )
             x01[z] = x01_rsz[..., np.newaxis] if nchan == 1 else x01_rsz
-            x99_rsz = cv2.resize(x99_tiles_z[z], (Lx, Ly),
-                                 interpolation=cv2.INTER_LINEAR)
+            x99_rsz = cv2.resize(
+                x99_tiles_z[z], (Lx, Ly), interpolation=cv2.INTER_LINEAR
+            )
             x99[z] = x99_rsz[..., np.newaxis] if nchan == 1 else x01_rsz
         if (x99 - x01).min() < 1e-3:
             raise ZeroDivisionError(
                 "cannot use norm3D=False with tile_norm, sample is too sparse; set norm3D=True or tile_norm=0"
             )
     else:
-        x01 = cv2.resize(x01_tiles_z.mean(axis=0), (Lx, Ly),
-                         interpolation=cv2.INTER_LINEAR)
-        x99 = cv2.resize(x99_tiles_z.mean(axis=0), (Lx, Ly),
-                         interpolation=cv2.INTER_LINEAR)
+        x01 = cv2.resize(
+            x01_tiles_z.mean(axis=0), (Lx, Ly), interpolation=cv2.INTER_LINEAR
+        )
+        x99 = cv2.resize(
+            x99_tiles_z.mean(axis=0), (Lx, Ly), interpolation=cv2.INTER_LINEAR
+        )
         if x01.ndim < 3:
             x01 = x01[..., np.newaxis]
             x99 = x99[..., np.newaxis]
@@ -308,8 +335,8 @@ def normalize99_tile(img, blocksize=100, lower=1., upper=99., tile_overlap=0.1,
         img, x01, x99 = img[0], x01[0], x99[0]
 
     # normalize
-    img -= x01 
-    img /= (x99 - x01)
+    img -= x01
+    img /= x99 - x01
 
     return img
 
@@ -336,8 +363,9 @@ def gaussian_kernel(sigma, Ly, Lx, device=torch.device("cpu")):
     return kernel
 
 
-def smooth_sharpen_img(img, smooth_radius=6, sharpen_radius=12,
-                       device=torch.device("cpu"), is3D=False):
+def smooth_sharpen_img(
+    img, smooth_radius=6, sharpen_radius=12, device=torch.device("cpu"), is3D=False
+):
     """Sharpen blurry images with surround subtraction and/or smooth noisy images.
 
     Args:
@@ -373,19 +401,29 @@ def smooth_sharpen_img(img, smooth_radius=6, sharpen_radius=12,
     fhp = fft2(kernel)
     for z in range(Lz):
         for c in range(nchan):
-            img_filt = torch.real(ifft2(
-                fft2(img_sharpen[z, :, :, c]) * torch.conj(fhp)))
+            img_filt = torch.real(
+                ifft2(fft2(img_sharpen[z, :, :, c]) * torch.conj(fhp))
+            )
             img_filt = fftshift(img_filt)
             img_sharpen[z, :, :, c] = img_filt
 
     img_sharpen = img_sharpen.reshape(shape)
     return img_sharpen.cpu().numpy()
 
-  
 
-def normalize_img(img, normalize=True, norm3D=True, invert=False, lowhigh=None,
-                  percentile=(1., 99.), sharpen_radius=0, smooth_radius=0,
-                  tile_norm_blocksize=0, tile_norm_smooth3D=1, axis=-1):
+def normalize_img(
+    img,
+    normalize=True,
+    norm3D=True,
+    invert=False,
+    lowhigh=None,
+    percentile=(1.0, 99.0),
+    sharpen_radius=0,
+    smooth_radius=0,
+    tile_norm_blocksize=0,
+    tile_norm_smooth3D=1,
+    axis=-1,
+):
     """Normalize each channel of the image with optional inversion, smoothing, and sharpening.
 
     Args:
@@ -422,7 +460,7 @@ def normalize_img(img, normalize=True, norm3D=True, invert=False, lowhigh=None,
         transforms_logger.critical(error_message)
         raise ValueError(error_message)
 
-    img_norm = img if img.dtype=="float32" else img.astype(np.float32)
+    img_norm = img if img.dtype == "float32" else img.astype(np.float32)
     if axis != -1 and axis != img_norm.ndim - 1:
         img_norm = np.moveaxis(img_norm, axis, -1)  # Move channel axis to last
 
@@ -452,8 +490,8 @@ def normalize_img(img, normalize=True, norm3D=True, invert=False, lowhigh=None,
         for c in range(nchan):
             lower = lowhigh[c, 0]
             upper = lowhigh[c, 1]
-            img_norm[..., c] -= lower 
-            img_norm[..., c] /= (upper - lower)
+            img_norm[..., c] -= lower
+            img_norm[..., c] /= upper - lower
             cgood[c] = True
     else:
         # Apply sharpening and smoothing if specified
@@ -476,26 +514,27 @@ def normalize_img(img, normalize=True, norm3D=True, invert=False, lowhigh=None,
         elif normalize:
             if img_norm.ndim == 3 or norm3D:  # i.e. if YXC, or ZYXC with norm3D=True
                 for c in range(nchan):
-                    if np.ptp(img_norm[..., c]) > 0.:
+                    if np.ptp(img_norm[..., c]) > 0.0:
                         img_norm[..., c] = normalize99(
                             img_norm[..., c],
                             lower=percentile[0],
                             upper=percentile[1],
-                            copy=False, downsample=True,
+                            copy=False,
+                            downsample=True,
                         )
                         cgood[c] = True
             else:  # i.e. if ZYXC with norm3D=False then per Z-slice
                 for z in range(img_norm.shape[0]):
                     for c in range(nchan):
-                        if np.ptp(img_norm[z, ..., c]) > 0.:
+                        if np.ptp(img_norm[z, ..., c]) > 0.0:
                             img_norm[z, ..., c] = normalize99(
                                 img_norm[z, ..., c],
                                 lower=percentile[0],
                                 upper=percentile[1],
-                                copy=False, downsample=True,
+                                copy=False,
+                                downsample=True,
                             )
                             cgood[c] = True
-
 
     if invert:
         if lowhigh is not None or tile_norm_blocksize > 0 or normalize:
@@ -519,7 +558,12 @@ def normalize_img(img, normalize=True, norm3D=True, invert=False, lowhigh=None,
             if img_norm.ndim == 4:
                 img_norm[:, :, :, i] = 0
 
+    # 截断处理：确保归一化后的值严格在[0,1]范围内
+    if normalize:
+        img_norm = np.clip(img_norm, 0.0, 1.0)
+
     return img_norm
+
 
 def resize_safe(img, Ly, Lx, interpolation=cv2.INTER_LINEAR):
     """OpenCV resize function does not support uint32.
@@ -558,8 +602,9 @@ def resize_safe(img, Ly, Lx, interpolation=cv2.INTER_LINEAR):
     return img
 
 
-def resize_image(img0, Ly=None, Lx=None, rsz=None, interpolation=cv2.INTER_LINEAR,
-                 no_channels=False):
+def resize_image(
+    img0, Ly=None, Lx=None, rsz=None, interpolation=cv2.INTER_LINEAR, no_channels=False
+):
     """Resize image for computing flows / unresize for computing dynamics.
 
     Args:
@@ -599,10 +644,11 @@ def resize_image(img0, Ly=None, Lx=None, rsz=None, interpolation=cv2.INTER_LINEA
     if (img0.ndim > 2 and no_channels) or (img0.ndim == 4 and not no_channels):
         if Ly == 0 or Lx == 0:
             raise ValueError(
-                "anisotropy too high / low -- not enough pixels to resize to ratio")
+                "anisotropy too high / low -- not enough pixels to resize to ratio"
+            )
         for i, img in enumerate(img0):
             imgi = resize_safe(img, Ly, Lx, interpolation=interpolation)
-            if i==0:
+            if i == 0:
                 if no_channels:
                     imgs = np.zeros((img0.shape[0], Ly, Lx), imgi.dtype)
                 else:
@@ -611,6 +657,7 @@ def resize_image(img0, Ly=None, Lx=None, rsz=None, interpolation=cv2.INTER_LINEA
     else:
         imgs = resize_safe(img0, Ly, Lx, interpolation=interpolation)
     return imgs
+
 
 def get_pad_yx(Ly, Lx, div=16, extra=1, min_size=None):
     if min_size is None or Ly >= min_size[-2]:
@@ -640,10 +687,12 @@ def pad_image_ND(img0, div=16, extra=1, min_size=None, zpad=False):
 
     Returns:
         A tuple containing (I, ysub, xsub) or (I, ysub, xsub, zsub), I is padded image, -sub are ranges of pixels in the padded image corresponding to img0.
-            
+
     """
     Ly, Lx = img0.shape[-2:]
-    ypad1, ypad2, xpad1, xpad2 = get_pad_yx(Ly, Lx, div=div, extra=extra, min_size=min_size)
+    ypad1, ypad2, xpad1, xpad2 = get_pad_yx(
+        Ly, Lx, div=div, extra=extra, min_size=min_size
+    )
 
     if img0.ndim > 3:
         if zpad:
@@ -667,9 +716,19 @@ def pad_image_ND(img0, div=16, extra=1, min_size=None, zpad=False):
         return I, ysub, xsub
 
 
-def random_rotate_and_resize(X, Y=None, scale_range=1., xy=(224, 224), do_3D=False,
-                             zcrop=48, do_flip=True, rotate=True, rescale=None, unet=False,
-                             random_per_image=True):
+def random_rotate_and_resize(
+    X,
+    Y=None,
+    scale_range=1.0,
+    xy=(224, 224),
+    do_3D=False,
+    zcrop=48,
+    do_flip=True,
+    rotate=True,
+    rescale=None,
+    unet=False,
+    random_per_image=True,
+):
     """Augmentation by random rotation and resizing.
 
     Args:
@@ -688,11 +747,13 @@ def random_rotate_and_resize(X, Y=None, scale_range=1., xy=(224, 224), do_3D=Fal
         random_per_image (bool, optional): Different random rotate and resize per image. Defaults to True.
 
     Returns:
-        A tuple containing (imgi, lbl, scale): imgi (ND-array, float): Transformed images in array [nimg x nchan x xy[0] x xy[1]]; 
-        lbl (ND-array, float): Transformed labels in array [nimg x nchan x xy[0] x xy[1]]; 
+        A tuple containing (imgi, lbl, scale): imgi (ND-array, float): Transformed images in array [nimg x nchan x xy[0] x xy[1]];
+        lbl (ND-array, float): Transformed labels in array [nimg x nchan x xy[0] x xy[1]];
         scale (array, float): Amount each image was resized by.
     """
-    scale_range = max(0, min(2, float(scale_range))) if scale_range is not None else scale_range
+    scale_range = (
+        max(0, min(2, float(scale_range))) if scale_range is not None else scale_range
+    )
     nimg = len(X)
     if X[0].ndim > 2:
         nchan = X[0].shape[0]
@@ -719,29 +780,37 @@ def random_rotate_and_resize(X, Y=None, scale_range=1., xy=(224, 224), do_3D=Fal
         if random_per_image or n == 0:
             Ly, Lx = X[n].shape[-2:]
             # generate random augmentation parameters
-            flip = np.random.rand() > .5
-            theta = np.random.rand() * np.pi * 2 if rotate else 0.
+            flip = np.random.rand() > 0.5
+            theta = np.random.rand() * np.pi * 2 if rotate else 0.0
             if scale_range is None:
                 scale[n] = 2 ** (4 * np.random.rand() - 2)
             else:
-                scale[n] =  (1 - scale_range / 2) + scale_range * np.random.rand()
+                scale[n] = (1 - scale_range / 2) + scale_range * np.random.rand()
             if rescale is not None:
-                scale[n] *= 1. / rescale[n]
-            dxy = np.maximum(0, np.array([Lx * scale[n] - xy[1],
-                                          Ly * scale[n] - xy[0]]))
-            dxy = (np.random.rand(2,) - .5) * dxy
+                scale[n] *= 1.0 / rescale[n]
+            dxy = np.maximum(
+                0, np.array([Lx * scale[n] - xy[1], Ly * scale[n] - xy[0]])
+            )
+            dxy = (
+                np.random.rand(
+                    2,
+                )
+                - 0.5
+            ) * dxy
 
             # create affine transform
             cc = np.array([Lx / 2, Ly / 2])
             cc1 = cc - np.array([Lx - xy[1], Ly - xy[0]]) / 2 + dxy
             pts1 = np.float32([cc, cc + np.array([1, 0]), cc + np.array([0, 1])])
-            pts2 = np.float32([
-                cc1,
-                cc1 + scale[n] * np.array([np.cos(theta), np.sin(theta)]),
-                cc1 + scale[n] *
-                np.array([np.cos(np.pi / 2 + theta),
-                          np.sin(np.pi / 2 + theta)])
-            ])
+            pts2 = np.float32(
+                [
+                    cc1,
+                    cc1 + scale[n] * np.array([np.cos(theta), np.sin(theta)]),
+                    cc1
+                    + scale[n]
+                    * np.array([np.cos(np.pi / 2 + theta), np.sin(np.pi / 2 + theta)]),
+                ]
+            )
             M = cv2.getAffineTransform(pts1, pts2)
 
         img = X[n].copy()
@@ -752,13 +821,13 @@ def random_rotate_and_resize(X, Y=None, scale_range=1., xy=(224, 224), do_3D=Fal
 
         if do_3D:
             Lz = X[n].shape[-3]
-            flip_z = np.random.rand() > .5
+            flip_z = np.random.rand() > 0.5
             lz = int(np.round(zcrop / scale[n]))
             iz = np.random.randint(0, Lz - lz)
-            img = img[:,iz:iz + lz,:,:]
+            img = img[:, iz : iz + lz, :, :]
             if Y is not None:
-                labels = labels[:,iz:iz + lz,:,:]
-        
+                labels = labels[:, iz : iz + lz, :, :]
+
         if do_flip:
             if flip:
                 img = img[..., ::-1]
@@ -769,7 +838,7 @@ def random_rotate_and_resize(X, Y=None, scale_range=1., xy=(224, 224), do_3D=Fal
             if do_3D and flip_z:
                 img = img[:, ::-1]
                 if Y is not None:
-                    labels = labels[:,::-1]
+                    labels = labels[:, ::-1]
                     if nt > 1 and not unet:
                         labels[-3] = -labels[-3]
 
@@ -777,13 +846,15 @@ def random_rotate_and_resize(X, Y=None, scale_range=1., xy=(224, 224), do_3D=Fal
             if do_3D:
                 img0 = np.zeros((lz, xy[0], xy[1]), "float32")
                 for z in range(lz):
-                    I = cv2.warpAffine(img[k, z], M, (xy[1], xy[0]),
-                                       flags=cv2.INTER_LINEAR)
+                    I = cv2.warpAffine(
+                        img[k, z], M, (xy[1], xy[0]), flags=cv2.INTER_LINEAR
+                    )
                     img0[z] = I
                 if scale[n] != 1.0:
                     for y in range(imgi.shape[-2]):
-                        imgi[n, k, :, y] = cv2.resize(img0[:, y], (xy[1], zcrop),
-                                                      interpolation=cv2.INTER_LINEAR)
+                        imgi[n, k, :, y] = cv2.resize(
+                            img0[:, y], (xy[1], zcrop), interpolation=cv2.INTER_LINEAR
+                        )
                 else:
                     imgi[n, k] = img0
             else:
@@ -792,17 +863,17 @@ def random_rotate_and_resize(X, Y=None, scale_range=1., xy=(224, 224), do_3D=Fal
 
         if Y is not None:
             for k in range(nt):
-                flag = cv2.INTER_NEAREST if k < nt-2 else cv2.INTER_LINEAR
+                flag = cv2.INTER_NEAREST if k < nt - 2 else cv2.INTER_LINEAR
                 if do_3D:
                     lbl0 = np.zeros((lz, xy[0], xy[1]), "float32")
                     for z in range(lz):
-                        I = cv2.warpAffine(labels[k, z], M, (xy[1], xy[0]),
-                                                      flags=flag)
+                        I = cv2.warpAffine(labels[k, z], M, (xy[1], xy[0]), flags=flag)
                         lbl0[z] = I
                     if scale[n] != 1.0:
                         for y in range(lbl.shape[-2]):
-                            lbl[n, k, :, y] = cv2.resize(lbl0[:, y], (xy[1], zcrop),
-                                                          interpolation=flag)
+                            lbl[n, k, :, y] = cv2.resize(
+                                lbl0[:, y], (xy[1], zcrop), interpolation=flag
+                            )
                     else:
                         lbl[n, k] = lbl0
                 else:
@@ -811,7 +882,7 @@ def random_rotate_and_resize(X, Y=None, scale_range=1., xy=(224, 224), do_3D=Fal
             if nt > 1 and not unet:
                 v1 = lbl[n, -1].copy()
                 v2 = lbl[n, -2].copy()
-                lbl[n, -2] = (-v1 * np.sin(-theta) + v2 * np.cos(-theta))
-                lbl[n, -1] = (v1 * np.cos(-theta) + v2 * np.sin(-theta))
+                lbl[n, -2] = -v1 * np.sin(-theta) + v2 * np.cos(-theta)
+                lbl[n, -1] = v1 * np.cos(-theta) + v2 * np.sin(-theta)
 
     return imgi, lbl, scale
