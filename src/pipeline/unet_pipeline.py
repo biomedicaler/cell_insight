@@ -112,7 +112,6 @@ class UnetPipeline(BasePipeline):
                     tile_overlap=0.1,
                     bsize=256,
                 )
-
                 # 保存结果
                 self.save_inference_results(batch, predictions, output_dir, batch_idx)
 
@@ -137,8 +136,8 @@ class UnetPipeline(BasePipeline):
         if not image_paths:
             self.logger.warning(f"批次 {batch_idx} 没有图像路径信息")
             return
-        cell_prob = predictions[:,:,:, 0]
-        mask = (cell_prob > 0.5).astype(np.uint8)
+        cell_prob = predictions
+        mask = ((cell_prob > 0.5)*255).astype(np.uint8)
         # 只保存binary_mask
         for i, image_path in enumerate(image_paths):
             # 获取原图文件名（不含扩展名）

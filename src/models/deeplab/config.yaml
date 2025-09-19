@@ -83,7 +83,7 @@ training:
   learning_rate: 0.0001  # 降低学习率
   weight_decay: 0.0001
   batch_size: 8
-  epochs: 100
+  epochs: 1
   device: "cuda"
   optimizer:
     type: "adam"
