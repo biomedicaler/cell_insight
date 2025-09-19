@@ -76,8 +76,8 @@ class WandBUnetPipeline(WandBPipeline, UnetPipeline):
                         else:
                             train_masks.append(None)
 
-                        if "probability_map" in postprocessed:
-                            pred = postprocessed["probability_map"][j].cpu().numpy()
+                        if "logits" in postprocessed:
+                            pred = postprocessed["logits"][j].cpu().numpy()
                             if pred.ndim == 3 and pred.shape[0] == 1:
                                 pred = pred[0]
                             train_predictions.append(pred)
