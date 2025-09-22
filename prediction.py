@@ -68,7 +68,8 @@ class SegmentationEvaluator:
     """
 
     def __init__(self, model_names: List[str], img_dir: str, mask_dir: str, root_pred_dir: str,
-                 dataset_name: str, split_name: str, want_to_plot: bool = False, plot_threshold: float = 0.7):
+                 dataset_name: str, split_name: str, want_to_plot: bool = False, plot_threshold: float = 0.7,
+                 reference_model_name: str = None): # 新增参数
         self.model_names = model_names
         self.img_dir = img_dir
         self.mask_dir = mask_dir
@@ -77,40 +78,58 @@ class SegmentationEvaluator:
         self.split_name = split_name
         self.want_to_plot = want_to_plot
         self.plot_threshold = plot_threshold
+        # 新增逻辑：决定基准模型
+        if reference_model_name and reference_model_name in model_names:
+            self.reference_model = reference_model_name
+        else:
+            if reference_model_name:
+                print(f"Warning: Reference model '{reference_model_name}' not in model list. Defaulting to the first model: '{model_names[0]}'.")
+            self.reference_model = model_names[0]
+
         self.device = torch.device('cuda' if torch.cuda.is_available() else "cpu")
         self.metrics_calculator = SegMetricsTorch(device=self.device)
         self.plotter = SegmentationComparator()
+
+    def _get_target_filenames(self) -> List[str]:
+        """获取基准模型的所有预测文件名，用于对齐评估样本。"""
+        print(f"--- Using model '{self.reference_model}' as the reference for file matching. ---")
+        ref_model_pred_dir = os.path.join(self.root_pred_dir, self.reference_model, self.split_name)
+        
+        supported_exts = ['*.tif', '*.tiff', '*.png', '*.jpg', '*.jpeg']
+        ref_files = sorted([f for ext in supported_exts for f in glob.glob(os.path.join(ref_model_pred_dir, ext))])
+
+        if not ref_files:
+            print(f"Error: No prediction files found for the reference model '{self.reference_model}' in '{ref_model_pred_dir}'.")
+            return []
+            
+        return [os.path.basename(p) for p in ref_files]
 
     def _calculate_metrics(self) -> Tuple[Dict, Dict, List]:
         """为所有模型计算并收集指标。"""
         model_metrics_for_summary = {}
         model_metrics_for_bins = {}
-        all_filenames = []
+        
+        # 1. 获取基准文件名列表
+        target_filenames = self._get_target_filenames()
+        if not target_filenames:
+            return {}, {}, []
 
+        # 2. 遍历所有模型，并使用基准文件列表进行评估
         for model_name in self.model_names:
             print(f"--- Collecting data for model: {model_name} on split: {self.split_name} ---")
             self.metrics_calculator.reset()
             pred_dir_for_model = os.path.join(self.root_pred_dir, model_name, self.split_name)
             
-            # 支持多种常见的图像格式
-            pred_files = sorted([
-                f for ext in ['*.tif', '*.tiff', '*.png', '*.jpg', '*.jpeg'] 
-                for f in glob.glob(os.path.join(pred_dir_for_model, ext))
-            ])
+            # 遍历基准文件
+            for pred_filename_full in target_filenames:
+                pred_path = os.path.join(pred_dir_for_model, pred_filename_full)
 
-            if not pred_files:
-                print(f"Warning: 在'{pred_dir_for_model}'中未找到支持的图像文件。跳过此模型。")
-                continue
-            
-            if not all_filenames:
-                all_filenames = [os.path.basename(p) for p in pred_files]
+                # 检查当前模型是否存在对应的预测文件
+                if not os.path.exists(pred_path):
+                    print(f"Warning: Prediction file '{pred_filename_full}' not found for model '{model_name}'. Skipping this file for this model.")
+                    continue
 
-            for pred_path in pred_files:
-                pred_filename_full = os.path.basename(pred_path)
-                # 分离文件名和扩展名，以灵活匹配不同后缀的mask
                 base_name = os.path.splitext(pred_filename_full)[0]
-
-                # 基于 base_name 搜索对应的 mask 文件 (允许不同扩展名)
                 mask_search_pattern = os.path.join(self.mask_dir, base_name + '.*')
                 mask_files_found = glob.glob(mask_search_pattern)
 
@@ -118,7 +137,6 @@ class SegmentationEvaluator:
                     print(f"Warning: Mask not found for base name '{base_name}' in '{self.mask_dir}'. Skipping.")
                     continue
                 
-                # 使用找到的第一个匹配项
                 mask_path = mask_files_found[0]
                 if len(mask_files_found) > 1:
                     print(f"Warning: Found multiple masks for '{base_name}'. Using '{os.path.basename(mask_path)}'.")
@@ -129,10 +147,15 @@ class SegmentationEvaluator:
                     print(f"Error processing {pred_filename_full}: {e}. Skipping.")
                     continue
             
-            model_metrics_for_summary[model_name] = self.metrics_calculator.compute('macro')
-            model_metrics_for_bins[model_name] = self.metrics_calculator.get_metrics()
-        
-        return model_metrics_for_summary, model_metrics_for_bins, all_filenames
+            # 只有在处理了至少一个文件后才计算指标
+            if self.metrics_calculator.get_metrics().get('dice'):
+                model_metrics_for_summary[model_name] = self.metrics_calculator.compute('macro')
+                model_metrics_for_bins[model_name] = self.metrics_calculator.get_metrics()
+            else:
+                print(f"Warning: No valid metrics were calculated for model '{model_name}'. It might be missing all target files.")
+
+        return model_metrics_for_summary, model_metrics_for_bins, target_filenames
+
 
     def _generate_detailed_plots(self, model_metrics_for_bins: Dict, all_filenames: List) -> List:
         """为表现不佳的样本生成详细的可视化图表。"""
@@ -144,21 +167,22 @@ class SegmentationEvaluator:
         print(f"\n--- Generating detailed plots for scores below {self.plot_threshold} (based on model '{first_model_name}') ---")
         
         for i, pred_filename_full in enumerate(all_filenames):
+            # 检查第一个模型是否有足够的指标数据
+            if i >= len(model_metrics_for_bins[first_model_name]['dice']):
+                continue
+
             dice_score = model_metrics_for_bins[first_model_name]['dice'][i]
             iou_score = model_metrics_for_bins[first_model_name]['iou'][i]
 
             if dice_score < self.plot_threshold or iou_score < self.plot_threshold:
-                # 基于 base_name 查找原始图像和掩码
                 base_name = os.path.splitext(pred_filename_full)[0]
 
-                # 查找原始图像
                 input_search = glob.glob(os.path.join(self.img_dir, base_name + '.*'))
                 if not input_search:
                     print(f"Plotting Warning: Input image not found for '{base_name}'. Skipping plot.")
                     continue
                 input_path = input_search[0]
 
-                # 查找真实掩码
                 mask_search = glob.glob(os.path.join(self.mask_dir, base_name + '.*'))
                 if not mask_search:
                     print(f"Plotting Warning: Mask not found for '{base_name}'. Skipping plot.")
@@ -172,7 +196,7 @@ class SegmentationEvaluator:
                 }
 
                 for model_name in self.model_names:
-                    if model_name not in model_metrics_for_bins:
+                    if model_name not in model_metrics_for_bins or i >= len(model_metrics_for_bins[model_name]['dice']):
                         continue
                     
                     image_specific_metrics = {
@@ -206,7 +230,6 @@ class SegmentationEvaluator:
                 project=wandb_project,
                 entity=wandb_entity,
                 name=wandb_run_name,
-                # 建议将日志目录放在项目内部，便于管理
                 dir='experiment/metrics_logs', 
                 mode=wandb_mode
             )
@@ -279,9 +302,13 @@ def main():
     parser.add_argument('--dataset-name', type=str, 
                         default='incucyte-cell-1',
                         help='数据集的简称，主要用于W&B的运行命名。')
+    
+    parser.add_argument('--reference-model', type=str, default='cellprob',
+                        help='(可选) 指定一个模型名作为文件列表的基准，以确保所有模型在相同的图像上进行评估。\n'
+                             '如果不提供，则默认使用 --model-names 列表中的第一个模型作为基准。')
 
-    parser.add_argument('--plot-bad-cases', action='store_false',
-                        help='开启后，会为第一个模型表现差的样本生成详细对比图。')
+    parser.add_argument('--plot-bad-cases', action='store_true', default=True,
+                        help='(默认开启) 为第一个模型表现差的样本生成详细对比图。')
     parser.add_argument('--no-plot-bad-cases', dest='plot_bad_cases', action='store_false',
                         help='关闭为表现差样本生成对比图的功能。')
 
@@ -318,7 +345,8 @@ def main():
         dataset_name=args.dataset_name,
         split_name=args.split,
         want_to_plot=args.plot_bad_cases,
-        plot_threshold=args.plot_threshold
+        plot_threshold=args.plot_threshold,
+        reference_model_name=args.reference_model # 传递新参数
     )
     
     evaluator.run(
@@ -331,11 +359,12 @@ def main():
 if __name__ == "__main__":
     main()
 
+
 """
 python prediction.py \
-    --model-names 'unet' 'cellprob'\
+    --model-names 'deeplab' 'cellprob'\
     --data-root '/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1' \
     --root-pred-dir '/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1/inference_results' \
     --dataset-name 'incucyte-cell-1' \
-    --split 'val'
+    --split 'test'
 """
