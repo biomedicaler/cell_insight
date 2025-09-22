@@ -140,7 +140,7 @@ visualization:
 # WandB配置（当启用可视化时使用）
 wandb:
   project: "cellinsight-main"
-  name: "deeplab-9-19"
+  name: "deeplab-9-20"
   entity: "crxc"
   tags: ["deeplab"]
 

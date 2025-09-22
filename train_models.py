@@ -238,25 +238,6 @@ def train_single_model(
         pipeline.setup_model(model)
         logger.info("模型已设置到Pipeline")
 
-        # 开始训练
-        logger.info("开始训练...")
-        start_time = time.time()
-
-        # 调用Pipeline的训练方法
-        training_results = pipeline.train(config)
-
-        end_time = time.time()
-        training_time = end_time - start_time
-
-        # 保存训练结果
-        results = {
-            "model_name": model_name,
-            "training_time": training_time,
-            "config": config,
-            "results": training_results,
-            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
-        }
-
         # 更新推理配置
         if "inference" not in config:
             config["inference"] = {}
@@ -286,6 +267,24 @@ def train_single_model(
                 else:
                     logger.info(f"使用配置中的推理数据集设置")
 
+        # 开始训练
+        logger.info("开始训练...")
+        start_time = time.time()
+        # 调用Pipeline的训练方法
+        training_results = pipeline.train(config)
+
+        end_time = time.time()
+        training_time = end_time - start_time
+
+        # 保存训练结果
+        results = {
+            "model_name": model_name,
+            "training_time": training_time,
+            "config": config,
+            "results": training_results,
+            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+
         # 保存结果到文件
         results_file = output_dir / model_name / "training_results.json"
         results_file.parent.mkdir(parents=True, exist_ok=True)
@@ -293,7 +292,7 @@ def train_single_model(
         with open(results_file, "w", encoding="utf-8") as f:
             json.dump(results, f, indent=2, ensure_ascii=False, default=str)
 
-        logger.info(f"训练完成，耗时: {training_time:.2f}s")
+        logger.info(f"训练推理完成，耗时: {training_time:.2f}s")
         logger.info(f"结果已保存到: {results_file}")
 
         return results
@@ -365,7 +364,7 @@ def main():
     parser.add_argument(
         "--data_dir",
         type=str,
-        default=None,
+        default="/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1",
         help="数据目录（智能模式：如果配置中未指定则使用此路径）",
     )
     parser.add_argument(
@@ -383,7 +382,7 @@ def main():
 
     # 训练参数
     parser.add_argument(
-        "--epochs", type=int, default=1, help="训练轮数（覆盖配置文件设置）"
+        "--epochs", type=int, default=100, help="训练轮数（覆盖配置文件设置）"
     )
     parser.add_argument(
         "--learning_rate", type=float, default=None, help="学习率（覆盖配置文件设置）"
@@ -400,7 +399,7 @@ def main():
         "--inference_datasets",
         nargs="+",
         choices=["train", "val", "test"],
-        default=["val", "test"],
+        default=["train","val", "test"],
         help="指定推理数据集（默认：train val test）",
     )
 

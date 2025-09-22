@@ -301,4 +301,12 @@ def main():
 
 if __name__ == "__main__":
     main()
-    
+
+"""
+python prediction.py \
+    --model-names 'deeplab' 'cellprob'\
+    --data-root '/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1' \
+    --root-pred-dir '/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1/inference_results' \
+    --dataset-name 'incucyte-cell-1' \
+    --split 'test'
+"""
