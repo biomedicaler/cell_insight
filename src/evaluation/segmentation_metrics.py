@@ -236,54 +236,97 @@ class SegMetricsTorch:
         if abs(float(den)) < self._eps:
             return self.zero_division
         return float(num) / float(den)
-
+    
     def _to_float_tensor(self, x: Union[np.ndarray, torch.Tensor, Image.Image, str, Path]) -> torch.Tensor:
+        """
+        [修正] 将所有输入统一转换为 NumPy 数组，然后使用统一的逻辑进行处理。
+        """
+        array = None
         if isinstance(x, (str, Path)):
             try:
-                x = Image.open(x)
+                with Image.open(x) as img:
+                    array = np.array(img)
             except FileNotFoundError:
                 raise FileNotFoundError(f"Image file not found at: {x}")
             except Exception as e:
-                raise IOError(f"Error opening image file {x}: {e}")
-
-        if isinstance(x, torch.Tensor):
-            t = x.detach().to(self.device)
-            if t.ndim == 3 and t.shape[0] in (1, 3):  # (C,H,W) -> 灰度
-                t = t[0] if t.shape[0] == 1 else TF.rgb_to_grayscale(t, num_output_channels=1).squeeze(0)
-            elif t.ndim == 3 and t.shape[-1] in (1, 3):  # (H,W,C)
-                t = t.movedim(-1, 0)
-                t = t[0] if t.shape[0] == 1 else TF.rgb_to_grayscale(t, num_output_channels=1).squeeze(0)
-            elif t.ndim != 2:
-                raise ValueError(f"Unsupported tensor shape: {tuple(t.shape)}")
-
-            if t.dtype == torch.uint8:
-                t = t.float() / 255.0
-            else:
-                t = t.float()
-
-            return t
-
-        elif isinstance(x, np.ndarray):
-            arr = x
-            if arr.ndim == 3 and arr.shape[-1] in (1, 3):  # (H,W,C)
-                if arr.shape[-1] == 3:
-                    arr = (0.299 * arr[..., 0] + 0.587 * arr[..., 1] + 0.114 * arr[..., 2]).astype(arr.dtype)
-                else:
-                    arr = arr[..., 0]
-            elif arr.ndim != 2:
-                raise ValueError(f"Unsupported ndarray shape: {arr.shape}")
-
-            if np.issubdtype(arr.dtype, np.integer) and arr.max() > 1:
-                t = torch.from_numpy(arr.astype(np.float32) / 255.0).to(self.device)
-            else:
-                t = torch.from_numpy(arr.astype(np.float32)).to(self.device)
-            return t
-
+                raise IOError(f"Error opening or converting image file {x}: {e}")
         elif isinstance(x, Image.Image):
-            img = x.convert("L")
-            return TF.to_tensor(img).squeeze(0).to(self.device)
+            array = np.array(x)
+        elif isinstance(x, torch.Tensor):
+            array = x.cpu().detach().numpy()
+        elif isinstance(x, np.ndarray):
+            array = x
         else:
             raise TypeError(f"Unsupported input type: {type(x)}")
+
+        if array.ndim == 3:
+            if array.shape[0] in (1, 3, 4): # (C, H, W)
+                 array = np.moveaxis(array, 0, -1) # -> (H, W, C)
+
+            if array.shape[-1] in (1, 3, 4): # (H, W, C)
+                if array.shape[-1] == 3 or array.shape[-1] == 4:
+                     # RGB/RGBA -> Grayscale using standard formula
+                     array = (0.299 * array[..., 0] + 0.587 * array[..., 1] + 0.114 * array[..., 2])
+                else: 
+                    array = array[..., 0]
+
+        if array.ndim != 2:
+            raise ValueError(f"Unsupported array shape after processing: {array.shape}")
+
+        if np.issubdtype(array.dtype, np.integer) and array.max() > 1:
+            tensor = torch.from_numpy(array.astype(np.float32) / 255.0)
+        else:
+            tensor = torch.from_numpy(array.astype(np.float32))
+
+        return tensor.to(self.device)
+
+    # def _to_float_tensor(self, x: Union[np.ndarray, torch.Tensor, Image.Image, str, Path]) -> torch.Tensor:
+    #     if isinstance(x, (str, Path)):
+    #         try:
+    #             x = Image.open(x)
+    #         except FileNotFoundError:
+    #             raise FileNotFoundError(f"Image file not found at: {x}")
+    #         except Exception as e:
+    #             raise IOError(f"Error opening image file {x}: {e}")
+
+    #     if isinstance(x, torch.Tensor):
+    #         t = x.detach().to(self.device)
+    #         if t.ndim == 3 and t.shape[0] in (1, 3):  # (C,H,W) -> 灰度
+    #             t = t[0] if t.shape[0] == 1 else TF.rgb_to_grayscale(t, num_output_channels=1).squeeze(0)
+    #         elif t.ndim == 3 and t.shape[-1] in (1, 3):  # (H,W,C)
+    #             t = t.movedim(-1, 0)
+    #             t = t[0] if t.shape[0] == 1 else TF.rgb_to_grayscale(t, num_output_channels=1).squeeze(0)
+    #         elif t.ndim != 2:
+    #             raise ValueError(f"Unsupported tensor shape: {tuple(t.shape)}")
+
+    #         if t.dtype == torch.uint8:
+    #             t = t.float() / 255.0
+    #         else:
+    #             t = t.float()
+
+    #         return t
+
+    #     elif isinstance(x, np.ndarray):
+    #         arr = x
+    #         if arr.ndim == 3 and arr.shape[-1] in (1, 3):  # (H,W,C)
+    #             if arr.shape[-1] == 3:
+    #                 arr = (0.299 * arr[..., 0] + 0.587 * arr[..., 1] + 0.114 * arr[..., 2]).astype(arr.dtype)
+    #             else:
+    #                 arr = arr[..., 0]
+    #         elif arr.ndim != 2:
+    #             raise ValueError(f"Unsupported ndarray shape: {arr.shape}")
+
+    #         if np.issubdtype(arr.dtype, np.integer) and arr.max() > 1:
+    #             t = torch.from_numpy(arr.astype(np.float32) / 255.0).to(self.device)
+    #         else:
+    #             t = torch.from_numpy(arr.astype(np.float32)).to(self.device)
+    #         return t
+
+    #     elif isinstance(x, Image.Image):
+    #         img = x.convert("L")
+    #         return TF.to_tensor(img).squeeze(0).to(self.device)
+    #     else:
+    #         raise TypeError(f"Unsupported input type: {type(x)}")
 
 """
 metrcis = SegMetricsTorchWSY()

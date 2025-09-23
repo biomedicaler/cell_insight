@@ -84,64 +84,83 @@ class SegmentationComparator:
             print("警告: scikit-image 未安装 (pip install scikit-image)。边界对比图将不可用。")
 
     def _format_metric(self, value: Any) -> str:
-        """[私有] 安全地格式化指标，处理 None 和 nan。"""
+        """安全地格式化指标，处理 None 和 nan。"""
         if value is None or not np.isfinite(value):
             return "N/A"
         return f"{value:.4f}"
 
     def _prepare_image_for_plotting(
-            self,
-            img_input: Any,
-            is_mask: bool = False,
-            target_size: Optional[Tuple[int, int]] = None
+        self,
+        img_input: Any,
+        is_mask: bool = False,
+        target_size: Optional[Tuple[int, int]] = None
     ) -> np.ndarray:
-        """
-        将多种输入格式统一处理为 NumPy 数组，并包含尺寸对齐和智能掩码处理。
-        """
-        if isinstance(img_input, np.ndarray) and is_mask:
-            array = np.squeeze(img_input)
-            if array.ndim == 3 and array.shape[2] in [3, 4]:
-                array = array[..., 0] 
-            if img_input.dtype == bool:
-                img_pil = Image.fromarray(img_input.astype(np.uint8) * 255)
-            elif np.issubdtype(img_input.dtype, np.integer):
-                img_pil = Image.fromarray((img_input > 0).astype(np.uint8) * 255)
-            elif np.issubdtype(img_input.dtype, np.floating):
-                img_pil = Image.fromarray((img_input > self.threshold).astype(np.uint8) * 255)
-            else:  # Fallback for other types
-                img_pil = Image.fromarray(np.squeeze(img_input).astype(np.uint8))
-        else:  
-            if isinstance(img_input, (str, Path)):
-                img_pil = Image.open(img_input)
-            elif isinstance(img_input, Image.Image):
-                img_pil = img_input
-            elif isinstance(img_input, np.ndarray):
-                if np.issubdtype(img_input.dtype, np.floating) and img_input.max() <= 1.0:
-                    array = (np.squeeze(img_input) * 255).astype(np.uint8)
-                else:
-                    array = np.squeeze(img_input).astype(np.uint8)
-                img_pil = Image.fromarray(array)
-            elif isinstance(img_input, torch.Tensor):
-                img_pil = TF.to_pil_image(img_input.cpu().squeeze())
-            else:
-                raise TypeError(f"Unsupported input type: {type(img_input)}")
-
-        # --- 3. 尺寸自动对齐 ---
-        if target_size and img_pil.size != target_size[::-1]:  # PIL size is (W, H)
-            resample_method = Image.Resampling.NEAREST if is_mask else Image.Resampling.LANCZOS
-            img_pil = img_pil.resize(target_size[::-1], resample=resample_method)
-
-        # --- 6c. RGB输入支持 ---
-        is_rgb = img_pil.mode == 'RGB'
-        if self.force_grayscale or not is_rgb:
-            img_pil = img_pil.convert('L')
-
-        img_array = np.array(img_pil)
-
-        if is_mask:
-            return (img_array > 128).astype(bool)  # Binarize after resize
+        if isinstance(img_input, (str, Path)):
+            try:
+                with Image.open(img_input) as img_pil:
+                    img_array = np.array(img_pil)
+            except Exception as e:
+                raise ValueError(f"无法打开图像文件: {img_input}. 错误: {e}")
+        elif isinstance(img_input, Image.Image):
+            img_array = np.array(img_input)
+        elif isinstance(img_input, torch.Tensor):
+            tensor = img_input.cpu().detach()
+            if tensor.ndim == 3 and tensor.shape[0] in [1, 3, 4]:
+                tensor = tensor.permute(1, 2, 0)
+            img_array = tensor.numpy()
+        elif isinstance(img_input, np.ndarray):
+            img_array = img_input.copy()
         else:
-            return img_array / 255.0
+            raise TypeError(f"不支持的输入类型: {type(img_input)}")
+
+        img_array = np.squeeze(img_array)
+        if img_array.ndim < 2:
+            raise ValueError("输入图像至少需要是二维的。")
+
+        if is_mask and img_array.ndim == 3 and img_array.shape[-1] in [3, 4]:
+            img_array = img_array[..., 0]
+
+        is_rgb = img_array.ndim == 3 and img_array.shape[-1] == 3
+        if is_rgb and self.force_grayscale:
+            if np.issubdtype(img_array.dtype, np.floating):
+                weights = np.array([0.299, 0.587, 0.114], dtype=np.float32)
+                img_array = np.dot(img_array[..., :3], weights)
+            else:
+                img_array = ((img_array[..., 0].astype(np.uint32) * 299 +
+                              img_array[..., 1].astype(np.uint32) * 587 +
+                              img_array[..., 2].astype(np.uint32) * 114) // 1000).astype(np.uint8)
+
+        current_shape = (img_array.shape[0], img_array.shape[1])
+        if target_size and current_shape != target_size:
+            target_wh = (target_size[1], target_size[0])
+            if CV2_AVAILABLE:
+                interpolation = cv2.INTER_NEAREST if is_mask else cv2.INTER_LANCZOS4
+                img_array = cv2.resize(img_array, target_wh, interpolation=interpolation)
+            else:
+                img_pil = Image.fromarray(img_array)
+                resample = Image.Resampling.NEAREST if is_mask else Image.Resampling.LANCZOS
+                img_pil = img_pil.resize(target_wh, resample=resample)
+                img_array = np.array(img_pil)
+        if is_mask:
+            if np.issubdtype(img_array.dtype, np.floating):
+                return img_array > self.threshold
+            else:
+                if img_array.max() <= 1:
+                    return img_array > 0
+                else:
+                    return img_array > 128
+        else:
+            if img_array.dtype == bool:
+                return img_array.astype(np.float32)
+            if np.issubdtype(img_array.dtype, np.integer):
+                max_value = np.iinfo(img_array.dtype).max
+                if max_value == 0: return img_array.astype(np.float32)
+                return img_array.astype(np.float32) / max_value
+            if np.issubdtype(img_array.dtype, np.floating):
+                if img_array.max() > 1.0:
+                    img_array = img_array / 255.0
+                return img_array.astype(np.float32)
+            raise TypeError(f"无法处理的图像数据类型: {img_array.dtype}")
 
     def plot_detailed_comparison(
             self,
@@ -193,7 +212,8 @@ class SegmentationComparator:
                 row_idx = i + 1
                 ax_boundary, ax_mask, ax_pred_boundary, ax_err_map = axes[row_idx]
 
-                pred_mask = self._prepare_image_for_plotting(results['pred'], is_mask=True, target_size=target_size)
+                pred_prob_map = self._prepare_image_for_plotting(results['pred'], is_mask=True, target_size=target_size)
+                pred_mask = (pred_prob_map > self.threshold)
                 metrics = results.get('metrics', {})
 
                 # --- 列1-3：边界对比 ---
@@ -204,13 +224,14 @@ class SegmentationComparator:
                 combined_boundary_img[gt_boundaries] = self.gt_color
                 combined_boundary_img[intersection] = self.intersect_color
 
-                # --- 4. 指标格式化潜在报错 ---
                 dice_str, iou_str = self._format_metric(metrics.get("dice")), self._format_metric(metrics.get("iou"))
                 title = f'Boundaries (GT:G, Pred:R)\n{model_name}: Dice: {dice_str} | IoU: {iou_str}'
                 ax_boundary.imshow(combined_boundary_img)
                 ax_boundary.set_title(title, fontsize=10)
-                ax_mask.imshow(pred_mask, cmap='viridis')
+
+                ax_mask.imshow(pred_prob_map, cmap='viridis')
                 ax_mask.set_title(f'Prediction Mask ({model_name})')
+                
                 pred_boundary_overlay = input_rgb.copy()
                 pred_boundary_overlay[pred_boundaries] = self.pred_color
                 ax_pred_boundary.imshow(pred_boundary_overlay)

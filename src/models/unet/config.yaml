@@ -19,7 +19,7 @@ model:
 # 数据路径配置
 data:
   # 基础数据目录
-  data_dir: "/mnt/disk1/cell_space/8-27-dataset/cell_1"                         # 基础数据目录，包含train、val、test子目录
+  data_dir: "/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1"                         # 基础数据目录，包含train、val、test子目录
   
   # 预分割数据集目录（可选，如果不指定则使用data_dir下的子目录）
   # train_dir: "/mnt/disk1/cell_space/8-27-dataset/cell_3/train"                  # 训练数据目录（可选）
