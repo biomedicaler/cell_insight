@@ -13,7 +13,7 @@ import wandb
 from src.pipeline.wandb_pipeline import WandBPipeline
 from src.visualization.visualization import _generate_sample_visualizations
 from .cellpose_pipeline import CellposePipeline
-from ..models.registry import register_pipeline
+from ...models.registry import register_pipeline
 
 logger = logging.getLogger(__name__)
 

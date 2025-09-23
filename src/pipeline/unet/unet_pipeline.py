@@ -8,8 +8,8 @@ import numpy as np
 from typing import Dict, Any, Optional
 
 from src.utils import net_utils
-from .base_pipeline import BasePipeline
-from ..models.registry import register_pipeline
+from ..base_pipeline import BasePipeline
+from ...models.registry import register_pipeline
 from src.utils.transforms import normalize_img
 import logging
 

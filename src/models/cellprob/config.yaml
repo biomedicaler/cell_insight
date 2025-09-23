@@ -109,6 +109,7 @@ checkpoint:
   save_frequency: 10
   save_best: true
   monitor: "val_loss"
+  save_dir: "checkpoints/cellprob"
 
 # 损失函数配置
 loss:

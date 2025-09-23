@@ -71,6 +71,9 @@ class BasePipeline(ABC):
         # 初始化检查点管理器
         self._init_checkpoint_manager()
 
+        # 检查是否需要加载检查点
+        self._load_checkpoint_from_config()
+
     def _init_data_manager(self):
         """初始化数据管理器"""
         data_config = self.config.get("data", {})
@@ -114,6 +117,64 @@ class BasePipeline(ABC):
 
         self.checkpoint_manager = CheckpointManager(checkpoint_config)
         self.logger.info("检查点管理器初始化完成")
+
+    def _load_checkpoint_from_config(self):
+        """从配置中加载检查点"""
+        checkpoint_config = self.config.get("checkpoint", {})
+
+        # 检查是否配置了检查点加载
+        load_checkpoint = checkpoint_config.get("load_checkpoint", {})
+        if not load_checkpoint.get("enabled", False):
+            return
+
+        checkpoint_path = load_checkpoint.get("path")
+        if not checkpoint_path:
+            self.logger.warning("检查点加载已启用但未指定路径")
+            return
+
+        # 检查文件是否存在
+        if not Path(checkpoint_path).exists():
+            self.logger.warning(f"检查点文件不存在: {checkpoint_path}")
+            return
+
+        # 等待模型设置完成后再加载
+        self._pending_checkpoint_load = load_checkpoint
+        self.logger.info(f"将在模型设置后加载检查点: {checkpoint_path}")
+
+    def _load_pending_checkpoint(self):
+        """加载待处理的检查点"""
+        if (
+            not hasattr(self, "_pending_checkpoint_load")
+            or not self._pending_checkpoint_load
+        ):
+            return
+
+        load_config = self._pending_checkpoint_load
+        checkpoint_path = load_config.get("path")
+
+        try:
+            # 加载检查点
+            checkpoint_data = self.load_checkpoint(
+                filepath=checkpoint_path,
+                load_optimizer=load_config.get("load_optimizer", True),
+                load_lr_scheduler=load_config.get("load_lr_scheduler", True),
+            )
+
+            # 记录加载信息
+            epoch = checkpoint_data.get("epoch", "Unknown")
+            metrics = checkpoint_data.get("metrics", {})
+            self.logger.info(f"✅ 检查点加载成功: {checkpoint_path}")
+            self.logger.info(f"   训练轮数: {epoch}")
+            if metrics:
+                self.logger.info(f"   训练指标: {metrics}")
+
+            # 清理待处理状态
+            delattr(self, "_pending_checkpoint_load")
+
+        except Exception as e:
+            self.logger.error(f"❌ 检查点加载失败: {e}")
+            # 清理待处理状态，避免重复尝试
+            delattr(self, "_pending_checkpoint_load")
 
     def set_optimizer(self, optimizer: torch.optim.Optimizer):
         """设置优化器并创建学习率调度器
@@ -535,7 +596,7 @@ class BasePipeline(ABC):
 
         # 早停配置
         early_stopping_config = config.get("early_stopping", {})
-        use_early_stopping = early_stopping_config.get("enabled", False)
+        use_early_stopping = early_stopping_config.get("enabled", True)  # 默认启用早停
         patience = early_stopping_config.get("patience", 20)
         min_delta = early_stopping_config.get("min_delta", 0.001)
         monitor_metric = early_stopping_config.get("monitor", "val_loss")
@@ -566,8 +627,18 @@ class BasePipeline(ABC):
         self.logger.info(f"批次大小: {batch_size}, 每个epoch批次数: {total_batches}")
         self.logger.info(f"总训练步数: {epochs * total_batches}")
 
+        # 打印早停配置信息
+        if use_early_stopping:
+            self.logger.info(
+                f"早停机制已启用: 监控指标={monitor_metric}, 耐心值={patience}, 最小改善={min_delta}, 模式={monitor_mode}"
+            )
+        else:
+            self.logger.info("早停机制已禁用")
+
         for epoch in range(epochs):
             self.epoch = epoch
+            # Epoch开始回调
+            self.on_epoch_start(epoch)
             # 训练阶段
             self.model.train()
             num_batches = 0
@@ -659,7 +730,9 @@ class BasePipeline(ABC):
                         patience_counter += 1
 
                 if patience_counter >= patience:
-                    self.logger.info(f"早停触发，在epoch {epoch+1}停止训练")
+                    self.logger.info(
+                        f"早停触发，在epoch {epoch+1}停止训练 (监控指标: {monitor_metric}={current_metric:.6f}, 最佳值: {best_metric:.6f}, 耐心值: {patience_counter}/{patience})"
+                    )
                     break
 
         # 训练完成回调
@@ -670,11 +743,24 @@ class BasePipeline(ABC):
                 "best_val_loss": min(val_loss_history) if val_loss_history else 0.0,
             },
             "epochs_trained": len(train_loss_history),
+            "early_stopping": {
+                "enabled": use_early_stopping,
+                "monitor_metric": monitor_metric,
+                "best_metric": best_metric,
+                "patience": patience,
+                "min_delta": min_delta,
+                "mode": monitor_mode,
+                "triggered": (
+                    patience_counter >= patience if use_early_stopping else False
+                ),
+            },
         }
         self.on_training_completion(final_results)
         # 训练完成后运行推理
         self.data_manager.set_training_mode(False)
         self.run_inference()
+        # 推理完成回调
+        self.on_inference_completion()
         # 返回训练结果
         return final_results
 
@@ -722,6 +808,9 @@ class BasePipeline(ABC):
         # 设置优化器并创建学习率调度器
         self.set_optimizer(self.optimizer)
 
+        # 加载检查点（如果配置了）
+        self._load_pending_checkpoint()
+
     def run_inference(self, checkpoint_path: Optional[str] = None):
         """运行统一推理
 
@@ -743,13 +832,19 @@ class BasePipeline(ABC):
 
         # 对配置的数据集进行推理
         if self.inference_datasets.get("train", False):
+            self.on_inference_start("train")
             self._inference_dataset("train", output_dir)
+            self.on_inference_end("train")
 
         if self.inference_datasets.get("val", False):
+            self.on_inference_start("val")
             self._inference_dataset("val", output_dir)
+            self.on_inference_end("val")
 
         if self.inference_datasets.get("test", False):
+            self.on_inference_start("test")
             self._inference_dataset("test", output_dir)
+            self.on_inference_end("test")
 
         self.logger.info(f"统一推理完成，结果保存在: {output_dir}")
 
@@ -806,6 +901,34 @@ class BasePipeline(ABC):
         """设置为推理模式（最终推理时使用，不带数据增强）"""
         if self.data_manager:
             self.data_manager.set_inference_mode()
+
+    def on_inference_start(self, dataset_name: str):
+        """推理开始回调（子类可重写）
+
+        Args:
+            dataset_name: 数据集名称
+        """
+        pass
+
+    def on_inference_end(self, dataset_name: str):
+        """推理结束回调（子类可重写）
+
+        Args:
+            dataset_name: 数据集名称
+        """
+        pass
+
+    def on_inference_completion(self):
+        """所有推理完成回调（子类可重写）"""
+        pass
+
+    def on_epoch_start(self, epoch: int):
+        """Epoch开始回调（子类可重写）
+
+        Args:
+            epoch: 当前epoch数
+        """
+        pass
 
 
 def create_pipeline(pipeline_type: str, config: Dict[str, Any]) -> BasePipeline:

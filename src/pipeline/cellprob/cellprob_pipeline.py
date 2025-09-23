@@ -8,16 +8,17 @@ import torch.nn as nn
 import numpy as np
 from typing import Dict, Any, Optional
 
+from src.utils import net_utils
 from src.utils.transforms import normalize_img
-from .base_pipeline import BasePipeline
-from ..models.registry import register_pipeline
+from ..base_pipeline import BasePipeline
+from ...models.registry import register_pipeline
 import logging
 
 logger = logging.getLogger(__name__)
 
 
-@register_pipeline("cellpose")
-class CellposePipeline(BasePipeline):
+@register_pipeline("cellpose_prob")
+class CellprobPipeline(BasePipeline):
     """Cellpose Pipeline - 需要流场数据"""
 
     def __init__(self, config: Dict[str, Any]):
@@ -27,28 +28,28 @@ class CellposePipeline(BasePipeline):
         self.cellprob_threshold = config.get("cellprob_threshold", 0.0)
         self.normalize = config.get("normalize", True)
 
-    def _loss_fn_seg(
-        self, lbl: torch.Tensor, y: torch.Tensor, device: torch.device
-    ) -> torch.Tensor:
+    def _loss_fn_cellprob_only(self, lbl, y, device):
         """
-        Calculates the loss function between true labels lbl and prediction y.
+        Calculates only the cell probability loss between true labels lbl and prediction y.
+        Assumes fixed input format: [B, 1, H, W] for both lbl and y.
 
         Args:
-            lbl (torch.Tensor): True labels (cellprob, flowsY, flowsX).
-            y (torch.Tensor): Predicted values (flowsY, flowsX, cellprob).
+            lbl (torch.Tensor): True labels [B, 1, H, W].
+            y (torch.Tensor): Predicted cell probability logits [B, 1, H, W].
             device (torch.device): Device on which the tensors are located.
 
         Returns:
-            torch.Tensor: Loss value.
+            torch.Tensor: Cell probability loss value (BCE loss).
+
         """
-        criterion = nn.MSELoss(reduction="mean")
         criterion2 = nn.BCEWithLogitsLoss(reduction="mean")
-        veci = 5.0 * lbl[:, -2:]
-        loss = criterion(y[:, -3:-1], veci)
-        loss /= 2.0
-        loss2 = criterion2(y[:, -1], (lbl[:, -3] > 0.5).to(y.dtype))
-        loss = loss + loss2
-        return loss
+
+        # Both inputs are [B, 1, H, W], squeeze to [B, H, W] for loss calculation
+        cell_prob_gt = (lbl.squeeze(1) > 0.5).float()  # [B, H, W]
+        cell_prob_pred = y.squeeze(1)  # [B, H, W]
+
+        loss2 = criterion2(cell_prob_pred, cell_prob_gt)
+        return loss2
 
     def prepare_data(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """准备Cellpose数据
@@ -100,20 +101,13 @@ class CellposePipeline(BasePipeline):
         if flow is not None:
             flow = flow.to(self.device)
 
-        # Cellpose特定的预处理
+        # 预处理
         if self.normalize:
-            # 使用Cellpose的标准化方法
+            # 标准化
             image = self._normalize_image(image)
 
         # 准备目标数据
         targets = {"mask": mask}
-
-        # 添加预生成的流场数据
-        if flow is not None:
-            targets["flow"] = flow
-            logger.debug(f"流场数据形状: {flow.shape}")
-        else:
-            logger.warning("未找到流场数据，Cellpose模型可能无法正常工作")
 
         return {"input": image, "targets": targets}
 
@@ -143,57 +137,31 @@ class CellposePipeline(BasePipeline):
             torch.Tensor: 损失值
         """
         mask_target = targets["mask"]
-        flow_target = targets.get("flow", None)
 
-        if flow_target is not None:
-            # 准备标签数据 (cellprob, flowsY, flowsX)
-            # 注意：Cellpose的标签格式是 [cellprob, flowsY, flowsX]
-            lbl = torch.cat(
-                [
-                    mask_target,  # cellprob
-                    flow_target[:, 0:1],  # flowsY
-                    flow_target[:, 1:2],  # flowsX
-                ],
-                dim=1,
-            )  # [B, 3, H, W]
-
-            # 使用Cellpose的原始损失函数
-            loss = self._loss_fn_seg(lbl, predictions, self.device)
-        else:
-            # 如果没有流场数据，只计算细胞概率损失
-            criterion = nn.BCEWithLogitsLoss(reduction="mean")
-            loss = criterion(predictions[:, -1:], mask_target)
+        # 使用Cellpose的原始损失函数
+        loss = self._loss_fn_cellprob_only(mask_target, predictions, self.device)
 
         return loss
 
     def postprocess_predictions(self, predictions: torch.Tensor) -> Dict[str, Any]:
-        """后处理Cellpose预测结果
+        cell_prob = predictions[:, 0:1] 
 
-        Args:
-            predictions: 模型预测结果 [B, 3, H, W]
-
-        Returns:
-            Dict[str, Any]: 后处理后的结果
-        """
-        # 分离预测结果
-        cell_prob = predictions[:, 0:1]
-        flow_y = predictions[:, 1:2]
-        flow_x = predictions[:, 2:3]
-
-        # 二值化细胞概率
-        binary_mask = (cell_prob > self.cellprob_threshold).float()
+        # 判斷 cell_prob 的型別
+        if isinstance(cell_prob, torch.Tensor):
+            # 如果是 PyTorch Tensor，使用 .float()
+            binary_mask = (cell_prob > self.cellprob_threshold).float()
+        else:
+            # 否則，假設是 NumPy 陣列，使用 .astype()
+            binary_mask = (cell_prob > self.cellprob_threshold).astype(np.float32)
 
         return {
             "cell_probability": cell_prob,
             "binary_mask": binary_mask,
-            "flow_y": flow_y,
-            "flow_x": flow_x,
             "cellprob_threshold": self.cellprob_threshold,
-            "flow_threshold": self.flow_threshold,
         }
 
     def inference_dataset(self, dataset_name: str, data_loader, output_dir):
-        """对指定数据集进行推理（Cellpose特定实现）
+        """对指定数据集进行推理（Cellprob特定实现）
 
         Args:
             dataset_name: 数据集名称 ("train", "val", "test")
@@ -203,6 +171,74 @@ class CellposePipeline(BasePipeline):
         self.model.eval()
         self.logger.info(f"开始推理 {dataset_name} 数据集...")
 
-        # 待实现
+        with torch.no_grad():
+            for batch_idx, batch in enumerate(data_loader):
+                # 准备数据
+                processed_data = self.prepare_data(batch)
+                inputs = processed_data["input"].to(self.device)
+
+                # 模型大图推理
+                predictions= net_utils.run_net_tiled(
+                    self.model,
+                    inputs,
+                    batch_size=data_loader.batch_size,
+                    augment=False,
+                    tile_overlap=0.1,
+                    bsize=256,
+                )
+
+                # 保存结果
+                self.save_inference_results(batch, predictions, output_dir, batch_idx)
 
         self.logger.info(f"{dataset_name} 数据集推理完成")
+
+    def save_inference_results(
+        self,
+        batch: Dict[str, Any],
+        predictions: Dict[str, Any],
+        output_dir,
+        batch_idx: int,
+    ):
+        """保存推理结果（Cellprob特定实现）- 只保存mask
+
+        Args:
+            batch: 原始批次数据
+            predictions: 模型预测结果
+            output_dir: 输出目录
+            batch_idx: 批次索引
+        """
+        import cv2
+        from pathlib import Path
+
+        # 确保输出目录存在
+        output_dir = Path(output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+
+        # 获取图像路径
+        image_paths = batch.get("image_path", [])
+        if not image_paths:
+            self.logger.warning(f"批次 {batch_idx} 没有图像路径信息")
+            return
+        cell_prob = predictions[:,:,:, 0:1] 
+        mask = (cell_prob > self.cellprob_threshold).astype(np.uint8)
+        # 只保存binary_mask
+        for i, image_path in enumerate(image_paths):
+            # 获取原图文件名（不含扩展名）
+            original_name = Path(image_path).stem
+            if isinstance(mask, torch.Tensor):
+                mask_array = mask[i].cpu().numpy()
+            else:
+                mask_array = mask[i]
+
+            mask_array = mask_array.transpose(2, 0, 1)
+            # 处理维度
+            if mask_array.ndim == 3 and mask_array.shape[0] == 1:
+                mask_array = mask_array[0]  # 去掉通道维度
+            # 使用原图文件名保存mask
+            mask_filename = f"{original_name}.png"
+            cv2.imwrite(
+                str(output_dir / mask_filename),
+                mask_array,
+            )
+
+            self.logger.info(f"已保存mask: {mask_filename}")

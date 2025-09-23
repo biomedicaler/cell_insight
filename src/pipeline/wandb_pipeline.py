@@ -6,6 +6,7 @@ WandB可视化Pipeline实现
 import torch
 import numpy as np
 import wandb
+import time
 from typing import Dict, Any, Optional, List, Union
 import logging
 
@@ -43,6 +44,15 @@ class WandBPipeline(VisualizationPipeline):
         self.step_count = 0
         self.epoch_count = 0
         self.wandb_run = None
+
+        # 时间统计
+        self.training_start_time = None
+        self.training_end_time = None
+        self.epoch_start_time = None
+        self.epoch_times = []  # 存储每个epoch的训练时间
+        self.inference_start_time = None
+        self.inference_end_time = None
+        self.inference_times = {}  # 存储每个数据集的推理时间
 
     def _init_visualization(self):
         """初始化可视化工具"""
@@ -131,6 +141,20 @@ class WandBPipeline(VisualizationPipeline):
         if not self.enable_visualization or self.wandb_run is None:
             return
 
+        # 计算epoch训练时间
+        if self.epoch_start_time is not None:
+            epoch_time = time.time() - self.epoch_start_time
+            self.epoch_times.append(epoch_time)
+
+            # 记录epoch时间到wandb
+            wandb.log(
+                {
+                    "timing/epoch_time": epoch_time,
+                    "timing/epoch_time_minutes": epoch_time / 60.0,
+                },
+                step=self.get_global_step(),
+            )
+
         # 获取当前学习率
         current_lr = self.get_current_lr()
 
@@ -152,6 +176,109 @@ class WandBPipeline(VisualizationPipeline):
     def on_test_visualization(self):
         """测试数据可视化 - 子类可重写此方法"""
         pass
+
+    def on_training_start(self, config: Dict[str, Any]):
+        """训练开始回调 - 重写父类方法以添加时间统计"""
+        # 调用父类方法
+        super().on_training_start(config)
+
+        # 添加时间统计
+        if self.enable_visualization and self.wandb_run is not None:
+            self.training_start_time = time.time()
+            self.epoch_times = []  # 重置epoch时间列表
+            logger.info("训练开始时间统计已启动")
+
+    def on_training_completion(self, final_results: Dict[str, Any]):
+        """训练完成回调 - 重写父类方法以添加时间统计"""
+        # 添加时间统计
+        if self.enable_visualization and self.wandb_run is not None:
+            self.training_end_time = time.time()
+
+            if self.training_start_time is not None:
+                total_training_time = self.training_end_time - self.training_start_time
+
+                # 计算平均epoch时间
+                avg_epoch_time = np.mean(self.epoch_times) if self.epoch_times else 0.0
+
+                # 记录总训练时间到wandb summary
+                wandb.summary.update(
+                    {
+                        "timing/total_training_time": total_training_time,
+                        "timing/total_training_time_minutes": total_training_time
+                        / 60.0,
+                        "timing/total_training_time_hours": total_training_time
+                        / 3600.0,
+                        "timing/avg_epoch_time": avg_epoch_time,
+                        "timing/avg_epoch_time_minutes": avg_epoch_time / 60.0,
+                        "timing/total_epochs": len(self.epoch_times),
+                    }
+                )
+
+                logger.info(
+                    f"训练时间统计完成: 总时间 {total_training_time:.2f}s, 平均epoch时间 {avg_epoch_time:.2f}s"
+                )
+
+        # 调用父类方法
+        super().on_training_completion(final_results)
+
+    def on_epoch_start(self, epoch: int):
+        """Epoch开始回调"""
+        if not self.enable_visualization or self.wandb_run is None:
+            return
+
+        self.epoch_start_time = time.time()
+
+    def on_inference_start(self, dataset_name: str):
+        """推理开始回调"""
+        if not self.enable_visualization or self.wandb_run is None:
+            return
+
+        self.inference_start_time = time.time()
+        logger.info(f"推理开始时间统计已启动: {dataset_name}")
+
+    def on_inference_end(self, dataset_name: str):
+        """推理结束回调"""
+        if not self.enable_visualization or self.wandb_run is None:
+            return
+
+        if self.inference_start_time is not None:
+            inference_time = time.time() - self.inference_start_time
+            self.inference_times[dataset_name] = inference_time
+
+            # 记录推理时间到wandb
+            wandb.log(
+                {
+                    f"timing/inference_{dataset_name}_time": inference_time,
+                    f"timing/inference_{dataset_name}_time_minutes": inference_time
+                    / 60.0,
+                }
+            )
+
+            logger.info(f"推理时间统计完成: {dataset_name} 耗时 {inference_time:.2f}s")
+
+    def on_inference_completion(self):
+        """所有推理完成回调"""
+        if not self.enable_visualization or self.wandb_run is None:
+            return
+
+        # 计算总推理时间
+        total_inference_time = sum(self.inference_times.values())
+
+        # 记录总推理时间到wandb summary
+        summary_data = {
+            "timing/total_inference_time": total_inference_time,
+            "timing/total_inference_time_minutes": total_inference_time / 60.0,
+        }
+
+        # 添加每个数据集的推理时间
+        for dataset_name, inference_time in self.inference_times.items():
+            summary_data[f"timing/inference_{dataset_name}_time"] = inference_time
+            summary_data[f"timing/inference_{dataset_name}_time_minutes"] = (
+                inference_time / 60.0
+            )
+
+        wandb.summary.update(summary_data)
+        logger.info(f"所有推理时间统计完成: 总时间 {total_inference_time:.2f}s")
 
     def __del__(self):
         """析构函数，确保wandb正确关闭"""

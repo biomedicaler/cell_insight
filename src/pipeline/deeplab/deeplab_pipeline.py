@@ -7,9 +7,9 @@ import torch.nn as nn
 import numpy as np
 from typing import Dict, Any, Optional
 
-from .base_pipeline import BasePipeline
-from .unet_pipeline import UnetPipeline
-from ..models.registry import register_pipeline
+from ..base_pipeline import BasePipeline
+from ..unet.unet_pipeline import UnetPipeline
+from ...models.registry import register_pipeline
 import logging
 import torchvision.transforms.functional as TF
 

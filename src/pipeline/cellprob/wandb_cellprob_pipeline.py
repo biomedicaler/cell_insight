@@ -1,6 +1,6 @@
 """
-WandB可视化的Unet等模型 Pipeline
-直接继承自WandBPipeline和UnetPipeline，实现WandB+Unet功能
+WandB可视化的Cellpose Pipeline
+直接继承自WandBPipeline和CellposePipeline，实现WandB+Cellpose功能
 """
 
 import torch
@@ -12,19 +12,21 @@ import wandb
 
 from src.pipeline.wandb_pipeline import WandBPipeline
 from src.visualization.visualization import _generate_sample_visualizations
-from .unet_pipeline import UnetPipeline
-from ..models.registry import register_pipeline
+from .cellprob_pipeline import CellprobPipeline
+from ...models.registry import register_pipeline
 
 logger = logging.getLogger(__name__)
 
 
-@register_pipeline("wandb_unet")
-class WandBUnetPipeline(WandBPipeline, UnetPipeline):
+@register_pipeline("wandb_cellprob")
+class WandBCellprobPipeline(WandBPipeline, CellprobPipeline):
+    """带WandB可视化的Cellpose Pipeline"""
+
     def __init__(self, config: Dict[str, Any]):
         # 先初始化VisualizationPipeline
         WandBPipeline.__init__(self, config)
         # 然后初始化CellposePipeline
-        UnetPipeline.__init__(self, config)
+        CellprobPipeline.__init__(self, config)
 
     def _extract_visualization_data_from_dataloader(
         self, dataloader, split_name: str, max_images: int
@@ -88,8 +90,8 @@ class WandBUnetPipeline(WandBPipeline, UnetPipeline):
                             masks.append(None)
 
                         # 预测结果
-                        if "logits" in postprocessed:
-                            pred = postprocessed["logits"][j].cpu().numpy()
+                        if "cell_probability" in postprocessed:
+                            pred = postprocessed["cell_probability"][j].cpu().numpy()
                             if pred.ndim == 3 and pred.shape[0] == 1:
                                 pred = pred[0]
                             predictions.append(pred)

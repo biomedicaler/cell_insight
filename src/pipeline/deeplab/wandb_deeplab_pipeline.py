@@ -8,7 +8,7 @@ import wandb
 from src.pipeline.wandb_pipeline import WandBPipeline
 from src.visualization.visualization import _generate_sample_visualizations
 from .deeplab_pipeline import DeeplabPipeline
-from ..models.registry import register_pipeline
+from ...models.registry import register_pipeline
 
 logger = logging.getLogger(__name__)
 

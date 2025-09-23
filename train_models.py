@@ -107,6 +107,10 @@ def train_single_model(
     batch_size: Optional[int] = None,
     device: Optional[str] = None,
     inference_datasets: Optional[List[str]] = None,
+    early_stopping: bool = True,
+    patience: int = 20,
+    min_delta: float = 0.001,
+    monitor_metric: str = "val_loss",
 ) -> Dict[str, Any]:
     """训练单个模型
 
@@ -121,6 +125,10 @@ def train_single_model(
         batch_size: 批次大小（覆盖配置文件）
         device: 训练设备（覆盖配置文件）
         inference_datasets: 推理数据集列表（覆盖配置文件）
+        early_stopping: 是否启用早停机制
+        patience: 早停耐心值（多少个epoch没有改善就停止）
+        min_delta: 早停最小改善阈值
+        monitor_metric: 早停监控指标
 
     Returns:
         Dict[str, Any]: 训练结果
@@ -188,6 +196,18 @@ def train_single_model(
                     config["training"] = {}
                 config["training"]["device"] = device
                 logger.info(f"强制设置训练设备: {device}")
+
+            # 早停配置
+            if "early_stopping" not in config:
+                config["early_stopping"] = {}
+            config["early_stopping"]["enabled"] = early_stopping
+            config["early_stopping"]["patience"] = patience
+            config["early_stopping"]["min_delta"] = min_delta
+            config["early_stopping"]["monitor"] = monitor_metric
+            config["early_stopping"]["mode"] = "min"  # val_loss越小越好
+            logger.info(
+                f"强制设置早停配置: enabled={early_stopping}, patience={patience}, min_delta={min_delta}, monitor={monitor_metric}"
+            )
         else:
             # 智能选择模式：如果配置中没有设置，则使用命令行参数
             if epochs is not None and config.get("training", {}).get("epochs") is None:
@@ -222,6 +242,21 @@ def train_single_model(
                     config["training"] = {}
                 config["training"]["device"] = device
                 logger.info(f"配置中未指定训练设备，使用: {device}")
+
+            # 早停配置（智能选择模式）
+            if config.get("early_stopping", {}).get("enabled") is None:
+                if "early_stopping" not in config:
+                    config["early_stopping"] = {}
+                config["early_stopping"]["enabled"] = early_stopping
+                config["early_stopping"]["patience"] = patience
+                config["early_stopping"]["min_delta"] = min_delta
+                config["early_stopping"]["monitor"] = monitor_metric
+                config["early_stopping"]["mode"] = "min"  # val_loss越小越好
+                logger.info(
+                    f"配置中未指定早停设置，使用: enabled={early_stopping}, patience={patience}, min_delta={min_delta}, monitor={monitor_metric}"
+                )
+            else:
+                logger.info(f"使用配置中的早停设置")
 
         # 创建Pipeline
         factory = AutoModelFactory()
@@ -394,12 +429,38 @@ def main():
         "--device", type=str, default=None, help="训练设备（覆盖配置文件设置）"
     )
 
+    # 早停参数
+    parser.add_argument(
+        "--early_stopping",
+        action="store_true",
+        default=True,
+        help="启用早停机制（默认启用）",
+    )
+    parser.add_argument(
+        "--patience",
+        type=int,
+        default=20,
+        help="早停耐心值（多少个epoch没有改善就停止，默认20）",
+    )
+    parser.add_argument(
+        "--min_delta",
+        type=float,
+        default=0.001,
+        help="早停最小改善阈值（默认0.001）",
+    )
+    parser.add_argument(
+        "--monitor_metric",
+        type=str,
+        default="val_loss",
+        help="早停监控指标（默认val_loss）",
+    )
+
     # 推理参数
     parser.add_argument(
         "--inference_datasets",
         nargs="+",
         choices=["train", "val", "test"],
-        default=["train","val", "test"],
+        default=["train", "val", "test"],
         help="指定推理数据集（默认：train val test）",
     )
 
@@ -474,6 +535,10 @@ def main():
             args.batch_size,
             args.device,
             args.inference_datasets,
+            args.early_stopping,
+            args.patience,
+            args.min_delta,
+            args.monitor_metric,
         )
         all_results.append(result)
 
