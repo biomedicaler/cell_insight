@@ -9,6 +9,7 @@ from abc import ABC, abstractmethod
 from typing import Dict, Any, Type, Callable, Optional, List
 from pathlib import Path
 import logging
+from ..utils.yaml_loader import load_model_config_with_wandb_vars
 
 logger = logging.getLogger(__name__)
 
@@ -192,8 +193,9 @@ class ModelRegistry:
         """
         config_path = Path(__file__).parent / config_file
         try:
-            with open(config_path, "r", encoding="utf-8") as f:
-                return yaml.safe_load(f)
+            # 使用支持变量替换的YAML加载器
+            config = load_model_config_with_wandb_vars("model", str(config_path))
+            return config
         except FileNotFoundError:
             logger.warning(f"配置文件不存在: {config_path}")
             return {}

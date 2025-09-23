@@ -27,7 +27,7 @@ class WandBPipeline(VisualizationPipeline):
         """
         super().__init__(config)
 
-        # WandB配置
+        # WandB配置（现在直接从配置文件加载，支持变量替换）
         self.wandb_config = config.get("wandb", {})
         self.project_name = self.wandb_config.get("project", "cellinsight")
         self.experiment_name = self.wandb_config.get("name", None)

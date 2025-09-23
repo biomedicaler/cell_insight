@@ -138,11 +138,12 @@ visualization:
   max_images: 8
 
 # WandB配置（当启用可视化时使用）
+# 使用变量替换，experiment_name 从全局配置加载
 wandb:
-  project: "cellinsight-main"
-  name: "deeplab-9-20"
-  entity: "crxc"
-  tags: ["deeplab"]
+  project: "${project}"
+  name: "deeplab-${experiment_name}"
+  entity: "${entity}"
+  tags: ["deeplab", "cellinsight"]
 
 # 推理配置
 inference:
