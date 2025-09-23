@@ -10,8 +10,8 @@ from typing import Dict, Any, Optional
 from src.utils import net_utils
 from .base_pipeline import BasePipeline
 from ..models.registry import register_pipeline
+from src.utils.transforms import normalize_img
 import logging
-import torchvision.transforms.functional as TF
 
 logger = logging.getLogger(__name__)
 
@@ -27,19 +27,59 @@ class UnetPipeline(BasePipeline):
         self.std = config.get("std", [0.229, 0.224, 0.225])
         self.bce_loss_fn = nn.BCEWithLogitsLoss().to(self.device)
     
-    def prepare_data(self, batch_data: Dict[str, Any]) -> Dict[str, Any]:
-        """准备数据，预处理图像.dataloader已经做了dataAugmentation"""
-        """图像是什么就是什么，所以需要判断是否是灰度图像 or RGB图像，做转换"""
-        """这里做归一化"""
-        image = batch_data['image'].to(self.device)
-        label = batch_data['label'].to(self.device)
-        if image.shape[1] == 1:
-            image = image.repeat(1, 3, 1, 1) 
+    def prepare_data(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        image = data["image"]  # [B, C, H, W]
+        label = data["label"]  # [B, C, H, W] - 可能是mask或flow_labels
+        label_type = data.get("label_type", "mask")
+
+        label_type_str = (
+            label_type[0] if isinstance(label_type, (list, tuple)) else label_type
+        )
+        if label_type_str == "flow_labels":
+            # flow_labels格式: [cell_prob, flow_y, flow_x]
+            mask = label[:, 0:1]  # [B, 1, H, W] - 细胞概率
+            flow = label[:, 1:3]  # [B, 2, H, W] - 流场数据
+        else:  
+            mask = label  # [B, 1, H, W] - 传统掩码
+            flow = data.get("flow", None)  # [B, 2, H, W] - 预生成的流场数据
+
+        if isinstance(image, torch.Tensor):
+            # 数据已经是tensor格式，直接使用
+            # 确保数据类型正确
+            image = image.float()
+            mask = mask.float()
+            if flow is not None:
+                flow = flow.float()
+        elif isinstance(image, np.ndarray):
+            # 数据是numpy格式，转换为tensor
+            image = torch.from_numpy(image).float()
+            mask = torch.from_numpy(mask).float()
+            if flow is not None and isinstance(flow, np.ndarray):
+                flow = torch.from_numpy(flow).float()
+        else:
+            raise ValueError(f"不支持的数据类型: {type(image)}")
+
+        image = image.to(self.device)
+        mask = mask.to(self.device)
+        if flow is not None:
+            flow = flow.to(self.device)
 
         if self.normalize:
-            image = TF.normalize(image, self.mean, self.std)
+            # 使用Cellpose的标准化方法
+            image = self._normalize_image(image)
 
-        return {'input': image, 'targets': {'mask': label/torch.max(label)}}
+        targets = {"mask": mask/torch.max(mask)}
+
+        return {"input": image, "targets": targets}
+    
+    def _normalize_image(self, image: torch.Tensor) -> torch.Tensor:
+        image_np = image.detach().cpu().numpy()
+        normalized_np = normalize_img(image_np, normalize=True, axis=0)
+
+        if normalized_np.shape[1] == 1:  
+            normalized_np = np.repeat(normalized_np, 3, axis=1)  # [B, 3, H, W]
+
+        return torch.from_numpy(normalized_np).to(image.device)
     
     def _dice_loss(self, inputs, targets, smooth=1):
         """
@@ -91,6 +131,7 @@ class UnetPipeline(BasePipeline):
         return {
             "binary_mask": masks,
             "probability_map": probs,
+            'logits': outputs
         }
 
     def inference_dataset(self, dataset_name: str, data_loader, output_dir):
