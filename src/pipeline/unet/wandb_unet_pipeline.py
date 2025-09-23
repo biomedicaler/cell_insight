@@ -46,11 +46,18 @@ class WandBUnetPipeline(WandBPipeline, UnetPipeline):
         predictions = []
 
         with torch.no_grad():
-            # 随机选择批次
+            # 随机选择批次（使用配置的随机种子）
             total_batches = len(dataloader)
             if total_batches == 0:
                 logger.warning(f"{split_name}数据加载器为空")
                 return images, masks, predictions
+
+            # 获取配置中的随机种子
+            seed = self.config.get("seed")
+            if seed is not None:
+                # 使用当前epoch和步数创建组合种子，确保每次可视化都不同但可复现
+                combined_seed = hash((seed, self.epoch)) % (2**32)
+                np.random.seed(combined_seed)
 
             random_batch_idx = np.random.randint(0, total_batches)
 
@@ -128,7 +135,7 @@ class WandBUnetPipeline(WandBPipeline, UnetPipeline):
                 test_loader, "Test", self.test_visual_images
             )
         )
-        
+
         # 生成可视化
         train_visualizations = _generate_sample_visualizations(
             train_images,
@@ -158,7 +165,7 @@ class WandBUnetPipeline(WandBPipeline, UnetPipeline):
             self.epoch,
             self.get_global_step(),
         )
-        
+
         # 记录到WandB
         wandb.log(
             {

@@ -94,15 +94,21 @@ training:
     lr: 0.0001  # 降低学习率
     weight_decay: 0.0001
     betas: [0.9, 0.999]
+# # 学习率调度器配置
+# lr_scheduler:
+#   type: "cosine_warm_restarts"
+#   enabled: true
+#   config:
+#     T_max: 10
+#     T_mult: 2
+#     eta_min: 0.000001
 # 学习率调度器配置
 lr_scheduler:
-  type: "cosine_warm_restarts"
+  type: "cosine"
   enabled: true
   config:
-    T_max: 10
-    T_mult: 2
+    T_max: 100
     eta_min: 0.000001
-
 # 检查点配置
 checkpoint:
   enabled: true

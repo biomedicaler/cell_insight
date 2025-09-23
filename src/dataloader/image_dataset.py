@@ -29,6 +29,7 @@ class ImageDataset(Dataset):
         label_type: str = "mask",  # "mask" 或 "flow_labels"
         transform_config: Optional[Dict[str, Any]] = None,
         is_training: bool = True,  # 是否为训练模式，训练时应用数据增强，推理时不应用
+        seed: Optional[int] = None,  # 随机种子，用于可复现的数据增强
     ):
         """初始化图片数据集
 
@@ -40,6 +41,7 @@ class ImageDataset(Dataset):
             label_type: 标签类型，"mask"表示传统掩码，"flow_labels"表示包含细胞概率和流场的组合标签
             transform_config: 数据变换配置
             is_training: 是否为训练模式，训练时应用数据增强，推理时不应用
+            seed: 随机种子，用于可复现的数据增强。如果为None，则使用当前随机状态
         """
         self.data_dir = Path(data_dir)
         self.image_extensions = image_extensions
@@ -48,6 +50,7 @@ class ImageDataset(Dataset):
         self.label_type = label_type
         self.transform_config = transform_config or {}
         self.is_training = is_training
+        self.seed = seed
 
         # 获取所有图像文件
         self.image_files = self._get_image_files()
@@ -150,7 +153,7 @@ class ImageDataset(Dataset):
             raise
 
     def _apply_transforms(
-        self, image: np.ndarray, label: np.ndarray
+        self, image: np.ndarray, label: np.ndarray, epoch: int = 0, batch_idx: int = 0
     ) -> Tuple[np.ndarray, np.ndarray]:
         """应用数据变换"""
         from ..utils.transforms import random_rotate_and_resize
@@ -180,6 +183,13 @@ class ImageDataset(Dataset):
                 # 流场标签：[C, H, W] -> [C, H, W]
                 label_transposed = label
 
+            # 生成基于基础种子、epoch和batch的组合种子
+            if self.seed is not None:
+                # 使用哈希函数确保种子分布均匀
+                combined_seed = hash((self.seed, epoch, batch_idx)) % (2**32)
+            else:
+                combined_seed = None
+
             imgi, lbl, scale = random_rotate_and_resize(
                 X=[image_transposed],
                 Y=[label_transposed],
@@ -188,6 +198,7 @@ class ImageDataset(Dataset):
                 do_flip=do_flip,
                 rotate=rotate,
                 random_per_image=True,
+                seed=combined_seed,
             )
 
             if imgi[0].shape[0] == 3:
@@ -207,6 +218,16 @@ class ImageDataset(Dataset):
         """
         self.is_training = is_training
         logger.info(f"数据集训练模式已设置为: {'训练' if is_training else '推理'}")
+
+    def set_epoch_batch(self, epoch: int, batch_idx: int):
+        """设置当前的epoch和batch索引，用于生成可复现的随机种子
+
+        Args:
+            epoch: 当前epoch
+            batch_idx: 当前batch索引
+        """
+        self.current_epoch = epoch
+        self.current_batch_idx = batch_idx
 
     def __len__(self) -> int:
         return len(self.image_files)
@@ -234,7 +255,9 @@ class ImageDataset(Dataset):
         label = self._load_label(label_path)
 
         # 应用数据变换
-        image, label = self._apply_transforms(image, label)
+        epoch = getattr(self, "current_epoch", 0)
+        batch_idx = getattr(self, "current_batch_idx", 0)
+        image, label = self._apply_transforms(image, label, epoch, batch_idx)
 
         # 转换为tensor
         image = (

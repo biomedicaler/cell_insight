@@ -38,20 +38,43 @@ def auto_discover_models():
             logger.warning(f"导入模块失败 {modname}: {e}")
             # 继续处理其他模块，不中断
 
-    # 自动导入pipeline模块
-    # 使用动态发现的方式，避免硬编码所有模块名
+    # 递归发现pipeline模块
+    discover_pipeline_modules()
+
+
+def discover_pipeline_modules():
+    """递归发现所有pipeline模块"""
     import src.pipeline
 
-    for importer, modname, ispkg in pkgutil.iter_modules(
-        src.pipeline.__path__, src.pipeline.__name__ + "."
-    ):
-        if not modname.endswith("__init__"):  # 跳过__init__.py
-            try:
-                __import__(modname)
-                logger.debug(f"成功导入Pipeline模块: {modname}")
-            except Exception as e:
-                logger.warning(f"导入Pipeline模块失败 {modname}: {e}")
-                # 继续导入其他模块，不中断
+    # 获取pipeline包的路径
+    pipeline_path = Path(src.pipeline.__file__).parent
+
+    logger.debug(f"开始递归扫描pipeline目录: {pipeline_path}")
+
+    # 递归扫描所有子目录
+    discovered_modules = []
+    for py_file in pipeline_path.rglob("*.py"):
+        # 跳过__init__.py和__pycache__目录
+        if py_file.name == "__init__.py" or "__pycache__" in str(py_file):
+            continue
+
+        # 计算相对于pipeline目录的模块路径
+        relative_path = py_file.relative_to(pipeline_path)
+        module_parts = list(relative_path.parts[:-1]) + [relative_path.stem]
+
+        # 构建完整的模块名
+        module_name = "src.pipeline." + ".".join(module_parts)
+        discovered_modules.append(module_name)
+
+        try:
+            __import__(module_name)
+            logger.debug(f"成功导入Pipeline模块: {module_name}")
+        except Exception as e:
+            logger.warning(f"导入Pipeline模块失败 {module_name}: {e}")
+            # 继续导入其他模块，不中断
+
+    logger.debug(f"发现并尝试导入 {len(discovered_modules)} 个pipeline模块")
+    return discovered_modules
 
 
 def discover_model_files() -> List[Path]:
@@ -154,6 +177,16 @@ def auto_register_all():
     if validation_results["errors"]:
         for error in validation_results["errors"]:
             logger.error(f"验证错误: {error}")
+
+    # 显示发现的pipeline信息
+    try:
+        from src.models.auto_factory import AutoModelFactory
+
+        factory = AutoModelFactory()
+        pipelines = factory.list_pipelines()
+        logger.info(f"发现 {len(pipelines)} 个Pipeline: {pipelines}")
+    except Exception as e:
+        logger.warning(f"获取Pipeline列表失败: {e}")
 
     logger.info("自动发现完成")
 

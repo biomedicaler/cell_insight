@@ -35,6 +35,14 @@ class WandBUnetPipeline(WandBPipeline, DeeplabPipeline):
 
         with torch.no_grad():
             total_batches = len(train_loader)
+
+            # 获取配置中的随机种子
+            seed = self.config.get("seed")
+            if seed is not None:
+                # 使用当前epoch和步数创建组合种子，确保每次可视化都不同但可复现
+                combined_seed = hash((seed, self.epoch)) % (2**32)
+                np.random.seed(combined_seed)
+
             random_batch_idx = np.random.randint(0, total_batches)
 
             for i, batch in enumerate(train_loader):
@@ -102,5 +110,3 @@ class WandBUnetPipeline(WandBPipeline, DeeplabPipeline):
                 step=self.get_global_step(),
             )
         self.model.train()
-
-    

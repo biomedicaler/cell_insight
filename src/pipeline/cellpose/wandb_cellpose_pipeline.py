@@ -43,8 +43,16 @@ class WandBCellposePipeline(WandBPipeline, CellposePipeline):
         train_visual_images = self.train_visual_images
 
         with torch.no_grad():
-            # 随机选择图片索引
+            # 随机选择图片索引（使用配置的随机种子）
             total_samples = len(train_dataset)
+
+            # 获取配置中的随机种子
+            seed = self.config.get("seed")
+            if seed is not None:
+                # 使用当前epoch和步数创建组合种子，确保每次可视化都不同但可复现
+                combined_seed = hash((seed, self.epoch)) % (2**32)
+                np.random.seed(combined_seed)
+
             random_indices = np.random.choice(
                 total_samples,
                 size=min(train_visual_images, total_samples),

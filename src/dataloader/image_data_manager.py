@@ -6,7 +6,7 @@
 import torch
 import numpy as np
 from pathlib import Path
-from typing import Dict, Any, List, Optional, Union
+from typing import Dict, Any, List, Optional, Union, Iterator
 from torch.utils.data import DataLoader
 import logging
 from .base_data_manager import BaseDataManager
@@ -15,16 +15,45 @@ from .image_dataset import ImageDataset
 logger = logging.getLogger(__name__)
 
 
+class SeededDataLoader:
+    """带种子的数据加载器包装器，确保每个epoch和batch都有不同的随机种子"""
+
+    def __init__(self, dataloader: DataLoader, dataset: ImageDataset):
+        self.dataloader = dataloader
+        self.dataset = dataset
+        self.current_epoch = 0
+        self.batch_size = dataloader.batch_size
+
+    def __iter__(self) -> Iterator:
+        """迭代器，在每个batch前设置epoch和batch信息"""
+        for batch_idx, batch in enumerate(self.dataloader):
+            # 设置当前epoch和batch信息到数据集
+            self.dataset.set_epoch_batch(self.current_epoch, batch_idx)
+            yield batch
+
+    def __len__(self) -> int:
+        return len(self.dataloader)
+
+    def set_epoch(self, epoch: int):
+        """设置当前epoch"""
+        self.current_epoch = epoch
+    
+
+
 class ImageDataManager(BaseDataManager):
     """图像数据管理器 - 预分割数据集"""
 
-    def __init__(self, config: Dict[str, Any]):
+    def __init__(self, config: Dict[str, Any], seed: Optional[int] = None):
         """初始化图像数据管理器
 
         Args:
             config: 数据配置，应包含图片相关配置
+            seed: 随机种子，用于可复现的数据增强。如果为None，则使用当前随机状态
         """
         super().__init__(config)
+
+        # 设置随机种子
+        self.seed = seed
 
         # 优先使用data配置中的路径，如果没有则使用image配置
         data_config = config.get("data", {})
@@ -118,6 +147,7 @@ class ImageDataManager(BaseDataManager):
                 label_type=self.label_type,
                 transform_config=self.transform_config,
                 is_training=True,  # 训练集应用数据增强
+                seed=self.seed,
             )
 
             self.val_dataset = ImageDataset(
@@ -128,6 +158,7 @@ class ImageDataManager(BaseDataManager):
                 label_type=self.label_type,
                 transform_config=self.transform_config,
                 is_training=True,
+                seed=self.seed,
             )
 
             self.test_dataset = ImageDataset(
@@ -138,10 +169,11 @@ class ImageDataManager(BaseDataManager):
                 label_type=self.label_type,
                 transform_config=self.transform_config,
                 is_training=True,
+                seed=self.seed,
             )
 
-            # 创建数据加载器
-            self.train_loader = DataLoader(
+            # 创建基础数据加载器
+            train_dataloader = DataLoader(
                 self.train_dataset,
                 batch_size=self.batch_size,
                 shuffle=self.shuffle,
@@ -149,7 +181,7 @@ class ImageDataManager(BaseDataManager):
                 pin_memory=True,
             )
 
-            self.val_loader = DataLoader(
+            val_dataloader = DataLoader(
                 self.val_dataset,
                 batch_size=self.batch_size,
                 shuffle=False,
@@ -157,13 +189,18 @@ class ImageDataManager(BaseDataManager):
                 pin_memory=True,
             )
 
-            self.test_loader = DataLoader(
+            test_dataloader = DataLoader(
                 self.test_dataset,
                 batch_size=self.batch_size,
                 shuffle=False,
                 num_workers=self.num_workers,
                 pin_memory=True,
             )
+
+            # 使用带种子的数据加载器包装器
+            self.train_loader = SeededDataLoader(train_dataloader, self.train_dataset)
+            self.val_loader = SeededDataLoader(val_dataloader, self.val_dataset)
+            self.test_loader = SeededDataLoader(test_dataloader, self.test_dataset)
 
             # 记录数据集信息
             self.dataset_info = {
@@ -186,9 +223,19 @@ class ImageDataManager(BaseDataManager):
             logger.error(f"数据集初始化失败: {e}")
             raise
 
-    def create_train_loader(self) -> DataLoader:
+    def create_train_loader(self) -> SeededDataLoader:
         """创建训练数据加载器"""
         return self.train_loader
+
+    def set_epoch(self, epoch: int):
+        """设置当前epoch，用于生成可复现的随机种子
+
+        Args:
+            epoch: 当前epoch
+        """
+        self.train_loader.set_epoch(epoch)
+        self.val_loader.set_epoch(epoch)
+        self.test_loader.set_epoch(epoch)
 
     def create_val_loader(self) -> DataLoader:
         """创建验证数据加载器"""

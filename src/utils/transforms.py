@@ -728,6 +728,7 @@ def random_rotate_and_resize(
     rescale=None,
     unet=False,
     random_per_image=True,
+    seed=None,
 ):
     """Augmentation by random rotation and resizing.
 
@@ -745,12 +746,17 @@ def random_rotate_and_resize(
         rescale (array, float, optional): How much to resize images by before performing augmentations. Defaults to None.
         unet (bool, optional): Whether or not to use unet. Defaults to False.
         random_per_image (bool, optional): Different random rotate and resize per image. Defaults to True.
+        seed (int, optional): Random seed for reproducible results. If None, uses current random state. Defaults to None.
 
     Returns:
         A tuple containing (imgi, lbl, scale): imgi (ND-array, float): Transformed images in array [nimg x nchan x xy[0] x xy[1]];
         lbl (ND-array, float): Transformed labels in array [nimg x nchan x xy[0] x xy[1]];
         scale (array, float): Amount each image was resized by.
     """
+    # Set random seed for reproducibility
+    if seed is not None:
+        np.random.seed(seed)
+
     scale_range = (
         max(0, min(2, float(scale_range))) if scale_range is not None else scale_range
     )

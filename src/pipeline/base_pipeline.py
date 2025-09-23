@@ -5,6 +5,7 @@ Pipeline基类
 
 import torch
 import numpy as np
+import random
 from abc import ABC, abstractmethod
 from typing import Dict, Any, Union, Tuple, List, Optional
 import logging
@@ -45,6 +46,9 @@ class BasePipeline(ABC):
             self.__class__.__module__ + "." + self.__class__.__name__
         )
 
+        # 设置全局随机种子（如果配置中指定了）
+        self._set_global_seed()
+
         # 回调配置（简化版）
         self.step_callback_frequency = 100  # 每100步调用一次
         self.epoch_callback_frequency = 1  # 每个epoch调用一次
@@ -73,6 +77,33 @@ class BasePipeline(ABC):
 
         # 检查是否需要加载检查点
         self._load_checkpoint_from_config()
+
+    def _set_global_seed(self):
+        """设置全局随机种子以确保可复现性"""
+        seed = self.config.get("seed")
+        if seed is not None:
+            # 设置Python随机种子
+            random.seed(seed)
+
+            # 设置NumPy随机种子
+            np.random.seed(seed)
+
+            # 设置PyTorch随机种子
+            torch.manual_seed(seed)
+
+            # 如果使用CUDA，也设置CUDA的随机种子
+            if torch.cuda.is_available():
+                torch.cuda.manual_seed(seed)
+                torch.cuda.manual_seed_all(seed)
+
+                # 确保CUDA操作的确定性
+                torch.backends.cudnn.deterministic = True
+                torch.backends.cudnn.benchmark = False
+
+            self.logger.info(f"全局随机种子已设置: {seed}")
+            self.logger.info("已启用确定性模式以确保可复现性")
+        else:
+            self.logger.info("未设置随机种子，使用默认随机行为")
 
     def _init_data_manager(self):
         """初始化数据管理器"""
@@ -616,6 +647,9 @@ class BasePipeline(ABC):
         # 训练开始前回调
         self.on_training_start(config)
 
+        # 重新设置随机种子以确保训练过程的可复现性
+        self._set_global_seed()
+
         # 打印训练信息
         batch_size = (
             train_loader.batch_size
@@ -639,6 +673,13 @@ class BasePipeline(ABC):
             self.epoch = epoch
             # Epoch开始回调
             self.on_epoch_start(epoch)
+
+            # 设置数据管理器的当前epoch，用于生成可复现的随机种子
+            if self.data_manager is not None and hasattr(
+                self.data_manager, "set_epoch"
+            ):
+                self.data_manager.set_epoch(epoch)
+
             # 训练阶段
             self.model.train()
             num_batches = 0

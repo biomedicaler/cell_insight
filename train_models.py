@@ -2,6 +2,21 @@
 """
 通用模型训练脚本
 轻量级训练协调器，具体训练逻辑交给Pipeline处理
+
+使用示例:
+    # 基本训练
+    python train_models.py --models cellprob unet --epochs 50
+
+    # 使用随机种子进行可复现训练
+    python train_models.py --models cellprob unet --epochs 50 --seed 42
+
+    # 强制覆盖所有配置
+    python train_models.py --models cellprob --force_config \\
+        --epochs 100 --learning_rate 0.001 --batch_size 16 \\
+        --seed 123
+
+    # 查看可用选项
+    python train_models.py --list-models
 """
 
 import os
@@ -111,6 +126,7 @@ def train_single_model(
     patience: int = 20,
     min_delta: float = 0.001,
     monitor_metric: str = "val_loss",
+    seed: Optional[int] = None,
 ) -> Dict[str, Any]:
     """训练单个模型
 
@@ -129,6 +145,7 @@ def train_single_model(
         patience: 早停耐心值（多少个epoch没有改善就停止）
         min_delta: 早停最小改善阈值
         monitor_metric: 早停监控指标
+        seed: 随机种子（覆盖配置文件，用于可复现的训练）
 
     Returns:
         Dict[str, Any]: 训练结果
@@ -208,6 +225,11 @@ def train_single_model(
             logger.info(
                 f"强制设置早停配置: enabled={early_stopping}, patience={patience}, min_delta={min_delta}, monitor={monitor_metric}"
             )
+
+            # 随机种子配置
+            if seed is not None:
+                config["seed"] = seed
+                logger.info(f"强制设置随机种子: {seed}")
         else:
             # 智能选择模式：如果配置中没有设置，则使用命令行参数
             if epochs is not None and config.get("training", {}).get("epochs") is None:
@@ -257,6 +279,13 @@ def train_single_model(
                 )
             else:
                 logger.info(f"使用配置中的早停设置")
+
+            # 随机种子配置（智能选择模式）
+            if seed is not None and config.get("seed") is None:
+                config["seed"] = seed
+                logger.info(f"配置中未指定随机种子，使用: {seed}")
+            elif seed is not None:
+                logger.info(f"使用配置中的随机种子设置")
 
         # 创建Pipeline
         factory = AutoModelFactory()
@@ -417,7 +446,7 @@ def main():
 
     # 训练参数
     parser.add_argument(
-        "--epochs", type=int, default=100, help="训练轮数（覆盖配置文件设置）"
+        "--epochs", type=int, default=1, help="训练轮数（覆盖配置文件设置）"
     )
     parser.add_argument(
         "--learning_rate", type=float, default=None, help="学习率（覆盖配置文件设置）"
@@ -453,6 +482,14 @@ def main():
         type=str,
         default="val_loss",
         help="早停监控指标（默认val_loss）",
+    )
+
+    # 随机种子参数
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=43,
+        help="随机种子（覆盖配置文件设置，用于可复现的训练）",
     )
 
     # 推理参数
@@ -539,6 +576,7 @@ def main():
             args.patience,
             args.min_delta,
             args.monitor_metric,
+            args.seed,
         )
         all_results.append(result)
 

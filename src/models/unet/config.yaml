@@ -39,7 +39,7 @@ data:
   
   # 标签配置
   label_type: "mask"           # 标签类型："mask"表示传统掩码，"flow_labels"表示包含细胞概率和流场的组合标签
-  label_suffix: "_masks"               # 标签文件后缀
+  label_suffix: ""               # 标签文件后缀
   
   # 数据组织结构（使用data_dir配置）：
   # data/
