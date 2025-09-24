@@ -74,7 +74,7 @@ def tile_image_stack(imgi, bsize=256, tile_overlap=0.1, augment=False, rsz=None)
     将图像堆栈分割成小切片，用于大图推理。
 
     Args:
-        imgi (np.ndarray): 输入图像堆栈，形状为 [Lz x Ly x Lx x nchan]
+        imgi (np.ndarray): 输入图像堆栈，形状为 [Lz x nchan x Ly x Lx]
         bsize (int, optional): 切片大小 [bsize x bsize]. 默认为 224
         tile_overlap (float, optional): 切片重叠比例. 默认为 0.1
         augment (bool, optional): 是否使用数据增强（翻转重叠区域）. 默认为 False
@@ -256,7 +256,7 @@ def run_net_tiled(
 
     Args:
         net (class): 网络模型，可以是任何输出类型的网络
-        imgi (np.ndarray): 输入图像或图像堆栈，形状为 [Lz x Ly x Lx x nchan]
+        imgi (np.ndarray): 输入图像或图像堆栈，形状为 [Lz x nchan x Ly x Lx]
         batch_size (int, optional): 每批次处理的切片数量. 默认为 8
         rsz (float, optional): 图像缩放系数. 默认为 1.0
         augment (bool, optional): 是否使用数据增强（翻转重叠区域）. 默认为 False
@@ -266,7 +266,6 @@ def run_net_tiled(
     Returns:
         Tuple[numpy.ndarray, numpy.ndarray]: 网络输出 y 和 style
             y: 网络输出，形状为 [Lz x Ly x Lx x n_channels]，通道数取决于网络输出
-            style: 1D数组，形状为 [Lz x 256]，总结图像风格信息（如果网络支持）
     """
     # 确保模型在GPU上
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")

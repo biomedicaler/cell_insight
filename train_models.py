@@ -409,8 +409,20 @@ def list_available_models():
     return models
 
 
+def setup_cuda_deterministic():
+    """设置CUDA确定性环境，用于支持可复现训练"""
+    import os
+
+    if "CUBLAS_WORKSPACE_CONFIG" not in os.environ:
+        os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"
+        print("已自动设置CUBLAS_WORKSPACE_CONFIG=:4096:8以支持CUDA确定性算法")
+
+
 def main():
     """主函数"""
+    # 在程序开始时就设置CUDA确定性环境
+    setup_cuda_deterministic()
+
     parser = argparse.ArgumentParser(description="通用模型训练脚本")
     parser.add_argument(
         "--models",
@@ -446,7 +458,7 @@ def main():
 
     # 训练参数
     parser.add_argument(
-        "--epochs", type=int, default=1, help="训练轮数（覆盖配置文件设置）"
+        "--epochs", type=int, default=100, help="训练轮数（覆盖配置文件设置）"
     )
     parser.add_argument(
         "--learning_rate", type=float, default=None, help="学习率（覆盖配置文件设置）"
@@ -488,7 +500,7 @@ def main():
     parser.add_argument(
         "--seed",
         type=int,
-        default=43,
+        default=32,
         help="随机种子（覆盖配置文件设置，用于可复现的训练）",
     )
 

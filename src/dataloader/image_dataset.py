@@ -52,6 +52,9 @@ class ImageDataset(Dataset):
         self.is_training = is_training
         self.seed = seed
 
+        # 当前epoch，用于生成可复现种子
+        self.current_epoch = 0
+
         # 获取所有图像文件
         self.image_files = self._get_image_files()
 
@@ -153,7 +156,11 @@ class ImageDataset(Dataset):
             raise
 
     def _apply_transforms(
-        self, image: np.ndarray, label: np.ndarray, epoch: int = 0, batch_idx: int = 0
+        self,
+        image: np.ndarray,
+        label: np.ndarray,
+        epoch: int = 0,
+        idx: int = 0,
     ) -> Tuple[np.ndarray, np.ndarray]:
         """应用数据变换"""
         from ..utils.transforms import random_rotate_and_resize
@@ -183,10 +190,10 @@ class ImageDataset(Dataset):
                 # 流场标签：[C, H, W] -> [C, H, W]
                 label_transposed = label
 
-            # 生成基于基础种子、epoch和batch的组合种子
+            # 生成基于基础种子、epoch和样本索引的组合种子
             if self.seed is not None:
-                # 使用哈希函数确保种子分布均匀
-                combined_seed = hash((self.seed, epoch, batch_idx)) % (2**32)
+                # 简化的种子生成：base_seed + epoch * 大质数 + idx
+                combined_seed = (self.seed + epoch * 50000 + idx) % (2**32)
             else:
                 combined_seed = None
 
@@ -219,15 +226,21 @@ class ImageDataset(Dataset):
         self.is_training = is_training
         logger.info(f"数据集训练模式已设置为: {'训练' if is_training else '推理'}")
 
-    def set_epoch_batch(self, epoch: int, batch_idx: int):
-        """设置当前的epoch和batch索引，用于生成可复现的随机种子
+    def set_epoch(self, epoch: int):
+        """设置当前epoch，用于生成可复现的随机种子
 
         Args:
             epoch: 当前epoch
-            batch_idx: 当前batch索引
         """
         self.current_epoch = epoch
-        self.current_batch_idx = batch_idx
+
+    def set_generator(self, generator: torch.Generator):
+        """设置PyTorch生成器，用于数据增强的随机性控制
+
+        Args:
+            generator: PyTorch生成器
+        """
+        self.generator = generator
 
     def __len__(self) -> int:
         return len(self.image_files)
@@ -254,10 +267,9 @@ class ImageDataset(Dataset):
 
         label = self._load_label(label_path)
 
-        # 应用数据变换
-        epoch = getattr(self, "current_epoch", 0)
-        batch_idx = getattr(self, "current_batch_idx", 0)
-        image, label = self._apply_transforms(image, label, epoch, batch_idx)
+        # 应用数据变换 - 只使用epoch和idx生成种子
+        epoch = self.current_epoch
+        image, label = self._apply_transforms(image, label, epoch, idx)
 
         # 转换为tensor
         image = (
