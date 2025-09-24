@@ -5,6 +5,7 @@
 
 import torch
 import numpy as np
+import random
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Union, Iterator
 from torch.utils.data import DataLoader
@@ -13,6 +14,46 @@ from .base_data_manager import BaseDataManager
 from .image_dataset import ImageDataset
 
 logger = logging.getLogger(__name__)
+
+
+def worker_init_fn(worker_id: int, base_seed: Optional[int] = None, epoch: int = 0):
+    """
+    DataLoader worker初始化函数，为每个worker设置可复现的随机种子
+
+    Args:
+        worker_id: worker进程ID
+        base_seed: 基础随机种子
+        epoch: 当前epoch
+    """
+    if base_seed is not None:
+        # 为每个worker和epoch组合生成唯一种子
+        # 使用位运算确保种子分布均匀且可复现
+        worker_seed = (base_seed + worker_id + epoch * 1000) % (2**32)
+
+        # 设置所有随机性来源的种子
+        np.random.seed(worker_seed)
+        random.seed(worker_seed)
+        torch.manual_seed(worker_seed)
+
+        logger.debug(
+            f"Worker {worker_id} (epoch {epoch}) initialized with seed: {worker_seed}"
+        )
+
+
+class WorkerInitFnWrapper:
+    """worker初始化函数包装器，用于传递base_seed和epoch"""
+
+    def __init__(self, base_seed: Optional[int] = None):
+        self.base_seed = base_seed
+        self.epoch = 0
+
+    def set_epoch(self, epoch: int):
+        """设置当前epoch"""
+        self.epoch = epoch
+
+    def __call__(self, worker_id: int):
+        """实际的worker初始化函数"""
+        worker_init_fn(worker_id, self.base_seed, self.epoch)
 
 
 class SeededDataLoader:
@@ -25,10 +66,11 @@ class SeededDataLoader:
         self.batch_size = dataloader.batch_size
 
     def __iter__(self) -> Iterator:
-        """迭代器，在每个batch前设置epoch和batch信息"""
-        for batch_idx, batch in enumerate(self.dataloader):
-            # 设置当前epoch和batch信息到数据集
-            self.dataset.set_epoch_batch(self.current_epoch, batch_idx)
+        """迭代器，在每个epoch开始时设置epoch"""
+        # 设置数据集的当前epoch
+        self.dataset.set_epoch(self.current_epoch)
+
+        for batch in self.dataloader:
             yield batch
 
     def __len__(self) -> int:
@@ -37,13 +79,12 @@ class SeededDataLoader:
     def set_epoch(self, epoch: int):
         """设置当前epoch"""
         self.current_epoch = epoch
-    
 
 
 class ImageDataManager(BaseDataManager):
     """图像数据管理器 - 预分割数据集"""
 
-    def __init__(self, config: Dict[str, Any], seed: Optional[int] = None):
+    def __init__(self, config: Dict[str, Any]):
         """初始化图像数据管理器
 
         Args:
@@ -53,8 +94,17 @@ class ImageDataManager(BaseDataManager):
         super().__init__(config)
 
         # 设置随机种子
-        self.seed = seed
+        self.seed = config.get("seed", None)
 
+        # 创建worker初始化函数包装器
+        self.worker_init_wrapper = WorkerInitFnWrapper(self.seed)
+
+        # 创建PyTorch生成器用于控制采样顺序
+        if self.seed is not None:
+            self.generator = torch.Generator()
+            self.generator.manual_seed(self.seed)
+        else:
+            self.generator = None
         # 优先使用data配置中的路径，如果没有则使用image配置
         data_config = config.get("data", {})
         self.image_config = config.get("image", {})
@@ -172,6 +222,8 @@ class ImageDataManager(BaseDataManager):
                 seed=self.seed,
             )
 
+            # 不再需要设置批次大小，因为种子生成只依赖epoch和idx
+
             # 创建基础数据加载器
             train_dataloader = DataLoader(
                 self.train_dataset,
@@ -179,6 +231,12 @@ class ImageDataManager(BaseDataManager):
                 shuffle=self.shuffle,
                 num_workers=self.num_workers,
                 pin_memory=True,
+                worker_init_fn=(
+                    self.worker_init_wrapper if self.seed is not None else None
+                ),
+                generator=(
+                    self.generator if self.seed is not None and self.shuffle else None
+                ),
             )
 
             val_dataloader = DataLoader(
@@ -187,6 +245,10 @@ class ImageDataManager(BaseDataManager):
                 shuffle=False,
                 num_workers=self.num_workers,
                 pin_memory=True,
+                worker_init_fn=(
+                    self.worker_init_wrapper if self.seed is not None else None
+                ),
+                generator=None,  # 验证集不需要随机采样
             )
 
             test_dataloader = DataLoader(
@@ -195,6 +257,10 @@ class ImageDataManager(BaseDataManager):
                 shuffle=False,
                 num_workers=self.num_workers,
                 pin_memory=True,
+                worker_init_fn=(
+                    self.worker_init_wrapper if self.seed is not None else None
+                ),
+                generator=None,  # 测试集不需要随机采样
             )
 
             # 使用带种子的数据加载器包装器
@@ -233,6 +299,15 @@ class ImageDataManager(BaseDataManager):
         Args:
             epoch: 当前epoch
         """
+        # 更新worker初始化函数的epoch
+        self.worker_init_wrapper.set_epoch(epoch)
+
+        # 更新生成器种子（为每个epoch生成不同但可复现的采样顺序）
+        if self.generator is not None:
+            epoch_seed = (self.seed + epoch * 12345) % (2**32)
+            self.generator.manual_seed(epoch_seed)
+
+        # 设置数据加载器包装器的epoch
         self.train_loader.set_epoch(epoch)
         self.val_loader.set_epoch(epoch)
         self.test_loader.set_epoch(epoch)

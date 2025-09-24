@@ -100,6 +100,27 @@ class BasePipeline(ABC):
                 torch.backends.cudnn.deterministic = True
                 torch.backends.cudnn.benchmark = False
 
+                # 设置CUBLAS工作空间配置以支持确定性算法
+                import os
+
+                if "CUBLAS_WORKSPACE_CONFIG" not in os.environ:
+                    os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"
+                    self.logger.info("已自动设置CUBLAS_WORKSPACE_CONFIG=:4096:8")
+
+                # try:
+                #     torch.use_deterministic_algorithms(True, warn_only=True)
+                #     self.logger.info("已启用PyTorch确定性算法")
+                # except RuntimeError as e:
+                #     # 如果启用确定性算法失败，给出详细的解决方案
+                #     self.logger.warning(f"无法启用确定性算法: {e}")
+                #     self.logger.warning(
+                #         "建议在运行脚本前设置环境变量: export CUBLAS_WORKSPACE_CONFIG=:4096:8"
+                #     )
+                #     self.logger.warning(
+                #         "或者在Python脚本中添加: import os; os.environ['CUBLAS_WORKSPACE_CONFIG'] = ':4096:8'"
+                #     )
+                #     # 不抛出异常，继续执行但记录警告
+
             self.logger.info(f"全局随机种子已设置: {seed}")
             self.logger.info("已启用确定性模式以确保可复现性")
         else:

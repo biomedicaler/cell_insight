@@ -58,9 +58,7 @@ class WandBCellprobPipeline(WandBPipeline, CellprobPipeline):
             seed = self.config.get("seed")
             if seed is not None:
                 # 使用当前epoch和步数创建组合种子，确保每次可视化都不同但可复现
-                combined_seed = hash((seed, self.epoch)) % (
-                    2**32
-                )
+                combined_seed = hash((seed, self.epoch)) % (2**32)
                 np.random.seed(combined_seed)
 
             random_batch_idx = np.random.randint(0, total_batches)

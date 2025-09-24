@@ -6,14 +6,17 @@
 
 ```
 tests/
-├── conftest.py              # pytest 配置和 fixtures
-├── test_data_loading.py     # 数据加载相关测试
-├── test_pipeline.py         # 管道相关测试
-├── test_models.py           # 模型相关测试
-├── test_utils.py            # 工具函数测试
-├── test_integration.py      # 集成测试
-├── test_performance.py      # 性能测试
-└── README.md               # 本文档
+├── conftest.py                      # pytest 配置和 fixtures
+├── test_data_loading.py             # 数据加载相关测试
+├── test_dataloader_deterministic.py # DataLoader确定性测试
+├── test_dataloader_reproducibility.py # 数据可复现性完整测试
+├── test_seed_control.py             # 随机种子控制快速测试
+├── test_pipeline.py                 # 管道相关测试
+├── test_models.py                   # 模型相关测试
+├── test_utils.py                    # 工具函数测试
+├── test_integration.py              # 集成测试
+├── test_performance.py              # 性能测试
+└── README.md                       # 本文档
 ```
 
 ## 运行测试
@@ -39,6 +42,15 @@ pytest tests/ -v
 ```bash
 # 运行数据加载测试
 pytest tests/test_data_loading.py -v
+
+# 运行DataLoader确定性测试
+pytest tests/test_dataloader_deterministic.py -v
+
+# 运行数据可复现性测试
+pytest tests/test_dataloader_reproducibility.py -v
+
+# 运行随机种子控制测试
+pytest tests/test_seed_control.py -v
 
 # 运行管道测试
 pytest tests/test_pipeline.py -v
@@ -101,6 +113,9 @@ pytest tests/ -k "not performance"
 ### 1. 单元测试 (Unit Tests)
 
 - **test_data_loading.py**: 测试数据加载、数据集、数据管理器等
+- **test_dataloader_deterministic.py**: 测试DataLoader的确定性行为
+- **test_dataloader_reproducibility.py**: 测试数据加载的完全可复现性
+- **test_seed_control.py**: 测试随机种子控制机制
 - **test_pipeline.py**: 测试各种管道类的功能
 - **test_models.py**: 测试模型创建、前向传播、参数等
 - **test_utils.py**: 测试工具函数和辅助功能
@@ -111,7 +126,16 @@ pytest tests/ -k "not performance"
 - 测试不同组件之间的交互
 - 测试完整的训练和推理流程
 
-### 3. 性能测试 (Performance Tests)
+### 3. 确定性测试 (Deterministic Tests)
+
+- **test_dataloader_deterministic.py**: 使用pytest框架测试DataLoader的确定性
+- **test_dataloader_reproducibility.py**: 完整的数据可复现性测试套件
+- **test_seed_control.py**: 快速验证随机种子控制机制
+- 测试相同种子下结果的完全一致性
+- 测试不同种子和epoch间的差异性
+- 测试多线程环境下的可复现性
+
+### 4. 性能测试 (Performance Tests)
 
 - **test_performance.py**: 测试系统性能和内存使用
 - 测试不同批次大小和输入尺寸的性能
