@@ -144,7 +144,7 @@ class CellprobPipeline(BasePipeline):
         return loss
 
     def postprocess_predictions(self, predictions: torch.Tensor) -> Dict[str, Any]:
-        cell_prob = predictions[:, 0:1] 
+        cell_prob = predictions[:, 0:1]
 
         # 判斷 cell_prob 的型別
         if isinstance(cell_prob, torch.Tensor):
@@ -178,7 +178,7 @@ class CellprobPipeline(BasePipeline):
                 inputs = processed_data["input"].to(self.device)
 
                 # 模型大图推理
-                predictions= net_utils.run_net_tiled(
+                predictions = net_utils.run_net_tiled(
                     self.model,
                     inputs,
                     batch_size=data_loader.batch_size,
@@ -219,8 +219,8 @@ class CellprobPipeline(BasePipeline):
         if not image_paths:
             self.logger.warning(f"批次 {batch_idx} 没有图像路径信息")
             return
-        cell_prob = predictions[:,:,:, 0:1] 
-        mask = ((cell_prob > self.cellprob_threshold)*255).astype(np.uint8)
+        cell_prob = predictions[:, :, :, 0:1]
+        mask = ((cell_prob > self.cellprob_threshold) * 255).astype(np.uint8)
         # 只保存binary_mask
         for i, image_path in enumerate(image_paths):
             # 获取原图文件名（不含扩展名）

@@ -1,61 +1,85 @@
 """
 pytest 配置文件
-提供测试用的 fixtures 和配置
+提供测试用的通用 fixtures 和配置
 """
+
 import pytest
 import torch
 import numpy as np
 import tempfile
 import shutil
+import os
 from pathlib import Path
-from unittest.mock import Mock, patch
+import sys
 
-# 设置测试环境
-torch.manual_seed(42)
-np.random.seed(42)
+# 添加项目根目录到Python路径
+project_root = Path(__file__).parent.parent
+sys.path.insert(0, str(project_root))
+
+
+@pytest.fixture(scope="session")
+def test_data_dir():
+    """测试数据目录"""
+    return "/mnt/disk1/cell_space/test_dataset/Incucyte_data/cell_1"
 
 
 @pytest.fixture
 def temp_dir():
-    """创建临时目录用于测试"""
-    temp_path = Path(tempfile.mkdtemp())
-    yield temp_path
-    shutil.rmtree(temp_path)
+    """临时目录"""
+    temp_dir = tempfile.mkdtemp()
+    yield temp_dir
+    shutil.rmtree(temp_dir)
 
 
 @pytest.fixture
-def sample_image_data():
-    """创建示例图像数据"""
-    # 创建示例图像 (H, W, C)
-    image = np.random.randint(0, 255, (256, 256, 1), dtype=np.uint8)
-    mask = np.random.randint(0, 2, (256, 256), dtype=np.uint8)
-    return image, mask
+def device():
+    """测试设备"""
+    return torch.device("cpu")
 
 
 @pytest.fixture
-def sample_batch_data():
-    """创建示例批次数据"""
-    batch_size = 4
-    height, width = 256, 256
-    
-    # 创建批次数据
-    images = torch.randn(batch_size, 1, height, width)
-    masks = torch.randint(0, 2, (batch_size, 1, height, width)).float()
-    
+def seed():
+    """测试种子"""
+    return 42
+
+
+@pytest.fixture(autouse=True)
+def set_random_seed(seed):
+    """自动设置随机种子"""
+    torch.manual_seed(seed)
+    np.random.seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed(seed)
+        torch.cuda.manual_seed_all(seed)
+
+
+@pytest.fixture
+def sample_image_tensor():
+    """示例图像张量"""
+    return torch.randn(2, 3, 256, 256)
+
+
+@pytest.fixture
+def sample_mask_tensor():
+    """示例掩码张量"""
+    return torch.randint(0, 2, (2, 1, 256, 256)).float()
+
+
+@pytest.fixture
+def sample_batch(sample_image_tensor, sample_mask_tensor):
+    """示例批次数据"""
     return {
-        "image": images,
-        "label": masks,
-        "label_type": ["mask"] * batch_size,
-        "image_path": [f"test_image_{i}.tif" for i in range(batch_size)]
+        "image": sample_image_tensor,
+        "label": sample_mask_tensor
     }
 
 
 @pytest.fixture
-def mock_config():
-    """创建模拟配置"""
+def basic_config(test_data_dir, temp_dir):
+    """基础测试配置"""
     return {
         "model": {
-            "name": "TestModel",
+            "name": "CellprobModel",
             "pretrained_model": "none",
             "diam_mean": 30.0,
             "device": "cpu",
@@ -67,9 +91,10 @@ def mock_config():
             "nout": 1
         },
         "data": {
-            "data_dir": "/tmp/test_data",
-            "label_suffix": "_masks",
-            "label_type": "mask"
+            "data_dir": test_data_dir,
+            "image_formats": [".tif", ".tiff", ".png", ".jpg", ".jpeg"],
+            "label_type": "mask",
+            "label_suffix": ""
         },
         "transform": {
             "target_size": [256, 256],
@@ -79,137 +104,121 @@ def mock_config():
             "rotate": True
         },
         "training": {
-            "epochs": 10,
-            "batch_size": 4,
-            "learning_rate": 1e-4,
-            "weight_decay": 1e-5
-        },
-        "optimizer": {
-            "type": "adam",
-            "config": {
-                "lr": 1e-4,
-                "weight_decay": 1e-5,
+            "learning_rate": 0.0001,
+            "weight_decay": 0.0001,
+            "batch_size": 2,
+            "epochs": 1,
+            "device": "cpu",
+            "optimizer": {
+                "type": "adam",
+                "lr": 0.0001,
+                "weight_decay": 0.0001,
                 "betas": [0.9, 0.999]
             }
         },
-        "lr_scheduler": {
-            "type": "cosine",
-            "config": {
-                "T_max": 10
-            }
-        },
         "checkpoint": {
-            "save_dir": "/tmp/test_checkpoints",
-            "save_frequency": 5,
+            "enabled": True,
+            "save_frequency": 1,
             "save_best": True,
-            "monitor_metric": "val_loss"
+            "monitor": "val_loss",
+            "save_dir": os.path.join(temp_dir, "checkpoints")
         },
-        "inference": {
-            "output_dir": "/tmp/test_inference",
-            "datasets": {
-                "train": True,
-                "val": True,
-                "test": True
-            }
-        }
+        "loss": {
+            "type": "cellpose_prob",
+            "cell_prob_weight": 1.0,
+            "flow_weight": 0.5
+        },
+        "postprocessing": {
+            "flow_threshold": 0.4,
+            "cellprob_threshold": 0.0,
+            "min_size": 15,
+            "stitch_threshold": 0.0
+        },
+        "loader": {
+            "batch_size": 2,
+            "num_workers": 0,
+            "shuffle": True
+        },
+        "seed": 42
     }
 
 
 @pytest.fixture
-def mock_model():
-    """创建模拟模型"""
-    model = Mock()
-    model.parameters.return_value = [torch.randn(10, 10)]
-    model.eval.return_value = None
-    model.train.return_value = None
-    model.to.return_value = model
-    model.cuda.return_value = model
-    model.cpu.return_value = model
-    
-    # 模拟前向传播
-    def forward(x):
-        batch_size = x.shape[0]
-        return torch.randn(batch_size, 1, x.shape[2], x.shape[3])
-    
-    model.forward = forward
-    model.__call__ = forward
-    
-    return model
-
-
-@pytest.fixture
-def mock_optimizer():
-    """创建模拟优化器"""
-    optimizer = Mock()
-    optimizer.zero_grad.return_value = None
-    optimizer.step.return_value = None
-    optimizer.param_groups = [{"lr": 1e-4}]
-    return optimizer
-
-
-@pytest.fixture
-def mock_lr_scheduler():
-    """创建模拟学习率调度器"""
-    scheduler = Mock()
-    scheduler.step.return_value = None
-    scheduler.get_lr.return_value = [1e-4]
-    scheduler.scheduler = Mock()
-    scheduler.scheduler.get_lr.return_value = [1e-4]
-    return scheduler
-
-
-@pytest.fixture
-def mock_data_manager():
-    """创建模拟数据管理器"""
-    data_manager = Mock()
-    
-    # 创建模拟数据集
-    mock_dataset = Mock()
-    mock_dataset.__len__ = Mock(return_value=100)
-    mock_dataset.__getitem__ = Mock(return_value={
-        "image": torch.randn(1, 256, 256),
-        "label": torch.randint(0, 2, (1, 256, 256)).float(),
-        "label_type": "mask",
-        "image_path": "test_image.tif"
-    })
-    
-    data_manager.train_dataset = mock_dataset
-    data_manager.val_dataset = mock_dataset
-    data_manager.test_dataset = mock_dataset
-    
-    # 创建模拟数据加载器
-    mock_loader = Mock()
-    mock_loader.__iter__ = Mock(return_value=iter([
-        {
-            "image": torch.randn(4, 1, 256, 256),
-            "label": torch.randint(0, 2, (4, 1, 256, 256)).float(),
-            "label_type": ["mask"] * 4,
-            "image_path": [f"test_image_{i}.tif" for i in range(4)]
+def inference_config(test_data_dir, temp_dir):
+    """推理测试配置"""
+    config = basic_config(test_data_dir, temp_dir)
+    config["transform"]["enable_augmentation"] = False
+    config["transform"]["do_flip"] = False
+    config["transform"]["rotate"] = False
+    config["loader"]["shuffle"] = False
+    config["inference"] = {
+        "output_dir": os.path.join(temp_dir, "inference_results"),
+        "datasets": {
+            "train": False,
+            "val": True,
+            "test": False
         }
-    ]))
-    mock_loader.__len__ = Mock(return_value=25)
-    mock_loader.batch_size = 4
-    
-    data_manager.create_train_loader.return_value = mock_loader
-    data_manager.create_val_loader.return_value = mock_loader
-    data_manager.create_test_loader.return_value = mock_loader
-    
-    return data_manager
+    }
+    return config
 
 
-@pytest.fixture
-def mock_wandb():
-    """模拟 WandB"""
-    with patch('wandb.init') as mock_init, \
-         patch('wandb.log') as mock_log, \
-         patch('wandb.finish') as mock_finish:
+# 测试标记
+def pytest_configure(config):
+    """配置测试标记"""
+    config.addinivalue_line(
+        "markers", "slow: 标记为慢速测试"
+    )
+    config.addinivalue_line(
+        "markers", "integration: 标记为集成测试"
+    )
+    config.addinivalue_line(
+        "markers", "e2e: 标记为端到端测试"
+    )
+    config.addinivalue_line(
+        "markers", "gpu: 标记为需要GPU的测试"
+    )
+
+
+# 测试收集钩子
+def pytest_collection_modifyitems(config, items):
+    """修改测试收集"""
+    for item in items:
+        # 自动标记慢速测试
+        if "workflow" in item.name or "e2e" in item.name:
+            item.add_marker(pytest.mark.slow)
         
-        mock_run = Mock()
-        mock_init.return_value = mock_run
+        # 自动标记集成测试
+        if "integration" in item.name or "workflow" in item.name:
+            item.add_marker(pytest.mark.integration)
         
-        yield {
-            'init': mock_init,
-            'log': mock_log,
-            'finish': mock_finish,
-            'run': mock_run
-        }
+        # 自动标记端到端测试
+        if "end_to_end" in item.name or "complete_workflow" in item.name:
+            item.add_marker(pytest.mark.e2e)
+
+
+# 测试报告钩子
+def pytest_runtest_logreport(report):
+    """测试报告钩子"""
+    if report.when == "call":
+        if report.outcome == "passed":
+            print(f"✅ {report.nodeid} 通过")
+        elif report.outcome == "failed":
+            print(f"❌ {report.nodeid} 失败")
+        elif report.outcome == "skipped":
+            print(f"⏭️ {report.nodeid} 跳过")
+
+
+# 测试会话钩子
+def pytest_sessionstart(session):
+    """测试会话开始"""
+    print("🚀 开始测试会话")
+    print(f"   项目根目录: {project_root}")
+    print(f"   测试数据目录: /mnt/disk1/cell_space/test_dataset/Incucyte_data/cell_1")
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """测试会话结束"""
+    if exitstatus == 0:
+        print("🎉 所有测试通过")
+    else:
+        print(f"💥 测试失败，退出码: {exitstatus}")
