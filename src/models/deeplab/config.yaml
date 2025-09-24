@@ -121,7 +121,7 @@ checkpoint:
 
 # Pipeline配置
 pipeline:
-  type: "wandb_unet" 
+  type: "wandb_deeplab" 
   config:
     weight_bce: 1.0
     weight_dice: 1.0
