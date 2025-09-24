@@ -9,7 +9,7 @@ stages:
 
 variables:
   # Python 版本
-  PYTHON_VERSION: "3.8"
+  PYTHON_VERSION: "3.10.18"
   
   # 测试配置
   TEST_DATA_DIR: "/mnt/disk1/cell_space/test_dataset"
@@ -32,7 +32,7 @@ cache:
 # 测试阶段
 test_functional:
   stage: test
-  image: python:3.8-slim
+  image: pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel
   before_script:
     - apt-get update && apt-get install -y git
     - python -m pip install --upgrade pip
@@ -56,7 +56,7 @@ test_functional:
 
 test_workflow:
   stage: test
-  image: python:3.8-slim
+  image: pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel
   before_script:
     - apt-get update && apt-get install -y git
     - python -m pip install --upgrade pip
@@ -80,7 +80,7 @@ test_workflow:
 
 test_inference:
   stage: test
-  image: python:3.8-slim
+  image: pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel
   before_script:
     - apt-get update && apt-get install -y git
     - python -m pip install --upgrade pip
@@ -104,7 +104,7 @@ test_inference:
 
 test_e2e:
   stage: test
-  image: python:3.8-slim
+  image: pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel
   before_script:
     - apt-get update && apt-get install -y git
     - python -m pip install --upgrade pip
@@ -129,7 +129,7 @@ test_e2e:
 # 覆盖率测试
 coverage_test:
   stage: coverage
-  image: python:3.8-slim
+  image: pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel
   before_script:
     - apt-get update && apt-get install -y git
     - python -m pip install --upgrade pip
@@ -157,7 +157,7 @@ coverage_test:
 # 文档生成
 generate_docs:
   stage: docs
-  image: python:3.8-slim
+  image: pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel
   before_script:
     - apt-get update && apt-get install -y git
     - python -m pip install --upgrade pip
@@ -181,7 +181,7 @@ generate_docs:
 # 测试报告汇总
 test_summary:
   stage: docs
-  image: python:3.8-slim
+  image: pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel
   before_script:
     - apt-get update && apt-get install -y git
     - python -m pip install --upgrade pip
@@ -206,7 +206,7 @@ test_summary:
 # 部署阶段（可选）
 deploy_reports:
   stage: deploy
-  image: python:3.8-slim
+  image: pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel
   script:
     - echo "部署测试报告..."
     - echo "测试报告已生成，可通过GitLab界面查看"
