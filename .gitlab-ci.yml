@@ -49,8 +49,9 @@ test_functional:
       junit: reports/junit.xml
     expire_in: 1 week
   only:
-    - develop
     - main
+    - dev
+    - zhoucan_dev
     - merge_requests
 
 test_workflow:
@@ -72,8 +73,9 @@ test_workflow:
       junit: reports/junit.xml
     expire_in: 1 week
   only:
-    - develop
     - main
+    - dev
+    - zhoucan_dev
     - merge_requests
 
 test_inference:
@@ -95,8 +97,9 @@ test_inference:
       junit: reports/junit.xml
     expire_in: 1 week
   only:
-    - develop
     - main
+    - dev
+    - zhoucan_dev
     - merge_requests
 
 test_e2e:
@@ -118,8 +121,9 @@ test_e2e:
       junit: reports/junit.xml
     expire_in: 1 week
   only:
-    - develop
     - main
+    - dev
+    - zhoucan_dev
     - merge_requests
 
 # 覆盖率测试
@@ -145,8 +149,9 @@ coverage_test:
     expire_in: 1 week
   coverage: '/TOTAL.*\s+(\d+%)$/'
   only:
-    - develop
     - main
+    - dev
+    - zhoucan_dev
     - merge_requests
 
 # 文档生成
@@ -168,8 +173,9 @@ generate_docs:
       - tests/test_documentation.md
     expire_in: 1 week
   only:
-    - develop
     - main
+    - dev
+    - zhoucan_dev
     - merge_requests
 
 # 测试报告汇总
@@ -192,8 +198,9 @@ test_summary:
       - reports/
     expire_in: 1 week
   only:
-    - develop
     - main
+    - dev
+    - zhoucan_dev
     - merge_requests
 
 # 部署阶段（可选）
@@ -204,6 +211,7 @@ deploy_reports:
     - echo "部署测试报告..."
     - echo "测试报告已生成，可通过GitLab界面查看"
   only:
-    - develop
     - main
+    - dev
+    - zhoucan_dev
   when: manual
