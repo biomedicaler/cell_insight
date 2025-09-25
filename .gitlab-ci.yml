@@ -9,7 +9,7 @@ stages:
 
 variables:
   # Python 版本
-  PYTHON_VERSION: "3.8"
+  PYTHON_VERSION: "3.10"
   
   # 测试配置
   TEST_DATA_DIR: "/mnt/disk1/cell_space/test_dataset"
@@ -36,8 +36,9 @@ test_functional:
   before_script:
     - apt-get update && apt-get install -y git
     - python -m pip install --upgrade pip
-    - pip install -r tests/requirements-test.txt
-    - pip install -e .
+    - pip config set global.index-url https://pypi.org/simple/
+    - pip install --no-cache-dir -r tests/requirements-ci.txt
+    - pip install --no-cache-dir -e .
   script:
     - echo "运行功能测试..."
     - python tests/run_tests.py --type functional --timeout 300
@@ -59,8 +60,9 @@ test_workflow:
   before_script:
     - apt-get update && apt-get install -y git
     - python -m pip install --upgrade pip
-    - pip install -r tests/requirements-test.txt
-    - pip install -e .
+    - pip config set global.index-url https://pypi.org/simple/
+    - pip install --no-cache-dir -r tests/requirements-ci.txt
+    - pip install --no-cache-dir -e .
   script:
     - echo "运行训练流程测试..."
     - python tests/run_tests.py --type workflow --timeout 600
@@ -82,8 +84,9 @@ test_inference:
   before_script:
     - apt-get update && apt-get install -y git
     - python -m pip install --upgrade pip
-    - pip install -r tests/requirements-test.txt
-    - pip install -e .
+    - pip config set global.index-url https://pypi.org/simple/
+    - pip install --no-cache-dir -r tests/requirements-ci.txt
+    - pip install --no-cache-dir -e .
   script:
     - echo "运行推理流程测试..."
     - python tests/run_tests.py --type inference --timeout 300
@@ -105,8 +108,9 @@ test_e2e:
   before_script:
     - apt-get update && apt-get install -y git
     - python -m pip install --upgrade pip
-    - pip install -r tests/requirements-test.txt
-    - pip install -e .
+    - pip config set global.index-url https://pypi.org/simple/
+    - pip install --no-cache-dir -r tests/requirements-ci.txt
+    - pip install --no-cache-dir -e .
   script:
     - echo "运行端到端测试..."
     - python tests/run_tests.py --type e2e --timeout 900
@@ -129,8 +133,9 @@ coverage_test:
   before_script:
     - apt-get update && apt-get install -y git
     - python -m pip install --upgrade pip
-    - pip install -r tests/requirements-test.txt
-    - pip install -e .
+    - pip config set global.index-url https://pypi.org/simple/
+    - pip install --no-cache-dir -r tests/requirements-ci.txt
+    - pip install --no-cache-dir -e .
   script:
     - echo "运行覆盖率测试..."
     - python tests/run_tests.py --type all --timeout 1200
@@ -156,8 +161,9 @@ generate_docs:
   before_script:
     - apt-get update && apt-get install -y git
     - python -m pip install --upgrade pip
-    - pip install -r tests/requirements-test.txt
-    - pip install -e .
+    - pip config set global.index-url https://pypi.org/simple/
+    - pip install --no-cache-dir -r tests/requirements-ci.txt
+    - pip install --no-cache-dir -e .
   script:
     - echo "生成测试文档..."
     - python tests/generate_test_docs.py
@@ -179,8 +185,9 @@ test_summary:
   before_script:
     - apt-get update && apt-get install -y git
     - python -m pip install --upgrade pip
-    - pip install -r tests/requirements-test.txt
-    - pip install -e .
+    - pip config set global.index-url https://pypi.org/simple/
+    - pip install --no-cache-dir -r tests/requirements-ci.txt
+    - pip install --no-cache-dir -e .
   script:
     - echo "生成测试报告汇总..."
     - python tests/generate_test_docs.py

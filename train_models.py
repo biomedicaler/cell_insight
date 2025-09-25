@@ -492,7 +492,7 @@ def main():
     parser.add_argument(
         "--monitor_metric",
         type=str,
-        default="val_loss",
+        default="loss",
         help="早停监控指标（默认val_loss）",
     )
 
@@ -500,7 +500,7 @@ def main():
     parser.add_argument(
         "--seed",
         type=int,
-        default=32,
+        default=43,
         help="随机种子（覆盖配置文件设置，用于可复现的训练）",
     )
 
