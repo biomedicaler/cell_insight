@@ -91,12 +91,22 @@ training:
     weight_decay: 0.0001
     betas: [0.9, 0.999]
 # 学习率调度器配置
+# lr_scheduler:
+#   type: "cosine"
+#   enabled: true
+#   config:
+#     T_max: 100
+#     eta_min: 0.000001
+
 lr_scheduler:
-  type: "cosine"
+  type: "plateau"
   enabled: true
   config:
-    T_max: 100
-    eta_min: 0.000001
+    mode: "min"
+    factor: 0.1
+    patience: 5
+    threshold: 5e-3
+    min_lr: 0.000001
 
 # 检查点配置
 checkpoint:

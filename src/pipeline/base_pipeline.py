@@ -727,9 +727,9 @@ class BasePipeline(ABC):
 
             # 更新学习率
             if self.lr_scheduler is not None:
-                # 使用训练指标更新学习率，确保每个epoch都更新
-                train_metrics_for_lr = train_metrics if train_metrics else {"loss": 0.0}
-                self.lr_scheduler.step(epoch, train_metrics_for_lr)
+                # 使用val_metrics指标更新学习率，确保每个epoch都更新
+                val_metrics_for_lr = val_metrics if val_metrics else {"loss": 0.0}
+                self.lr_scheduler.step(epoch, val_metrics_for_lr)
 
             # Epoch回调
             if (epoch + 1) % self.epoch_callback_frequency == 0:
