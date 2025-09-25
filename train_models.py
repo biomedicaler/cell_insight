@@ -127,6 +127,10 @@ def train_single_model(
     min_delta: float = 0.001,
     monitor_metric: str = "val_loss",
     seed: Optional[int] = None,
+    # Checkpoint参数
+    checkpoint_save_dir: Optional[str] = None,
+    save_frequency: Optional[int] = None,
+    checkpoint_monitor: Optional[str] = None,
 ) -> Dict[str, Any]:
     """训练单个模型
 
@@ -146,6 +150,9 @@ def train_single_model(
         min_delta: 早停最小改善阈值
         monitor_metric: 早停监控指标
         seed: 随机种子（覆盖配置文件，用于可复现的训练）
+        checkpoint_save_dir: 检查点保存目录（覆盖配置文件）
+        save_frequency: 检查点保存频率（覆盖配置文件）
+        checkpoint_monitor: 检查点监控指标（覆盖配置文件）
 
     Returns:
         Dict[str, Any]: 训练结果
@@ -287,6 +294,50 @@ def train_single_model(
             elif seed is not None:
                 logger.info(f"使用配置中的随机种子设置")
 
+        # Checkpoint配置覆盖
+        if "checkpoint" not in config:
+            config["checkpoint"] = {}
+
+        # 处理checkpoint保存目录 - 为每个模型创建子目录
+        if force_config:
+            if checkpoint_save_dir is not None:
+                # 为当前模型创建子目录
+                model_checkpoint_dir = Path(checkpoint_save_dir) / model_name
+                config["checkpoint"]["save_dir"] = str(model_checkpoint_dir)
+                logger.info(f"强制设置检查点保存目录: {model_checkpoint_dir}")
+
+            if save_frequency is not None:
+                config["checkpoint"]["save_frequency"] = save_frequency
+                logger.info(f"强制设置检查点保存频率: {save_frequency}")
+
+            if checkpoint_monitor is not None:
+                config["checkpoint"]["monitor"] = checkpoint_monitor
+                logger.info(f"强制设置检查点监控指标: {checkpoint_monitor}")
+        else:
+            # 智能选择模式：如果配置中没有设置，则使用命令行参数
+            if (
+                checkpoint_save_dir is not None
+                and config.get("checkpoint", {}).get("save_dir") is None
+            ):
+                # 为当前模型创建子目录
+                model_checkpoint_dir = Path(checkpoint_save_dir) / model_name
+                config["checkpoint"]["save_dir"] = str(model_checkpoint_dir)
+                logger.info(f"配置中未指定检查点保存目录，使用: {model_checkpoint_dir}")
+
+            if (
+                save_frequency is not None
+                and config.get("checkpoint", {}).get("save_frequency") is None
+            ):
+                config["checkpoint"]["save_frequency"] = save_frequency
+                logger.info(f"配置中未指定检查点保存频率，使用: {save_frequency}")
+
+            if (
+                checkpoint_monitor is not None
+                and config.get("checkpoint", {}).get("monitor") is None
+            ):
+                config["checkpoint"]["monitor"] = checkpoint_monitor
+                logger.info(f"配置中未指定检查点监控指标，使用: {checkpoint_monitor}")
+
         # 创建Pipeline
         factory = AutoModelFactory()
         # 优先使用配置文件中的pipeline类型，如果没有则使用模型名称
@@ -427,7 +478,7 @@ def main():
     parser.add_argument(
         "--models",
         nargs="+",
-        default=["cellprob", "unet", "deeplab"],
+        default=["unet", "deeplab", "cellprob"],
         help="要训练的模型列表，按顺序执行",
     )
     parser.add_argument("--list-models", action="store_true", help="列出所有可用的模型")
@@ -458,7 +509,7 @@ def main():
 
     # 训练参数
     parser.add_argument(
-        "--epochs", type=int, default=100, help="训练轮数（覆盖配置文件设置）"
+        "--epochs", type=int, default=200, help="训练轮数（覆盖配置文件设置）"
     )
     parser.add_argument(
         "--learning_rate", type=float, default=None, help="学习率（覆盖配置文件设置）"
@@ -496,11 +547,31 @@ def main():
         help="早停监控指标（默认val_loss）",
     )
 
+    # Checkpoint参数
+    parser.add_argument(
+        "--checkpoint_save_dir",
+        type=str,
+        default=None,
+        help="检查点保存目录（覆盖配置文件设置）",
+    )
+    parser.add_argument(
+        "--save_frequency",
+        type=int,
+        default=None,
+        help="检查点保存频率（每N个epoch保存一次，覆盖配置文件设置）",
+    )
+    parser.add_argument(
+        "--checkpoint_monitor",
+        type=str,
+        default=None,
+        help="检查点监控指标（覆盖配置文件设置）",
+    )
+
     # 随机种子参数
     parser.add_argument(
         "--seed",
         type=int,
-        default=43,
+        default=1008611,
         help="随机种子（覆盖配置文件设置，用于可复现的训练）",
     )
 
@@ -545,10 +616,6 @@ def main():
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    # 保存基础配置
-    with open(output_dir / "base_config.yaml", "w", encoding="utf-8") as f:
-        yaml.dump(base_config, f, default_flow_style=False, allow_unicode=True)
-
     # 验证模型是否存在
     factory = AutoModelFactory()
     available_models = factory.list_models()
@@ -589,6 +656,10 @@ def main():
             args.min_delta,
             args.monitor_metric,
             args.seed,
+            # Checkpoint参数
+            args.checkpoint_save_dir,
+            args.save_frequency,
+            args.checkpoint_monitor,
         )
         all_results.append(result)
 

@@ -41,7 +41,6 @@ class BaseLRScheduler(ABC):
             epoch: 当前epoch
             metrics: 当前指标
         """
-        print(f"更新学习率: {self.scheduler.get_lr()}")
         if self.scheduler is not None:
             if isinstance(self.scheduler, optim.lr_scheduler.ReduceLROnPlateau):
                 if metrics is not None and "loss" in metrics:
@@ -79,8 +78,8 @@ class StepLRScheduler(BaseLRScheduler):
 
     def _create_scheduler(self):
         """创建步长调度器"""
-        step_size = self.config.get("step_size", 30)
-        gamma = self.config.get("gamma", 0.1)
+        step_size = int(self.config.get("step_size", 30))
+        gamma = float(self.config.get("gamma", 0.1))
 
         self.scheduler = optim.lr_scheduler.StepLR(
             self.optimizer, step_size=step_size, gamma=gamma
@@ -93,8 +92,8 @@ class MultiStepLRScheduler(BaseLRScheduler):
 
     def _create_scheduler(self):
         """创建多步长调度器"""
-        milestones = self.config.get("milestones", [30, 60, 90])
-        gamma = self.config.get("gamma", 0.1)
+        milestones = [int(x) for x in self.config.get("milestones", [30, 60, 90])]
+        gamma = float(self.config.get("gamma", 0.1))
 
         self.scheduler = optim.lr_scheduler.MultiStepLR(
             self.optimizer, milestones=milestones, gamma=gamma
@@ -107,7 +106,7 @@ class ExponentialLRScheduler(BaseLRScheduler):
 
     def _create_scheduler(self):
         """创建指数调度器"""
-        gamma = self.config.get("gamma", 0.95)
+        gamma = float(self.config.get("gamma", 0.95))
 
         self.scheduler = optim.lr_scheduler.ExponentialLR(self.optimizer, gamma=gamma)
         logger.info(f"创建ExponentialLR调度器: gamma={gamma}")
@@ -118,8 +117,8 @@ class CosineAnnealingLRScheduler(BaseLRScheduler):
 
     def _create_scheduler(self):
         """创建余弦退火调度器"""
-        T_max = self.config.get("T_max", 100)
-        eta_min = self.config.get("eta_min", 0)
+        T_max = int(self.config.get("T_max", 100))
+        eta_min = float(self.config.get("eta_min", 0))
 
         self.scheduler = optim.lr_scheduler.CosineAnnealingLR(
             self.optimizer, T_max=T_max, eta_min=eta_min
@@ -133,10 +132,10 @@ class ReduceLROnPlateauScheduler(BaseLRScheduler):
     def _create_scheduler(self):
         """创建ReduceLROnPlateau调度器"""
         mode = self.config.get("mode", "min")
-        factor = self.config.get("factor", 0.1)
-        patience = self.config.get("patience", 10)
-        threshold = self.config.get("threshold", 1e-4)
-        min_lr = self.config.get("min_lr", 0)
+        factor = float(self.config.get("factor", 0.1))
+        patience = int(self.config.get("patience", 10))
+        threshold = float(self.config.get("threshold", 1e-4))
+        min_lr = float(self.config.get("min_lr", 0))
 
         self.scheduler = optim.lr_scheduler.ReduceLROnPlateau(
             self.optimizer,
@@ -156,9 +155,9 @@ class CosineAnnealingWarmRestartsScheduler(BaseLRScheduler):
 
     def _create_scheduler(self):
         """创建余弦退火重启调度器"""
-        T_0 = self.config.get("T_0", 10)
-        T_mult = self.config.get("T_mult", 1)
-        eta_min = self.config.get("eta_min", 0)
+        T_0 = int(self.config.get("T_0", 10))
+        T_mult = int(self.config.get("T_mult", 1))
+        eta_min = float(self.config.get("eta_min", 0))
 
         self.scheduler = optim.lr_scheduler.CosineAnnealingWarmRestarts(
             self.optimizer, T_0=T_0, T_mult=T_mult, eta_min=eta_min
