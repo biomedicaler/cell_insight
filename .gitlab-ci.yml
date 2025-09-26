@@ -20,6 +20,11 @@ variables:
   # 缓存配置
   PIP_CACHE_DIR: ".pip_cache"
   PYTHON_CACHE_DIR: "__pycache__"
+  
+  # 代理配置
+  HTTP_PROXY: "http://172.168.10.111:1080"
+  HTTPS_PROXY: "http://172.168.10.111:1080"
+  NO_PROXY: "localhost,127.0.0.1"
 
 # 缓存配置
 cache:
@@ -41,7 +46,7 @@ test_functional:
     - pip install --no-cache-dir -e .
   script:
     - echo "运行功能测试..."
-    - python tests/run_tests.py --type functional --timeout 300
+    - python tests/run_tests.py --type functional
   artifacts:
     when: always
     paths:
@@ -66,7 +71,7 @@ test_workflow:
     - pip install --no-cache-dir -e .
   script:
     - echo "运行训练流程测试..."
-    - python tests/run_tests.py --type workflow --timeout 600
+    - python tests/run_tests.py --type workflow
   artifacts:
     when: always
     paths:
@@ -91,7 +96,7 @@ test_inference:
     - pip install --no-cache-dir -e .
   script:
     - echo "运行推理流程测试..."
-    - python tests/run_tests.py --type inference --timeout 300
+    - python tests/run_tests.py --type inference 
   artifacts:
     when: always
     paths:
@@ -142,7 +147,7 @@ coverage_test:
     - pip install --no-cache-dir -e .
   script:
     - echo "运行覆盖率测试..."
-    - python tests/run_tests.py --type all --timeout 1200
+    - python tests/run_tests.py --type all
     - echo "生成覆盖率报告..."
     - coverage xml -o reports/coverage.xml
     - coverage html -d reports/coverage_html
