@@ -44,6 +44,7 @@ class BaseLRScheduler(ABC):
         if self.scheduler is not None:
             if isinstance(self.scheduler, optim.lr_scheduler.ReduceLROnPlateau):
                 if metrics is not None and "loss" in metrics:
+                    logger.info(f"ReduceLROnPlateau更新学习率: {metrics['loss']}")
                     self.scheduler.step(metrics["loss"])
                 else:
                     logger.warning("ReduceLROnPlateau需要loss指标，但未提供")

@@ -3,10 +3,21 @@ from setuptools import setup, find_packages
 with open("README.md", "r", encoding="utf-8") as fh:
     long_description = fh.read()
 
-with open("requirements.txt", "r", encoding="utf-8") as fh:
-    requirements = [
-        line.strip() for line in fh if line.strip() and not line.startswith("#")
-    ]
+# 直接在 setup.py 中定义依赖，而不是从 requirements.txt 读取
+requirements = [
+    "torch>=2.0.0",
+    "torchvision>=0.15.0",
+    "torchmetrics>=1.0.0",
+    "numpy>=1.21.0",
+    "opencv-python-headless>=4.5.0",
+    "pillow>=8.0.0",
+    "scikit-image>=0.19.0",
+    "matplotlib>=3.5.0",
+    "tqdm>=4.60.0",
+    "pyyaml>=6.0",
+    "wandb>=0.15.0",
+    "segment-anything>=1.0",
+]
 
 setup(
     name="cellinsight",

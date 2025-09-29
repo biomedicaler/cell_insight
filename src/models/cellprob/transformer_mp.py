@@ -26,7 +26,7 @@ class TransformerMP(nn.Module):
 
     def __init__(self, backbone="vit_b", ps=8, bsize=256, rdrop=0.4):
         super(TransformerMP, self).__init__()
-        checkpoint = "/home/zhoucan/.cellpose/models/sam_vit_b_01ec64.pth"
+        checkpoint = "/mnt/disk1/cell_space/sam_vit_b_01ec64.pth"
         # checkpoint = None
         print("checkpoint: ", checkpoint)
         self.encoder = sam_model_registry[backbone](checkpoint).image_encoder

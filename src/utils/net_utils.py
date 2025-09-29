@@ -2,8 +2,7 @@ import logging
 import numpy as np
 import torch
 from tqdm import trange
-from src.models.cellpose import utils
-from src.utils import transforms
+from src.utils import transforms, utils
 
 core_logger = logging.getLogger(__name__)
 tqdm_out = utils.TqdmToLogger(core_logger, level=logging.INFO)

@@ -13,7 +13,6 @@ import colorsys
 import fastremap
 import fill_voids
 from multiprocessing import Pool, cpu_count
-from cellpose import metrics
 
 try:
     from skimage.morphology import remove_small_holes
@@ -515,42 +514,6 @@ def get_masks_unet(output, cell_threshold=0, boundary_threshold=0):
     return masks
 
 
-def stitch3D(masks, stitch_threshold=0.25):
-    """
-    Stitch 2D masks into a 3D volume using a stitch_threshold on IOU.
-
-    Args:
-        masks (list or ndarray): List of 2D masks.
-        stitch_threshold (float, optional): Threshold value for stitching. Defaults to 0.25.
-
-    Returns:
-        list: List of stitched 3D masks.
-    """
-    mmax = masks[0].max()
-    empty = 0
-    for i in trange(len(masks) - 1):
-        iou = metrics._intersection_over_union(masks[i + 1], masks[i])[1:, 1:]
-        if not iou.size and empty == 0:
-            masks[i + 1] = masks[i + 1]
-            mmax = masks[i + 1].max()
-        elif not iou.size and not empty == 0:
-            icount = masks[i + 1].max()
-            istitch = np.arange(mmax + 1, mmax + icount + 1, 1, masks.dtype)
-            mmax += icount
-            istitch = np.append(np.array(0), istitch)
-            masks[i + 1] = istitch[masks[i + 1]]
-        else:
-            iou[iou < stitch_threshold] = 0.0
-            iou[iou < iou.max(axis=0)] = 0.0
-            istitch = iou.argmax(axis=1) + 1
-            ino = np.nonzero(iou.max(axis=1) == 0.0)[0]
-            istitch[ino] = np.arange(mmax + 1, mmax + len(ino) + 1, 1, masks.dtype)
-            mmax += len(ino)
-            istitch = np.append(np.array(0), istitch)
-            masks[i + 1] = istitch[masks[i + 1]]
-            empty = 1
-
-    return masks
 
 
 def diameters(masks):

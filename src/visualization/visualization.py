@@ -10,7 +10,8 @@ import matplotlib.pyplot as plt
 import matplotlib.colors as mcolors
 import wandb
 from typing import Dict, Any
-from cellpose import utils
+
+from src.utils import utils
 
 
 # ========== 基础WandB日志记录功能 ==========

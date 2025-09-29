@@ -1,161 +1,45 @@
 # GitLab CI 配置文件
-# 用于自动化测试和文档生成
+# 用于自动化测试和文档生成 (已根据建议优化)
 
 stages:
   - test
-  - coverage
   - docs
   - deploy
 
 variables:
-  # Python 版本
-  PYTHON_VERSION: "3.10"
-  
-  # 测试配置
+  # 测试配置 - 请确保该路径在 GitLab Runner 宿主机上是有效的
   TEST_DATA_DIR: "/mnt/disk1/cell_space/test_dataset"
   
   # 报告目录
   REPORTS_DIR: "reports"
   
-  # 缓存配置
-  PIP_CACHE_DIR: ".pip_cache"
-  PYTHON_CACHE_DIR: "__pycache__"
-  
-  # 代理配置
-  HTTP_PROXY: "http://172.168.10.111:1080"
-  HTTPS_PROXY: "http://172.168.10.111:1080"
-  NO_PROXY: "localhost,127.0.0.1"
+  # conda 缓存配置
+  CONDA_CACHE_DIR: ".conda_cache"
 
 # 缓存配置
 cache:
-  key: "${CI_COMMIT_REF_SLUG}"
+  # [修改 1] 使用依赖文件作为 key，仅在依赖变更时才更新缓存，更高效
+  key:
+    files:
+      - environment.yml # 假设您的 conda 依赖文件是这个，如果不是请替换
   paths:
-    - .pip_cache/
+    - .conda_cache/
     - __pycache__/
     - .pytest_cache/
 
-# 测试阶段
-test_functional:
+# 主测试作业
+test_all:
   stage: test
-  image: pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel
+  image: registry.cn-hangzhou.aliyuncs.com/crxc/cell_insight:1.0
   before_script:
-    - apt-get update && apt-get install -y git
-    - python -m pip install --upgrade pip
-    - pip config set global.index-url https://pypi.org/simple/
-    - pip install --no-cache-dir -r tests/requirements-ci.txt
-    - pip install --no-cache-dir -e .
+    - conda run -n cellInsight pip install -e . --no-deps
   script:
-    - echo "运行功能测试..."
-    - python tests/run_tests.py --type functional
+    - echo "运行所有测试..."
+    - conda run -n cellInsight python tests/run_tests.py --type all --timeout 900
   artifacts:
     when: always
     paths:
       - reports/
-    reports:
-      junit: reports/junit.xml
-    expire_in: 1 week
-  only:
-    - main
-    - dev
-    - zhoucan_dev
-    - merge_requests
-
-test_workflow:
-  stage: test
-  image: pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel
-  before_script:
-    - apt-get update && apt-get install -y git
-    - python -m pip install --upgrade pip
-    - pip config set global.index-url https://pypi.org/simple/
-    - pip install --no-cache-dir -r tests/requirements-ci.txt
-    - pip install --no-cache-dir -e .
-  script:
-    - echo "运行训练流程测试..."
-    - python tests/run_tests.py --type workflow
-  artifacts:
-    when: always
-    paths:
-      - reports/
-    reports:
-      junit: reports/junit.xml
-    expire_in: 1 week
-  only:
-    - main
-    - dev
-    - zhoucan_dev
-    - merge_requests
-
-test_inference:
-  stage: test
-  image: pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel
-  before_script:
-    - apt-get update && apt-get install -y git
-    - python -m pip install --upgrade pip
-    - pip config set global.index-url https://pypi.org/simple/
-    - pip install --no-cache-dir -r tests/requirements-ci.txt
-    - pip install --no-cache-dir -e .
-  script:
-    - echo "运行推理流程测试..."
-    - python tests/run_tests.py --type inference 
-  artifacts:
-    when: always
-    paths:
-      - reports/
-    reports:
-      junit: reports/junit.xml
-    expire_in: 1 week
-  only:
-    - main
-    - dev
-    - zhoucan_dev
-    - merge_requests
-
-test_e2e:
-  stage: test
-  image: pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel
-  before_script:
-    - apt-get update && apt-get install -y git
-    - python -m pip install --upgrade pip
-    - pip config set global.index-url https://pypi.org/simple/
-    - pip install --no-cache-dir -r tests/requirements-ci.txt
-    - pip install --no-cache-dir -e .
-  script:
-    - echo "运行端到端测试..."
-    - python tests/run_tests.py --type e2e --timeout 900
-  artifacts:
-    when: always
-    paths:
-      - reports/
-    reports:
-      junit: reports/junit.xml
-    expire_in: 1 week
-  only:
-    - main
-    - dev
-    - zhoucan_dev
-    - merge_requests
-
-# 覆盖率测试
-coverage_test:
-  stage: coverage
-  image: pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel
-  before_script:
-    - apt-get update && apt-get install -y git
-    - python -m pip install --upgrade pip
-    - pip config set global.index-url https://pypi.org/simple/
-    - pip install --no-cache-dir -r tests/requirements-ci.txt
-    - pip install --no-cache-dir -e .
-  script:
-    - echo "运行覆盖率测试..."
-    - python tests/run_tests.py --type all
-    - echo "生成覆盖率报告..."
-    - coverage xml -o reports/coverage.xml
-    - coverage html -d reports/coverage_html
-  artifacts:
-    when: always
-    paths:
-      - reports/coverage_html/
-      - reports/coverage.xml
     expire_in: 1 week
   coverage: '/TOTAL.*\s+(\d+%)$/'
   only:
@@ -167,16 +51,13 @@ coverage_test:
 # 文档生成
 generate_docs:
   stage: docs
-  image: pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel
+  image: registry.cn-hangzhou.aliyuncs.com/crxc/cell_insight:1.0
   before_script:
-    - apt-get update && apt-get install -y git
-    - python -m pip install --upgrade pip
-    - pip config set global.index-url https://pypi.org/simple/
-    - pip install --no-cache-dir -r tests/requirements-ci.txt
-    - pip install --no-cache-dir -e .
+    # 激活 conda 环境并安装项目
+    - conda run -n cellInsight pip install -e . --no-deps
   script:
     - echo "生成测试文档..."
-    - python tests/generate_test_docs.py
+    - conda run -n cellInsight python tests/generate_test_docs.py
     - echo "测试文档生成完成"
   artifacts:
     when: always
@@ -189,36 +70,10 @@ generate_docs:
     - zhoucan_dev
     - merge_requests
 
-# 测试报告汇总
-test_summary:
-  stage: docs
-  image: pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel
-  before_script:
-    - apt-get update && apt-get install -y git
-    - python -m pip install --upgrade pip
-    - pip config set global.index-url https://pypi.org/simple/
-    - pip install --no-cache-dir -r tests/requirements-ci.txt
-    - pip install --no-cache-dir -e .
-  script:
-    - echo "生成测试报告汇总..."
-    - python tests/generate_test_docs.py
-    - echo "测试报告汇总生成完成"
-  artifacts:
-    when: always
-    paths:
-      - tests/test_documentation.md
-      - reports/
-    expire_in: 1 week
-  only:
-    - main
-    - dev
-    - zhoucan_dev
-    - merge_requests
-
 # 部署阶段（可选）
 deploy_reports:
   stage: deploy
-  image: pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel
+  image: registry.cn-hangzhou.aliyuncs.com/crxc/cell_insight:1.0
   script:
     - echo "部署测试报告..."
     - echo "测试报告已生成，可通过GitLab界面查看"
