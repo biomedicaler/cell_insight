@@ -81,8 +81,8 @@ class WandBUnetPipeline(WandBPipeline, UnetPipeline):
                     for j in range(num_samples):
                         # 输入图像
                         img = inputs[j].cpu().numpy()
-                        if img.ndim == 3 and img.shape[0] in [1, 3]:
-                            img = img[0]  # 取第一个通道
+                        # if img.ndim == 3 and img.shape[0] in [1, 3]:
+                        #     img = img[0]  # 取第一个通道
                         images.append(img)
 
                         # 真实标签

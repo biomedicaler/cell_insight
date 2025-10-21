@@ -278,12 +278,14 @@ def _generate_sample_visualizations(
             pred_result = pred_result.detach().cpu().numpy()
 
         # 处理图像维度
-        if img.ndim == 3 and img.shape[0] in [1, 3]:
-            img_display = img[0]  # (C, H, W) -> (H, W)
-        elif img.ndim == 3 and img.shape[2] in [1, 3]:
-            img_display = img[:, :, 0]  # (H, W, C) -> (H, W)
-        else:
-            img_display = img
+        # if img.ndim == 3 and img.shape[0] in [1, 3]:
+        #     img_display = img[0]  # (C, H, W) -> (H, W)
+        # elif img.ndim == 3 and img.shape[2] in [1, 3]:
+        #     img_display = img[:, :, 0]  # (H, W, C) -> (H, W)
+        # else:
+        #     img_display = img
+
+        img_display = np.transpose(img, (1, 2, 0))
 
         # 处理掩码维度
         if gt_mask is not None and gt_mask.ndim == 3:
@@ -318,7 +320,7 @@ def _generate_sample_visualizations(
         img_display = np.clip(img_display, 0, 1)
 
         # 列0: 原图
-        axes[0, 0].imshow(img_display, cmap="gray")
+        axes[0, 0].imshow(img_display)
         axes[0, 0].set_title(f"{data_type} Image (Sample {i+1})")
         axes[0, 0].axis("off")
 
