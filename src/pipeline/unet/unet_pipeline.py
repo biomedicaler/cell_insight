@@ -76,9 +76,6 @@ class UnetPipeline(BasePipeline):
         image_np = image.detach().cpu().numpy()
         normalized_np = normalize_img(image_np, normalize=True, axis=0)
 
-        if normalized_np.shape[1] == 1:  
-            normalized_np = np.repeat(normalized_np, 3, axis=1)  # [B, 3, H, W]
-
         return torch.from_numpy(normalized_np).to(image.device)
     
     def _dice_loss(self, inputs, targets, smooth=1):

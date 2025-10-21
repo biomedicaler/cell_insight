@@ -252,11 +252,26 @@ class ImageDataset(Dataset):
         # 加载图像
         if image_path.suffix.lower() in [".tif", ".tiff"]:
             image = cv2.imread(str(image_path), cv2.IMREAD_UNCHANGED)
+            if image is None:
+                raise IOError(f"cv2.imread 无法加载图像: {image_path}")
+
+            # 统一颜色通道为 RGB
+            if len(image.shape) == 3:
+                if image.shape[2] == 3:
+                    image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+                elif image.shape[2] == 4:
+                    image = cv2.cvtColor(image, cv2.COLOR_BGRA2RGBA)
         else:
             image = np.array(Image.open(image_path))
 
-        if len(image.shape) == 3:
-            image = image[:, :, 0]  # 取第一个通道
+        # 如果图像是RGBA (4通道)，只取RGB部分
+        if len(image.shape) == 3 and image.shape[2] == 4:
+            image = image[:, :, :3]
+
+        # 如果图像是单通道灰度图，扩展为3通道
+        # 经过此处理后，所有 image 数组的 shape 都保证是 (H, W, 3)
+        if len(image.shape) == 2:
+            image = cv2.cvtColor(image, cv2.COLOR_GRAY2RGB)
 
         image = image.astype(np.float32)
 
@@ -272,11 +287,7 @@ class ImageDataset(Dataset):
         image, label = self._apply_transforms(image, label, epoch, idx)
 
         # 转换为tensor
-        image = (
-            torch.from_numpy(image).permute(2, 0, 1)
-            if len(image.shape) == 3
-            else torch.from_numpy(image).unsqueeze(0)
-        )
+        image = torch.from_numpy(image.copy()).permute(2, 0, 1)
 
         # 统一处理标签tensor转换
         if len(label.shape) == 2:
