@@ -279,7 +279,7 @@ def main():
     )
 
     parser.add_argument('--model-names', nargs='+', 
-                        default=['unet', 'cellprob'],
+                        default=['unet', 'deeplab', 'cellprob'],
                         help='需要评估的一个或多个模型的名称, e.g., --model-names unet cellprob')
 
     # --- 主要修改点 ---
@@ -362,7 +362,7 @@ if __name__ == "__main__":
 
 """
 python prediction.py \
-    --model-names 'deeplab' 'cellprob'\
+    --model-names 'cellprob' 'unet' 'deeplab' \
     --data-root '/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1' \
     --root-pred-dir '/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1/inference_results' \
     --dataset-name 'incucyte-cell-1' \

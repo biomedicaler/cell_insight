@@ -107,7 +107,7 @@ lr_scheduler:
   config:
     mode: "min"
     factor: 0.1
-    patience: 1
+    patience: 5
     threshold: 5e-3
     min_lr: 0.000001
 
@@ -154,7 +154,7 @@ visualization:
 # 使用变量替换，experiment_name 从全局配置加载
 wandb:
   project: "${project}"
-  name: "unet-${experiment_name}"
+  name: "unet-${experiment_name}-10-21"
   entity: "${entity}"
   tags: ["unet", "cellinsight"]
 

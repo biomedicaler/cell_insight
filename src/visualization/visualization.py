@@ -343,7 +343,7 @@ def _generate_sample_visualizations(
             if img_display.ndim == 2:
                 outline_rgb = np.stack([img_display, img_display, img_display], axis=-1)
             else:
-                outline_rgb = np.transpose(img_display, (1, 2, 0))
+                outline_rgb = img_display.copy()
 
             # 轮廓部分设为红色 [R, G, B] = [1, 0, 0]
             outline_rgb[pred_outlines > 0] = [1.0, 0.0, 0.0]
@@ -365,7 +365,7 @@ def _generate_sample_visualizations(
                     [img_display, img_display, img_display], axis=-1
                 )
             else:
-                gt_outline_rgb = np.transpose(img_display, (1, 2, 0))
+                gt_outline_rgb = img_display.copy()
 
             # 轮廓部分设为红色 [R, G, B] = [1, 0, 0]
             gt_outline_rgb[gt_outlines > 0] = [1.0, 0.0, 0.0]
