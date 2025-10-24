@@ -7,12 +7,13 @@ import torch
 import numpy as np
 import random
 from abc import ABC, abstractmethod
-from typing import Dict, Any, Union, Tuple, List, Optional
+from typing import Dict, Any, Union, Tuple, List, Optional, Callable
 import logging
 from pathlib import Path
 from ..training.lr_scheduler import create_lr_scheduler
 from ..training.checkpoint_manager import CheckpointManager
 from ..dataloader.data_manager_factory import DataManagerFactory
+from optuna.exceptions import TrialPruned
 
 # 在类中动态创建logger，使用具体的子类名
 # 配置代理（如果需要）
@@ -20,6 +21,14 @@ import os
 
 os.environ["http_proxy"] = "http://172.168.10.111:1080"
 os.environ["https_proxy"] = "http://172.168.10.111:1080"
+
+
+def _default_hpo_callback(epoch: int, metric: float):
+    """
+    一个什么都不做的默认回调，
+    确保 pipeline 在没有 HPO 的情况下也能正常运行。
+    """
+    pass
 
 
 class BasePipeline(ABC):
@@ -617,11 +626,12 @@ class BasePipeline(ABC):
 
         return {"loss": loss.item(), "predictions": results}
 
-    def train(self, config: Dict[str, Any]) -> Dict[str, Any]:
+    def train(self, config: Dict[str, Any], hpo_callback: Optional[Callable] = None,) -> Dict[str, Any]:
         """完整的训练流程
 
         Args:
             config: 训练配置
+            hpo_callback: (HPO 使用) 实时上报指标的回调函数
 
         Returns:
             Dict[str, Any]: 训练结果，包含以下字段：
@@ -632,6 +642,9 @@ class BasePipeline(ABC):
                     - best_val_loss: float - 最佳验证损失
                 - epochs_trained: int - 实际训练的epoch数
         """
+        if hpo_callback is None:
+            hpo_callback = _default_hpo_callback
+
         if self.model is None:
             raise ValueError("模型未初始化，请先调用setup_model方法")
 
@@ -743,10 +756,48 @@ class BasePipeline(ABC):
                 f"Batches: {num_batches}"
             )
 
+            if monitor_metric in val_metrics:
+                current_monitor_metric_val = val_metrics[monitor_metric]
+
+                # 更新内部的 best_metric (这对 HPO 和非 HPO 模式都有用)
+                if monitor_mode == "min":
+                    if current_monitor_metric_val < best_metric - min_delta:
+                        best_metric = current_monitor_metric_val
+                else:
+                    if current_monitor_metric_val > best_metric + min_delta:
+                        best_metric = current_monitor_metric_val
+
+                try:
+                    hpo_callback(epoch, current_monitor_metric_val)
+
+                except TrialPruned:
+                    # HPO 大脑决定提前终止！
+                    self.logger.info(
+                        f"HPO 触发早停 (TrialPruned) 在 Epoch {epoch + 1} (指标: {current_monitor_metric_val:.6f})."
+                    )
+
+                    # 构建 HPO 需要的最终结果
+                    final_results = {
+                        "train_loss_history": train_loss_history,
+                        "val_metrics": val_loss_history,
+                        "final_metrics": {
+                            "best_val_loss": min(val_loss_history) if val_loss_history else (
+                                float('inf') if monitor_mode == 'min' else float('-inf')),
+                            monitor_metric: best_metric
+                        },
+                        "epochs_trained": epoch+1,
+                        "early_stopping": {"triggered": True, "hpo_pruned": True}
+                    }
+                    # 立即返回，终止训练
+                    return final_results
+
+                except Exception as e:
+                    self.logger.error(f"HPO 回调函数执行失败: {e}")
+                    raise e  # 抛出其他异常
+
             # 检查点保存
             if self.checkpoint_manager is not None:
                 current_metrics = {**val_metrics}
-
                 # 1. 首先检查并保存最佳模型
                 is_best = self.checkpoint_manager.update_best_metric(current_metrics)
                 if is_best:
