@@ -171,3 +171,7 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+    """
+    python run_hpo.py --model unet --data_dir  /mnt/disk1/cell_space/dataset/Incucyte_data/cell_1  --base_output_dir /mnt/disk1/cell_space/dataset/Incucyte_data/cell_1/inference_results --n_trials 100
+    """
