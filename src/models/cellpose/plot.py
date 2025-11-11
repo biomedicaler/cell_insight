@@ -106,6 +106,49 @@ def show_segmentation(fig, img, maski, flowi, channels=[0, 0], file_name=None):
         io.imsave(save_path + "_flows.jpg", flowi)
 
 
+def segmentation(img, maski, flowi, channels=[0, 0], file_name=None):
+    """Plot segmentation results (like on website).
+
+    Can save each panel of figure with file_name option. Use channels option if
+    img input is not an RGB image with 3 channels.
+
+    Args:
+        fig (matplotlib.pyplot.figure): Figure in which to make plot.
+        img (ndarray): 2D or 3D array. Image input into cellpose.
+        maski (int, ndarray): For image k, masks[k] output from Cellpose.eval, where 0=NO masks; 1,2,...=mask labels.
+        flowi (int, ndarray): For image k, flows[k][0] output from Cellpose.eval (RGB of flows).
+        channels (list of int, optional): Channels used to run Cellpose, no need to use if image is RGB. Defaults to [0, 0].
+        file_name (str, optional): File name of image. If file_name is not None, figure panels are saved. Defaults to None.
+        seg_norm (bool, optional): Improve cell visibility under labels. Defaults to False.
+    """
+    if not MATPLOTLIB_ENABLED:
+        raise ImportError(
+            "matplotlib not installed, install with 'pip install matplotlib'")
+    img0 = img.copy()
+
+    if img0.shape[0] < 4:
+        img0 = np.transpose(img0, (1, 2, 0))
+    if img0.shape[-1] < 3 or img0.ndim < 3:
+        img0 = image_to_rgb(img0, channels=channels)
+    else:
+        if img0.max() <= 50.0:
+            img0 = np.uint8(np.clip(img0, 0, 1) * 255)
+
+    outlines = utils.masks_to_outlines(maski)
+
+    overlay = mask_overlay(img0, maski)
+
+    outX, outY = np.nonzero(outlines)
+    imgout = img0.copy()
+    imgout[outX, outY] = np.array([255, 0, 0])  # pure red
+
+    if file_name is not None:
+        save_path = os.path.splitext(file_name)[0]
+        io.imsave(save_path + "_overlay.jpg", overlay)
+        io.imsave(save_path + "_outlines.jpg", imgout)
+        io.imsave(save_path + "_flows.jpg", flowi)
+
+
 def mask_rgb(masks, colors=None):
     """Masks in random RGB colors.
 

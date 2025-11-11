@@ -7,7 +7,10 @@ import torch
 import torch.nn as nn
 import numpy as np
 from typing import Dict, Any, Optional
+from tqdm import trange
 
+from src.models.cellpose import dynamics, utils, plot
+from src.utils import net_utils
 from src.utils.transforms import normalize_img
 from ..base_pipeline import BasePipeline
 from ...models.registry import register_pipeline
@@ -26,6 +29,11 @@ class CellposePipeline(BasePipeline):
         self.flow_threshold = config.get("flow_threshold", 0.4)
         self.cellprob_threshold = config.get("cellprob_threshold", 0.0)
         self.normalize = config.get("normalize", True)
+        self.min_size = config.get("min_size", 15)
+        self.max_size_fraction = config.get("max_size_fraction", 0.4)
+        self.niter = config.get("niter", 200)
+        self.stitch_threshold = config.get("stitch_threshold", 0.0)
+        self.do_3D = config.get("do_3D", False)
 
     def _loss_fn_seg(
         self, lbl: torch.Tensor, y: torch.Tensor, device: torch.device
@@ -117,6 +125,70 @@ class CellposePipeline(BasePipeline):
 
         return {"input": image, "targets": targets}
 
+    def _compute_masks(self, shape, dP, cellprob, flow_threshold=0.4, cellprob_threshold=0.0,
+                       min_size=15, max_size_fraction=0.4, niter=None,
+                       do_3D=False, stitch_threshold=0.0):
+        """ compute masks from flows and cell probability """
+        changed_device_from = None
+        if self.device.type == "mps" and do_3D:
+            models_logger.warning("MPS does not support 3D post-processing, switching to CPU")
+            self.device = torch.device("cpu")
+            changed_device_from = "mps"
+        
+        Lz, Ly, Lx = shape[:3]
+        tic = time.time()
+        if do_3D:
+            masks = dynamics.resize_and_compute_masks(
+                dP, cellprob, niter=niter, cellprob_threshold=cellprob_threshold,
+                flow_threshold=flow_threshold, do_3D=do_3D,
+                min_size=min_size, max_size_fraction=max_size_fraction, 
+                resize=shape[:3] if (np.array(dP.shape[-3:])!=np.array(shape[:3])).sum() 
+                        else None,
+                device=self.device)
+        else:
+            nimg = shape[0]
+            Ly0, Lx0 = cellprob[0].shape 
+            resize = None if Ly0==Ly and Lx0==Lx else [Ly, Lx]
+            tqdm_out = utils.TqdmToLogger(models_logger, level=logging.INFO)
+            iterator = trange(nimg, file=tqdm_out,
+                            mininterval=30) if nimg > 1 else range(nimg)
+            for i in iterator:
+                # turn off min_size for 3D stitching
+                min_size0 = min_size if stitch_threshold == 0 or nimg == 1 else -1
+                outputs = dynamics.resize_and_compute_masks(
+                    dP[:, i], cellprob[i],
+                    niter=niter, cellprob_threshold=cellprob_threshold,
+                    flow_threshold=flow_threshold, resize=resize,
+                    min_size=min_size0, max_size_fraction=max_size_fraction,
+                    device=self.device)
+                if i==0 and nimg > 1:
+                    masks = np.zeros((nimg, shape[1], shape[2]), outputs.dtype)
+                if nimg > 1:
+                    masks[i] = outputs
+                else:
+                    masks = outputs
+
+            if stitch_threshold > 0 and nimg > 1:
+                models_logger.info(
+                    f"stitching {nimg} planes using stitch_threshold={stitch_threshold:0.3f} to make 3D masks"
+                )
+                masks = utils.stitch3D(masks, stitch_threshold=stitch_threshold)
+                masks = utils.fill_holes_and_remove_small_masks(
+                    masks, min_size=min_size)
+            elif nimg > 1:
+                models_logger.warning(
+                    "3D stack used, but stitch_threshold=0 and do_3D=False, so masks are made per plane only"
+                )
+
+        flow_time = time.time() - tic
+        if shape[0] > 1:
+            models_logger.info("masks created in %2.2fs" % (flow_time))
+        
+        if changed_device_from is not None:
+            models_logger.info("switching back to device %s" % self.device)
+            self.device = torch.device(changed_device_from)
+        return masks
+
     def _normalize_image(self, image: torch.Tensor) -> torch.Tensor:
         """Cellpose图像标准化"""
         # 将Tensor转换为NumPy进行标准化，然后转回Tensor
@@ -176,12 +248,20 @@ class CellposePipeline(BasePipeline):
             Dict[str, Any]: 后处理后的结果
         """
         # 分离预测结果
-        cell_prob = predictions[:, 0:1]
-        flow_y = predictions[:, 1:2]
-        flow_x = predictions[:, 2:3]
+
+        cell_prob = predictions[:, 2:3]
+        dP = predictions[:, 0:2]
+        flow_y = predictions[:, 0:1]
+        flow_x = predictions[:, 1:2]
 
         # 二值化细胞概率
         binary_mask = (cell_prob > self.cellprob_threshold).float()
+
+        niter_scale = 1 
+        masks = self._compute_masks(predictions.permute(0, 2, 3, 1).shape, dP, cell_prob, flow_threshold=self.flow_threshold,
+                        cellprob_threshold=self.cellprob_threshold, min_size=self.min_size,
+                    max_size_fraction=self.max_size_fraction, niter=self.niter,
+                    stitch_threshold=self.stitch_threshold, do_3D=self.do_3D)
 
         return {
             "cell_probability": cell_prob,
@@ -190,10 +270,11 @@ class CellposePipeline(BasePipeline):
             "flow_x": flow_x,
             "cellprob_threshold": self.cellprob_threshold,
             "flow_threshold": self.flow_threshold,
+            "masks": masks,
         }
 
     def inference_dataset(self, dataset_name: str, data_loader, output_dir):
-        """对指定数据集进行推理（Cellpose特定实现）
+        """对指定数据集进行推理（Cellprose特定实现）
 
         Args:
             dataset_name: 数据集名称 ("train", "val", "test")
@@ -203,6 +284,80 @@ class CellposePipeline(BasePipeline):
         self.model.eval()
         self.logger.info(f"开始推理 {dataset_name} 数据集...")
 
-        # 待实现
+        with torch.no_grad():
+            for batch_idx, batch in enumerate(data_loader):
+                # 准备数据
+                processed_data = self.prepare_data(batch)
+                inputs = processed_data["input"].to(self.device)
+
+                # 模型大图推理
+                predictions = net_utils.run_net_tiled(
+                    self.model,
+                    inputs,
+                    batch_size=data_loader.batch_size,
+                    augment=False,
+                    tile_overlap=0.1,
+                    bsize=256,
+                )
+
+                # 保存结果
+                self.save_inference_results(batch, predictions, output_dir, batch_idx)
 
         self.logger.info(f"{dataset_name} 数据集推理完成")
+
+    def save_inference_results(
+        self,
+        batch: Dict[str, Any],
+        predictions: Dict[str, Any],
+        output_dir,
+        batch_idx: int,
+    ):
+        """保存推理结果（Cellprob特定实现）- 只保存mask
+
+        Args:
+            batch: 原始批次数据
+            predictions: 模型预测结果
+            output_dir: 输出目录
+            batch_idx: 批次索引
+        """
+        import cv2
+        from pathlib import Path
+
+        # 确保输出目录存在
+        output_dir = Path(output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+
+        # 获取图像路径
+        image_paths = batch.get("image_path", [])
+        if not image_paths:
+            self.logger.warning(f"批次 {batch_idx} 没有图像路径信息")
+            return
+        predictions = predictions.transpose(0, 3, 1, 2)
+        cell_prob = predictions[:, 0:1]
+        dP = predictions[:, 1:3]
+        niter_scale = 1 
+        masks = self._compute_masks(predictions.shape, dP, cell_prob, flow_threshold=self.flow_threshold,
+                        cellprob_threshold=self.cellprob_threshold, min_size=self.min_size,
+                    max_size_fraction=self.max_size_fraction, niter=self.niter,
+                    stitch_threshold=self.stitch_threshold, do_3D=self.do_3D)
+
+        # 只保存masks
+        for i, image_path in enumerate(image_paths):
+            # 获取原图文件名（不含扩展名）
+            original_name = Path(image_path).stem
+            if isinstance(masks, torch.Tensor):
+                mask_array = masks[i].cpu().numpy()
+            else:
+                mask_array = masks[i]
+
+            # 处理维度
+            if mask_array.ndim == 3 and mask_array.shape[0] == 1:
+                mask_array = mask_array[0]  # 去掉通道维度
+            # 使用原图文件名保存mask
+            mask_filename = f"{original_name}.png"
+            cv2.imwrite(
+                str(output_dir / mask_filename),
+                mask_array,
+            )
+
+            self.logger.info(f"已保存mask: {mask_filename}")

@@ -291,8 +291,8 @@ def run_net_tiled(
         else range(niter)
     )
 
-    nout = 1
-    ya = np.zeros((tiles.shape[0], nout, ly, lx), "float32")
+    ya = None
+    nout, ly, lx = None, None
 
     for k in ziterator:
         inds = np.arange(k, min(Lz, k + 1))
@@ -307,9 +307,12 @@ def run_net_tiled(
         for j in range(0, IMGa.shape[0], batch_size):
             bslc = slice(j, min(j + batch_size, IMGa.shape[0]))
             ya0 = _forward(net, IMGa[bslc])
+            if ya is None:
+                nout = ya0.shape[1]
+                ly = ya0.shape[2]
+                lx = ya0.shape[3]
+                ya = np.zeros((tiles.shape[0], nout, ly, lx), "float32")
 
-            # 将结果存储到ya中
-            # 计算当前批次在IMGa中的位置对应的tiles索引
             for i, b in enumerate(inds):
                 tile_start = i * ntiles
                 tile_end = (i + 1) * ntiles

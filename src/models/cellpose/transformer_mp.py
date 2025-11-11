@@ -26,8 +26,8 @@ class TransformerMP(nn.Module):
 
     def __init__(self, backbone="vit_b", ps=8, bsize=256, rdrop=0.4):
         super(TransformerMP, self).__init__()
-        checkpoint = "/home/zhoucan/.cellpose/models/sam_vit_b_01ec64.pth"
-        # checkpoint = None
+        # checkpoint = "/home/zhoucan/.cellpose/models/sam_vit_b_01ec64.pth"
+        checkpoint = None
         print("checkpoint: ", checkpoint)
         self.encoder = sam_model_registry[backbone](checkpoint).image_encoder
         w = self.encoder.patch_embed.proj.weight.detach()
@@ -35,7 +35,7 @@ class TransformerMP(nn.Module):
         self.ps = ps
         self.encoder.patch_embed.proj = nn.Conv2d(
             3, nchan, stride=ps, kernel_size=ps
-        ).to(device)
+        )
         self.encoder.patch_embed.proj.weight.data = w[:, :, :: 16 // ps, :: 16 // ps]
         ds = (1024 // 16) // (bsize // ps)
         self.encoder.pos_embed = nn.Parameter(
