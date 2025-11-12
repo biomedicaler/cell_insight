@@ -164,12 +164,9 @@ class CellposePipeline(BasePipeline):
                     flow_threshold=flow_threshold, resize=resize,
                     min_size=min_size0, max_size_fraction=max_size_fraction,
                     device=self.device)
-                if i==0 and nimg > 1:
+                if i==0:
                     masks = np.zeros((nimg, shape[1], shape[2]), outputs.dtype)
-                if nimg > 1:
-                    masks[i] = outputs
-                else:
-                    masks = outputs
+                masks[i] = outputs
 
             if stitch_threshold > 0 and nimg > 1:
                 models_logger.info(
@@ -263,7 +260,7 @@ class CellposePipeline(BasePipeline):
                         cellprob_threshold=self.cellprob_threshold, min_size=self.min_size,
                     max_size_fraction=self.max_size_fraction, niter=self.niter,
                     stitch_threshold=self.stitch_threshold, do_3D=self.do_3D)
-
+        
         return {
             "cell_probability": cell_prob,
             "binary_mask": binary_mask,
@@ -271,8 +268,8 @@ class CellposePipeline(BasePipeline):
             "flow_x": flow_x,
             "cellprob_threshold": self.cellprob_threshold,
             "flow_threshold": self.flow_threshold,
-            "pred_masks": masks,
-            # "pred_masks": [masks, [plot.dx_to_circ(dP), dP, cell_prob]],
+            "pred_masks": masks,                       
+            # "pred_masks": [masks, [plot.dx_to_circ(dP), dP, cell_prob]],     # masks [B,H,W], dP [2,B,H,W], cell_prob [B,H,W], plot.dx_to_circ(dP) [B, H, W, 3]
         }
 
     def inference_dataset(self, dataset_name: str, data_loader, output_dir):
@@ -341,29 +338,23 @@ class CellposePipeline(BasePipeline):
                         cellprob_threshold=self.cellprob_threshold, min_size=self.min_size,
                     max_size_fraction=self.max_size_fraction, niter=self.niter,
                     stitch_threshold=self.stitch_threshold, do_3D=self.do_3D)
-        Lz = predictions.shape[0]
+
         # 只保存masks
         for i, image_path in enumerate(image_paths):
             # 获取原图文件名（不含扩展名）
             original_name = Path(image_path).stem
-            if Lz > 1:
-                # Lz > 1, masks 是 (Lz, Ly, Lx), 正常索引
-                current_mask = masks[i]
+            
+            # masks->[BHW], mask_array->[HW]
+            if isinstance(masks, torch.Tensor):
+                mask_array = masks[i].cpu().numpy()
             else:
-                # Lz == 1, masks 是 (Ly, Lx), 直接使用
-                current_mask = masks
-
-                # 现在 current_mask 是 (Ly, Lx)
-            if isinstance(current_mask, torch.Tensor):
-                mask_array = current_mask.cpu().numpy()
-            else:
-                mask_array = current_mask
+                mask_array = masks[i]            
 
             # 处理维度
             if mask_array.ndim == 3 and mask_array.shape[0] == 1:
                 mask_array = mask_array[0]  # 去掉通道维度
             # 使用原图文件名保存mask
-            mask_filename = f"{original_name}.png"
+            mask_filename = f"{original_name}.tif"
             cv2.imwrite(
                 str(output_dir / mask_filename),
                 mask_array,

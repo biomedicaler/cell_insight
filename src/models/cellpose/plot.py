@@ -106,7 +106,7 @@ def show_segmentation(fig, img, maski, flowi, channels=[0, 0], file_name=None):
         io.imsave(save_path + "_flows.jpg", flowi)
 
 
-def segmentation(img, maski, flowi, channels=[0, 0], file_name=None):
+def save_segmentation(img, maski, flowi, channels=[0, 0], file_name=None):
     """Plot segmentation results (like on website).
 
     Can save each panel of figure with file_name option. Use channels option if

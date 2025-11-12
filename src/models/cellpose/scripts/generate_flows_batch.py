@@ -535,3 +535,6 @@ def main():
 
 if __name__ == "__main__":
     main()
+    """
+    python scripts/generate_flows_batch.py --input_dir /mnt/disk1/cell_space/dataset/Incucyte_data/cell_1/train/masks --output_dir /mnt/disk1/cell_space/dataset/Incucyte_data/cell_1/train/flows
+    """

@@ -22,7 +22,7 @@ model:
 # 数据路径配置
 data:
   # 基础数据目录
-  data_dir: "/home/zhoucan/data/8-27-dataset/8-27-dataset/cell_3"                         # 基础数据目录，包含train、val、test子目录
+  data_dir: "/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1/train/flows"                         # 基础数据目录，包含train、val、test子目录
   
   # 预分割数据集目录（可选，如果不指定则使用data_dir下的子目录）
   # train_dir: "data/train"                  # 训练数据目录（可选）
@@ -42,7 +42,7 @@ data:
   
   # 标签配置
   label_type: "flow_labels"           # 标签类型："mask"表示传统掩码，"flow_labels"表示包含细胞概率和流场的组合标签
-  label_suffix: "_masks.npy"               # 标签文件后缀（如"_masks.npy"，包含完整文件名）
+  label_suffix: ".npy"               # 标签文件后缀（如"_masks.npy"，包含完整文件名）
   
   # 数据组织结构（使用data_dir配置）：
   # data/
@@ -125,7 +125,7 @@ postprocessing:
   min_size: 15
   stitch_threshold: 0.0
 
-# Pipeline配置
+# # Pipeline配置
 pipeline:
   type: "wandb_cellpose" # 可选: "cellpose" 或 "wandb_cellpose"
   config:
@@ -146,6 +146,6 @@ visualization:
 # WandB配置（当启用可视化时使用）
 wandb:
   project: "cellinsight"
-  name: "cellpose_experiment"
+  name: "cellpose_experiment_1112"
   entity: "crxc"
   tags: ["cellpose"]

@@ -143,7 +143,7 @@ postprocessing:
 
 # Pipeline配置
 pipeline:
-  type: "wandb_cellprob" # 
+  type: "wandb_cellprob"  
   config:
     diameter: 30.0
     flow_threshold: 0.4

@@ -11,7 +11,7 @@ from typing import Dict, Any, Optional
 import wandb
 
 from src.pipeline.wandb_pipeline import WandBPipeline
-from src.visualization.visualization import _generate_sample_visualizations
+from src.visualization.visualization import _generate_sample_visualizations, _generate_sample_visualizations_instance
 from .cellpose_pipeline import CellposePipeline
 from ...models.registry import register_pipeline
 
@@ -79,7 +79,6 @@ class WandBCellposePipeline(WandBPipeline, CellposePipeline):
 
                     # 限制可视化图片数量
                     num_samples = min(max_images, inputs.shape[0])
-                    Lz = inputs.shape[0]
                     for j in range(num_samples):
                         # 输入图像
                         img = inputs[j].cpu().numpy()
@@ -98,23 +97,14 @@ class WandBCellposePipeline(WandBPipeline, CellposePipeline):
 
                         # 预测结果
                         if "pred_masks" in postprocessed:
-                            if Lz > 1:
-                                current_mask = postprocessed["pred_masks"][j]
-                            else:
-                                current_mask = postprocessed["pred_masks"]
-
-                            if isinstance(current_mask, torch.Tensor):
-                                pred = current_mask.cpu().numpy()
-                            else:
-                                pred = current_mask
-
+                            pred = postprocessed["pred_masks"][j].cpu().numpy()
                             if pred.ndim == 3 and pred.shape[0] == 1:
                                 pred = pred[0]
                             predictions.append(pred)
                         else:
                             predictions.append(None)
                     break
-
+        # images->[[CHW], ...], masks->[[HW], ...], predictions->[[HW], ... ]
         return images, masks, predictions
 
     def on_train_step_visualization(
@@ -147,7 +137,7 @@ class WandBCellposePipeline(WandBPipeline, CellposePipeline):
         )
 
         # 生成可视化
-        train_visualizations = _generate_sample_visualizations(
+        train_visualizations = _generate_sample_visualizations_instance(
             train_images,
             train_masks,
             train_predictions,
@@ -157,7 +147,7 @@ class WandBCellposePipeline(WandBPipeline, CellposePipeline):
             self.get_global_step(),
         )
 
-        val_visualizations = _generate_sample_visualizations(
+        val_visualizations = _generate_sample_visualizations_instance(
             val_images,
             val_masks,
             val_predictions,
@@ -166,7 +156,7 @@ class WandBCellposePipeline(WandBPipeline, CellposePipeline):
             self.epoch,
             self.get_global_step(),
         )
-        test_visualizations = _generate_sample_visualizations(
+        test_visualizations = _generate_sample_visualizations_instance(
             test_images,
             test_masks,
             test_predictions,
@@ -204,7 +194,7 @@ class WandBCellposePipeline(WandBPipeline, CellposePipeline):
         )
 
         # 生成可视化
-        val_visualizations = _generate_sample_visualizations(
+        val_visualizations = _generate_sample_visualizations_instance(
             val_images,
             val_masks,
             val_predictions,
@@ -237,7 +227,7 @@ class WandBCellposePipeline(WandBPipeline, CellposePipeline):
         )
 
         # 生成可视化
-        test_visualizations = _generate_sample_visualizations(
+        test_visualizations = _generate_sample_visualizations_instance(
             test_images,
             test_masks,
             test_predictions,
