@@ -292,7 +292,6 @@ def run_net_tiled(
     )
 
     ya = None
-    nout, ly, lx = None, None
 
     for k in ziterator:
         inds = np.arange(k, min(Lz, k + 1))
@@ -306,11 +305,9 @@ def run_net_tiled(
         # 运行网络
         for j in range(0, IMGa.shape[0], batch_size):
             bslc = slice(j, min(j + batch_size, IMGa.shape[0]))
-            ya0 = _forward(net, IMGa[bslc])
+            ya0 = _forward(net, IMGa[bslc])      # [B,C,H,W}
             if ya is None:
                 nout = ya0.shape[1]
-                ly = ya0.shape[2]
-                lx = ya0.shape[3]
                 ya = np.zeros((tiles.shape[0], nout, ly, lx), "float32")
 
             for i, b in enumerate(inds):

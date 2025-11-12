@@ -128,13 +128,16 @@ class CellposePipeline(BasePipeline):
     def _compute_masks(self, shape, dP, cellprob, flow_threshold=0.4, cellprob_threshold=0.0,
                        min_size=15, max_size_fraction=0.4, niter=None,
                        do_3D=False, stitch_threshold=0.0):
-        """ compute masks from flows and cell probability """
+        """ compute masks from flows and cell probability
+        dP:[2,Lz,Ly,Lx]
+        cellprob:[Lz,Ly,Lx]
+        """
         changed_device_from = None
         if self.device.type == "mps" and do_3D:
             models_logger.warning("MPS does not support 3D post-processing, switching to CPU")
             self.device = torch.device("cpu")
             changed_device_from = "mps"
-        
+        # B,H,W,C 检查输入的shape
         Lz, Ly, Lx = shape[:3]
         tic = time.time()
         if do_3D:
@@ -242,23 +245,21 @@ class CellposePipeline(BasePipeline):
         """后处理Cellpose预测结果
 
         Args:
-            predictions: 模型预测结果 [B, 3, H, W]
+            predictions: 模型预测结果 [B, 3, H, W], tensor
 
         Returns:
             Dict[str, Any]: 后处理后的结果
         """
         # 分离预测结果
-
-        cell_prob = predictions[:, 2:3]
-        dP = predictions[:, 0:2]
-        flow_y = predictions[:, 0:1]
-        flow_x = predictions[:, 1:2]
+        predictions = predictions.detach().cpu().to(torch.float32).numpy()
+        cell_prob = predictions[:, 2:3].squeeze(axis=1)
+        dP = predictions[:, 0:2].transpose((1, 0, 2, 3))
+        flow_y = predictions[:, 0:1].squeeze(axis=1)
+        flow_x = predictions[:, 1:2].squeeze(axis=1)
 
         # 二值化细胞概率
-        binary_mask = (cell_prob > self.cellprob_threshold).float()
-
-        niter_scale = 1 
-        masks = self._compute_masks(predictions.permute(0, 2, 3, 1).shape, dP, cell_prob, flow_threshold=self.flow_threshold,
+        binary_mask = (cell_prob > self.cellprob_threshold).astype(float)
+        masks = self._compute_masks(cell_prob.shape, dP, cell_prob, flow_threshold=self.flow_threshold,
                         cellprob_threshold=self.cellprob_threshold, min_size=self.min_size,
                     max_size_fraction=self.max_size_fraction, niter=self.niter,
                     stitch_threshold=self.stitch_threshold, do_3D=self.do_3D)
@@ -270,11 +271,12 @@ class CellposePipeline(BasePipeline):
             "flow_x": flow_x,
             "cellprob_threshold": self.cellprob_threshold,
             "flow_threshold": self.flow_threshold,
-            "masks": masks,
+            "pred_masks": masks,
+            # "pred_masks": [masks, [plot.dx_to_circ(dP), dP, cell_prob]],
         }
 
     def inference_dataset(self, dataset_name: str, data_loader, output_dir):
-        """对指定数据集进行推理（Cellprose特定实现）
+        """对指定数据集进行推理（Cellpose特定实现）
 
         Args:
             dataset_name: 数据集名称 ("train", "val", "test")
@@ -316,7 +318,7 @@ class CellposePipeline(BasePipeline):
 
         Args:
             batch: 原始批次数据
-            predictions: 模型预测结果
+            predictions: 模型预测结果[B,H,W,C], ndarray
             output_dir: 输出目录
             batch_idx: 批次索引
         """
@@ -332,23 +334,30 @@ class CellposePipeline(BasePipeline):
         if not image_paths:
             self.logger.warning(f"批次 {batch_idx} 没有图像路径信息")
             return
-        predictions = predictions.transpose(0, 3, 1, 2)
-        cell_prob = predictions[:, 0:1]
-        dP = predictions[:, 1:3]
-        niter_scale = 1 
-        masks = self._compute_masks(predictions.shape, dP, cell_prob, flow_threshold=self.flow_threshold,
+
+        cell_prob = predictions[:, :, :, 2:3].squeeze(axis=3)
+        dP = predictions[:, :, :, 0:2].transpose((3, 0, 1, 2))
+        masks = self._compute_masks(cell_prob.shape, dP, cell_prob, flow_threshold=self.flow_threshold,
                         cellprob_threshold=self.cellprob_threshold, min_size=self.min_size,
                     max_size_fraction=self.max_size_fraction, niter=self.niter,
                     stitch_threshold=self.stitch_threshold, do_3D=self.do_3D)
-
+        Lz = predictions.shape[0]
         # 只保存masks
         for i, image_path in enumerate(image_paths):
             # 获取原图文件名（不含扩展名）
             original_name = Path(image_path).stem
-            if isinstance(masks, torch.Tensor):
-                mask_array = masks[i].cpu().numpy()
+            if Lz > 1:
+                # Lz > 1, masks 是 (Lz, Ly, Lx), 正常索引
+                current_mask = masks[i]
             else:
-                mask_array = masks[i]
+                # Lz == 1, masks 是 (Ly, Lx), 直接使用
+                current_mask = masks
+
+                # 现在 current_mask 是 (Ly, Lx)
+            if isinstance(current_mask, torch.Tensor):
+                mask_array = current_mask.cpu().numpy()
+            else:
+                mask_array = current_mask
 
             # 处理维度
             if mask_array.ndim == 3 and mask_array.shape[0] == 1:
