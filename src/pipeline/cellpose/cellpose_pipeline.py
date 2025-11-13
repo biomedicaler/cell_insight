@@ -8,6 +8,7 @@ import torch.nn as nn
 import numpy as np
 from typing import Dict, Any, Optional
 from tqdm import trange
+import time
 
 from src.models.cellpose import dynamics, utils, plot
 from src.utils import net_utils
@@ -133,10 +134,7 @@ class CellposePipeline(BasePipeline):
         cellprob:[Lz,Ly,Lx]
         """
         changed_device_from = None
-        if self.device.type == "mps" and do_3D:
-            models_logger.warning("MPS does not support 3D post-processing, switching to CPU")
-            self.device = torch.device("cpu")
-            changed_device_from = "mps"
+        
         # B,H,W,C 检查输入的shape
         Lz, Ly, Lx = shape[:3]
         tic = time.time()
@@ -152,7 +150,7 @@ class CellposePipeline(BasePipeline):
             nimg = shape[0]
             Ly0, Lx0 = cellprob[0].shape 
             resize = None if Ly0==Ly and Lx0==Lx else [Ly, Lx]
-            tqdm_out = utils.TqdmToLogger(models_logger, level=logging.INFO)
+            tqdm_out = utils.TqdmToLogger(logger, level=logging.INFO)
             iterator = trange(nimg, file=tqdm_out,
                             mininterval=30) if nimg > 1 else range(nimg)
             for i in iterator:
@@ -169,24 +167,21 @@ class CellposePipeline(BasePipeline):
                 masks[i] = outputs
 
             if stitch_threshold > 0 and nimg > 1:
-                models_logger.info(
+                logger.info(
                     f"stitching {nimg} planes using stitch_threshold={stitch_threshold:0.3f} to make 3D masks"
                 )
                 masks = utils.stitch3D(masks, stitch_threshold=stitch_threshold)
                 masks = utils.fill_holes_and_remove_small_masks(
                     masks, min_size=min_size)
             elif nimg > 1:
-                models_logger.warning(
+                logger.warning(
                     "3D stack used, but stitch_threshold=0 and do_3D=False, so masks are made per plane only"
                 )
 
         flow_time = time.time() - tic
         if shape[0] > 1:
-            models_logger.info("masks created in %2.2fs" % (flow_time))
+            logger.info("masks created in %2.2fs" % (flow_time))
         
-        if changed_device_from is not None:
-            models_logger.info("switching back to device %s" % self.device)
-            self.device = torch.device(changed_device_from)
         return masks
 
     def _normalize_image(self, image: torch.Tensor) -> torch.Tensor:

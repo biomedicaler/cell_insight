@@ -34,7 +34,7 @@ def _extend_centers_gpu(neighbors, meds, isneighbor, shape, n_iter=200,
         torch.Tensor: Generated flows.
 
     """
-    if torch.prod(torch.tensor(shape)) > 4e7 or device.type == "mps":
+    if torch.prod(torch.tensor(shape)) > 4e7:
         T = torch.zeros(shape, dtype=torch.float, device=device)
     else:
         T = torch.zeros(shape, dtype=torch.double, device=device)
@@ -416,7 +416,7 @@ def remove_bad_flow_masks(masks, flows, threshold=0.4, device=torch.device("cpu"
             0=NO masks; 1,2,...=mask labels, size [Ly x Lx] or [Lz x Ly x Lx].
     """
     device0 = device
-    if masks.size > 10000 * 10000 and (device is not None and device.type == "cuda"):
+    if masks.size > 10000 * 10000 and (device is not None and device == "cuda"):
 
         major_version, minor_version = torch.__version__.split(".")[:2]
         torch.cuda.empty_cache()
@@ -660,8 +660,6 @@ def compute_masks(dP, cellprob, p=None, niter=200, cellprob_threshold=0.0,
         else:
             p_final = p_final.int()
         # calculate masks
-        if device.type == "mps":
-            p_final = p_final.to(torch.device("cpu"))
         mask = get_masks_torch(p_final, inds, dP.shape[1:], 
                                max_size_fraction=max_size_fraction)
         del p_final

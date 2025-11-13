@@ -2,7 +2,7 @@
 """
 通用模型训练脚本
 轻量级训练协调器，具体训练逻辑交给Pipeline处理
-
+--checkpoint_save_dir /mnt/disk1/cell_space/dataset/Incucyte_data/cell_1/checkpoints
 使用示例:
     # 基本训练
     python train_models.py --models cellprob unet --epochs 50

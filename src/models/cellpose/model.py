@@ -35,7 +35,7 @@ class CellposeModel(BaseModel):
         super().__init__(config)
 
         # 从配置中获取参数
-        self.pretrained_model = config.get("pretrained_model", "cpsam")
+        self.pretrained_model = config.get("pretrained_model", None)
         self.diam_mean = config.get("diam_mean", 30.0)
         device_str = config.get(
             "device", "cuda" if torch.cuda.is_available() else "cpu"
@@ -44,13 +44,22 @@ class CellposeModel(BaseModel):
         self.use_bfloat16 = config.get("use_bfloat16", True)
 
         # TransformerMP 模型参数
-        self.backbone = config.get("backbone", "vit_b")
+        self.backbone = config.get("backbone", "vit_l")
         self.patch_size = config.get("patch_size", 8)
         self.bsize = config.get("bsize", 256)
         self.rdrop = config.get("rdrop", 0.4)
 
         # 初始化模型
         self._build_model()
+
+        # 加载预训练权重（如果指定）
+        if self.pretrained_model:
+            if os.path.exists(self.pretrained_model):
+                self.load_model(self.pretrained_model)
+            else:
+                print(f"⚠️ 'pretrained_model' 路径未找到: {self.pretrained_model}。模型将使用随机权重。")
+        else:
+            print("⚠️ 未在配置中指定 'pretrained_model'。模型将使用随机权重。")
 
     def _load_config(self) -> dict:
         """从配置文件加载配置

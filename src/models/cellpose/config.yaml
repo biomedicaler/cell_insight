@@ -10,11 +10,11 @@
 # 模型配置
 model:
   name: "CellposeModel"
-  pretrained_model: "cpsam"
+  pretrained_model: "/home/wsy_cellspace/data/cpsam"
   diam_mean: 30.0
   device: "cuda"
   use_bfloat16: true
-  backbone: "vit_b"
+  backbone: "vit_l"
   patch_size: 8
   bsize: 256
   rdrop: 0.4
@@ -88,7 +88,7 @@ transform:
 training:
   learning_rate: 0.0001  # 降低学习率
   weight_decay: 0.0001
-  batch_size: 8
+  batch_size: 1
   epochs: 100
   device: "cuda"
   optimizer:
