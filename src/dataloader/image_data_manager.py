@@ -158,7 +158,7 @@ class ImageDataManager(BaseDataManager):
         self.label_type = data_config.get("label_type", "mask")
 
         # 数据加载器配置
-        self.loader_config = config.get("loader", {})
+        self.loader_config = config.get("training", {})
         self.batch_size = self.loader_config.get("batch_size", 8)
         self.num_workers = self.loader_config.get("num_workers", 4)
         self.shuffle = self.loader_config.get("shuffle", True)

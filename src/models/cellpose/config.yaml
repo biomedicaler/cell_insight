@@ -146,6 +146,6 @@ visualization:
 # WandB配置（当启用可视化时使用）
 wandb:
   project: "cellinsight"
-  name: "cellpose_experiment_1112"
+  name: "cellpose_experiment_1113"
   entity: "crxc"
   tags: ["cellpose"]

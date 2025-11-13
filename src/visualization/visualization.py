@@ -456,9 +456,9 @@ def _generate_sample_visualizations_instance(
     生成样本可视化，专注于细胞概率预测
 
     Args:
-        images: 图像列表，每个图像可以是numpy数组或tensor   [[C, H, W], ...]
-        masks: 掩码列表，每个掩码可以是numpy数组或tensor    [[H, W], ...]
-        predictions: 预测结果列表，每个预测结果可以是numpy数组或tensor  [[H, W], ...]
+        images: 图像列表，每个图像可以是numpy数组或tensor  [[H, W], ...] (已确认)
+        masks: 掩码列表，每个掩码可以是numpy数组或tensor   [[H, W], ...] (已确认)
+        predictions: 预测结果列表，每个预测结果可以是numpy数组或tensor  [[H, W], ...] (已确认)
         data_type: 数据类型（"Train" 或 "Test"）
         max_samples: 最大样本数量
         epoch: 当前epoch
@@ -468,8 +468,6 @@ def _generate_sample_visualizations_instance(
         visualization_images: 可视化图像列表
     """
     visualization_images = []
-
-    # 限制样本数量
     num_samples = min(max_samples, len(images))
 
     for i in range(num_samples):
@@ -477,17 +475,15 @@ def _generate_sample_visualizations_instance(
         gt_mask = masks[i] if i < len(masks) else None
         pred_result = predictions[i] if i < len(predictions) else None
 
-        # 转换为numpy数组
         if isinstance(img, torch.Tensor):
             img = img.detach().cpu().numpy()
         if isinstance(gt_mask, torch.Tensor):
             gt_mask = gt_mask.detach().cpu().numpy()
         if isinstance(pred_result, torch.Tensor):
             pred_result = pred_result.detach().cpu().numpy()
+        
+        img_display = img
 
-        img_display = np.transpose(img, (1, 2, 0))
-
-        # 处理掩码维度
         if gt_mask is not None and gt_mask.ndim == 3:
             gt_mask = gt_mask[0] if gt_mask.shape[0] == 1 else gt_mask
 
@@ -496,6 +492,19 @@ def _generate_sample_visualizations_instance(
             instance_mask = pred_result
         else:
             instance_mask = None
+
+        if img_display.ndim == 2:
+            img_display = np.stack([img_display] * 3, axis=-1)
+        elif img_display.ndim == 3 and img_display.shape[2] == 1:
+             img_display = np.concatenate([img_display] * 3, axis=-1)
+
+        gt_mask_int = None
+        if gt_mask is not None:
+            gt_mask_int = gt_mask.astype(int)
+
+        instance_mask_int = None
+        if instance_mask is not None:
+            instance_mask_int = instance_mask.astype(int)
 
         # 创建可视化 - 4行4列布局
         fig, axes = plt.subplots(2, 3, figsize=(10, 15))
@@ -508,8 +517,8 @@ def _generate_sample_visualizations_instance(
         axes[0, 0].set_title(f"{data_type} Image (Sample {i+1})")
         axes[0, 0].axis("off")
 
-        if gt_mask is not None:
-            gt_overlay = label2rgb(gt_mask, bg_label=0, kind='auto')
+        if gt_mask_int is not None:
+            gt_overlay = label2rgb(gt_mask_int, image=img_display, bg_label=0, kind='overlay')
             axes[0, 1].imshow(gt_overlay)
             axes[0, 1].set_title(f"GT Mask (Overlay)")
         else:
@@ -517,10 +526,10 @@ def _generate_sample_visualizations_instance(
             axes[0, 1].set_title(f"GT Mask (Overlay)")
         axes[0, 1].axis("off")
 
-        if gt_mask is not None:
+        if gt_mask_int is not None:
             try:
-                gt_outlines = utils.masks_to_outlines(gt_mask)
-                gt_boundary_img = img_display_norm.copy()
+                gt_outlines = utils.masks_to_outlines(gt_mask_int)
+                gt_boundary_img = img_display.copy()
                 gt_boundary_img[gt_outlines > 0] = [1.0, 0.0, 0.0]
                 axes[0, 2].imshow(gt_boundary_img)
                 axes[0, 2].set_title(f"GT Boundaries (Red)")
@@ -532,8 +541,8 @@ def _generate_sample_visualizations_instance(
             axes[0, 2].set_title(f"GT Boundaries (Red)")
         axes[0, 2].axis("off")
 
-        if instance_mask is not None:
-            pred_overlay = label2rgb(instance_mask, bg_label=0, kind='auto')
+        if instance_mask_int is not None:
+            pred_overlay = label2rgb(instance_mask_int, image=img_display, bg_label=0, kind='overlay')
             axes[1, 0].imshow(pred_overlay)
             axes[1, 0].set_title(f"Pred Mask (Overlay)")
         else:
@@ -541,13 +550,10 @@ def _generate_sample_visualizations_instance(
             axes[1, 0].set_title(f"Pred Mask (Overlay)")
         axes[1, 0].axis("off")
 
-        # --- (1, 1) Pred Boundaries on Image ---
-        if instance_mask is not None:
+        if instance_mask_int is not None:
             try:
-                # 假设 utils.masks_to_outlines 存在
-                pred_outlines = utils.masks_to_outlines(instance_mask)
-                pred_boundary_img = img_display_norm.copy()
-                # Pred 轮廓设为 绿色 [R, G, B]
+                pred_outlines = utils.masks_to_outlines(instance_mask_int)
+                pred_boundary_img = img_display.copy()
                 pred_boundary_img[pred_outlines > 0] = [0.0, 1.0, 0.0]
                 axes[1, 1].imshow(pred_boundary_img)
                 axes[1, 1].set_title(f"Pred Boundaries (Green)")
@@ -559,21 +565,14 @@ def _generate_sample_visualizations_instance(
             axes[1, 1].set_title(f"Pred Boundaries (Green)")
         axes[1, 1].axis("off")
 
-        # --- (1, 2) Comparison (GT vs Pred Boundaries) ---
-        # "和mask的boundary重叠显示"
-        if gt_mask is not None and instance_mask is not None:
+        if gt_mask_int is not None and instance_mask_int is not None:
             try:
-                gt_outlines = utils.masks_to_outlines(gt_mask)
-                pred_outlines = utils.masks_to_outlines(instance_mask)
-                
-                comparison_img = img_display_norm.copy()
-                
-                # GT = 红色 [1, 0, 0]
+                gt_outlines = utils.masks_to_outlines(gt_mask_int)
+                pred_outlines = utils.masks_to_outlines(instance_mask_int)
+                comparison_img = img_display.copy()
                 comparison_img[gt_outlines > 0] = [1.0, 0.0, 0.0]
-                # Pred = 绿色 [0, 1, 0]
                 comparison_img[pred_outlines > 0] = [0.0, 1.0, 0.0]
                 
-                # 重叠 (TP) = 黄色 [1, 1, 0]
                 overlap = np.logical_and(gt_outlines > 0, pred_outlines > 0)
                 comparison_img[overlap] = [1.0, 1.0, 0.0]
                 

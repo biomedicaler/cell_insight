@@ -70,7 +70,6 @@ class WandBCellposePipeline(WandBPipeline, CellposePipeline):
                     processed_data = self.prepare_data(batch)
                     inputs = processed_data["input"].to(self.device)
                     targets = processed_data["targets"]
-
                     # 模型推理
                     predictions_raw = self.model(inputs)
 
@@ -97,14 +96,14 @@ class WandBCellposePipeline(WandBPipeline, CellposePipeline):
 
                         # 预测结果
                         if "pred_masks" in postprocessed:
-                            pred = postprocessed["pred_masks"][j].cpu().numpy()
+                            pred = postprocessed["pred_masks"][j]
                             if pred.ndim == 3 and pred.shape[0] == 1:
                                 pred = pred[0]
                             predictions.append(pred)
                         else:
                             predictions.append(None)
                     break
-        # images->[[CHW], ...], masks->[[HW], ...], predictions->[[HW], ... ]
+        # images->[[HW], ...], masks->[[HW], ...], predictions->[[HW], ... ]
         return images, masks, predictions
 
     def on_train_step_visualization(

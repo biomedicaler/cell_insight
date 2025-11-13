@@ -101,7 +101,7 @@ class TransformerMP(nn.Module):
         x = F.conv_transpose2d(x, self.W2, stride=self.ps, padding=0)
         return x, torch.randn((x.shape[0], 256), device=x.device)
 
-    def load_model(self, fname, multigpu=True, strict=True):
+    def load_model(self, fname, multigpu=True, strict=False):
         """
         加载预训练模型
 
