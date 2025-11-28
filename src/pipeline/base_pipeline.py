@@ -47,7 +47,7 @@ class BasePipeline(ABC):
         self.checkpoint_manager = None
         self.data_manager = None
         self.device = config.get(
-            "device", "cuda" if torch.cuda.is_available() else "cpu"
+            "device", torch.device("cuda" if torch.cuda.is_available() else "cpu")
         )
 
         # 创建logger，使用具体的子类名

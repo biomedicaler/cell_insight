@@ -24,7 +24,7 @@ class TransformerMP(nn.Module):
     4. 输出：3通道（细胞概率 + 流场）
     """
 
-    def __init__(self, backbone="vit_b", ps=8, bsize=256, rdrop=0.4):
+    def __init__(self, backbone="vit_l", ps=8, bsize=256, rdrop=0.4):
         super(TransformerMP, self).__init__()
         # checkpoint = "/home/zhoucan/.cellpose/models/sam_vit_b_01ec64.pth"
         checkpoint = None

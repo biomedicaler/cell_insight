@@ -10,7 +10,7 @@
 # 模型配置
 model:
   name: "CellposeModel"
-  pretrained_model: "C:\\Users\\CellS\\wsy_py\\test\\weights\\cpsam"
+  pretrained_model: "/home/wsy_cellspace/data/cpsam"
   diam_mean: 30.0
   device: "cuda"
   use_bfloat16: true
@@ -22,7 +22,7 @@ model:
 # 数据路径配置
 data:
   # 基础数据目录
-  data_dir: "C:\\Users\\CellS\\Desktop\\PET\\incucyte1120\\cell1"                         # 基础数据目录，包含train、val、test子目录
+  data_dir: "/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1"                         # 基础数据目录，包含train、val、test子目录
   
   # 预分割数据集目录（可选，如果不指定则使用data_dir下的子目录）
   # train_dir: "data/train"                  # 训练数据目录（可选）
