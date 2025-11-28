@@ -188,12 +188,13 @@ class CellposePipeline(BasePipeline):
         """Cellpose图像标准化"""
         # 将Tensor转换为NumPy进行标准化，然后转回Tensor
         image_np = image.detach().cpu().numpy()
-        normalized_np = normalize_img(image_np, normalize=True, axis=0)
-
-        # 将1通道图像转换为3通道（Cellpose期望3通道输入）
-        if normalized_np.shape[1] == 1:  # [B, 1, H, W]
-            # 复制单通道到3个通道
-            normalized_np = np.repeat(normalized_np, 3, axis=1)  # [B, 3, H, W]
+        normalized_np = np.zeros_like(image_np)
+        
+        for i in range(image_np.shape[0]):
+            img_i = image_np[i]
+            
+            # 函数内部会将 [C, H, W] 转为 [H, W, C]，然后对每个通道分别计算 1%-99% 分位数进行归一化
+            normalized_np[i] = normalize_img(img_i, normalize=True, axis=0)
 
         return torch.from_numpy(normalized_np).to(image.device)
 
