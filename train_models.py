@@ -478,7 +478,7 @@ def main():
     parser.add_argument(
         "--models",
         nargs="+",
-        default=["unet", "deeplab", "cellprob"],
+        default=['cellpose'],
         help="要训练的模型列表，按顺序执行",
     )
     parser.add_argument("--list-models", action="store_true", help="列出所有可用的模型")
@@ -491,7 +491,7 @@ def main():
     parser.add_argument(
         "--data_dir",
         type=str,
-        default="/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1",
+        default="C:\\Users\\CellS\\Desktop\\PET\\incucyte1120\\cell1",
         help="数据目录（智能模式：如果配置中未指定则使用此路径）",
     )
     parser.add_argument(
@@ -503,13 +503,13 @@ def main():
     parser.add_argument(
         "--output_dir",
         type=str,
-        default="/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1/inference_results",
+        default="C:\\Users\\CellS\\Desktop\\PET\\incucyte1120\\cell1\\inference_results",
         help="输出目录（推理配置中output_dir的父目录，会为每个模型创建子目录）",
     )
 
     # 训练参数
     parser.add_argument(
-        "--epochs", type=int, default=200, help="训练轮数（覆盖配置文件设置）"
+        "--epochs", type=int, default=1, help="训练轮数（覆盖配置文件设置）"
     )
     parser.add_argument(
         "--learning_rate", type=float, default=None, help="学习率（覆盖配置文件设置）"
@@ -571,7 +571,7 @@ def main():
     parser.add_argument(
         "--seed",
         type=int,
-        default=1008611,
+        default=1314,
         help="随机种子（覆盖配置文件设置，用于可复现的训练）",
     )
 

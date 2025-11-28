@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple, Union
 from torch.utils.data import Dataset
 import cv2
+from ..utils.transforms import random_rotate_and_resize, normalize_img
 from PIL import Image
 import logging
 import random
@@ -25,8 +26,8 @@ class ImageDataset(Dataset):
         data_dir: Union[str, Path],
         image_extensions: List[str] = [".jpg", ".jpeg", ".png", ".tiff", ".tif"],
         label_dir: Optional[Union[str, Path]] = None,
-        label_suffix: str = "_masks",
-        label_type: str = "mask",  # "mask" 或 "flow_labels"
+        label_suffix: str = ".npy",
+        label_type: str = "flow_labels",  # "mask" 或 "flow_labels"
         transform_config: Optional[Dict[str, Any]] = None,
         is_training: bool = True,  # 是否为训练模式，训练时应用数据增强，推理时不应用
         seed: Optional[int] = None,  # 随机种子，用于可复现的数据增强
@@ -163,8 +164,6 @@ class ImageDataset(Dataset):
         idx: int = 0,
     ) -> Tuple[np.ndarray, np.ndarray]:
         """应用数据变换"""
-        from ..utils.transforms import random_rotate_and_resize
-
         target_size = self.transform_config.get("target_size", (256, 256))
         if isinstance(target_size, int):
             target_size = (target_size, target_size)
@@ -274,7 +273,7 @@ class ImageDataset(Dataset):
             image = cv2.cvtColor(image, cv2.COLOR_GRAY2RGB)
 
         image = image.astype(np.float32)
-
+        image = normalize_img(image, axis=-1)
         # 加载标签
         label_path = self._get_label_path(image_path)
         if label_path is None:

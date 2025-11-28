@@ -12,7 +12,6 @@ import time
 
 from src.models.cellpose import dynamics, utils, plot
 from src.utils import net_utils
-from src.utils.transforms import normalize_img
 from ..base_pipeline import BasePipeline
 from ...models.registry import register_pipeline
 import logging
@@ -185,17 +184,8 @@ class CellposePipeline(BasePipeline):
         return masks
 
     def _normalize_image(self, image: torch.Tensor) -> torch.Tensor:
-        """Cellpose图像标准化"""
-        # 将Tensor转换为NumPy进行标准化，然后转回Tensor
-        image_np = image.detach().cpu().numpy()
-        normalized_np = normalize_img(image_np, normalize=True, axis=0)
-
-        # 将1通道图像转换为3通道（Cellpose期望3通道输入）
-        if normalized_np.shape[1] == 1:  # [B, 1, H, W]
-            # 复制单通道到3个通道
-            normalized_np = np.repeat(normalized_np, 3, axis=1)  # [B, 3, H, W]
-
-        return torch.from_numpy(normalized_np).to(image.device)
+        
+        return image
 
     def compute_loss(
         self, predictions: torch.Tensor, targets: Dict[str, torch.Tensor]
@@ -255,17 +245,17 @@ class CellposePipeline(BasePipeline):
                         cellprob_threshold=self.cellprob_threshold, min_size=self.min_size,
                     max_size_fraction=self.max_size_fraction, niter=self.niter,
                     stitch_threshold=self.stitch_threshold, do_3D=self.do_3D)
-        
-        return {
+        results = {
             "cell_probability": cell_prob,
             "binary_mask": binary_mask,
             "flow_y": flow_y,
             "flow_x": flow_x,
             "cellprob_threshold": self.cellprob_threshold,
             "flow_threshold": self.flow_threshold,
-            "pred_masks": masks,                       
+            "pred_masks": masks,
             # "pred_masks": [masks, [plot.dx_to_circ(dP), dP, cell_prob]],     # masks [B,H,W], dP [2,B,H,W], cell_prob [B,H,W], plot.dx_to_circ(dP) [B, H, W, 3]
         }
+        return results
 
     def inference_dataset(self, dataset_name: str, data_loader, output_dir):
         """对指定数据集进行推理（Cellpose特定实现）
@@ -357,47 +347,47 @@ class CellposePipeline(BasePipeline):
 
             self.logger.info(f"已保存mask: {mask_filename}")
 
-        def validate_epoch(self, val_loader) -> Dict[str, float]:
-            """
-            重写 validate_epoch 以阻止 MetricPipeline 的二值分割指标运行。
+    def validate_epoch(self, val_loader) -> Dict[str, float]:
+        """
+        重写 validate_epoch 以阻止 MetricPipeline 的二值分割指标运行。
 
-            这个实现只计算真实的平均损失值 (loss)，
-            并将所有其他（不适用于实例分割的）指标置为 0.0。
+        这个实现只计算真实的平均损失值 (loss)，
+        并将所有其他（不适用于实例分割的）指标置为 0.0。
 
-            Args:
-                val_loader: 验证数据加载器
+        Args:
+            val_loader: 验证数据加载器
 
-            Returns:
-                Dict[str, float]: 验证指标字典
-            """
-            self.model.eval()
-            total_loss = 0.0
-            num_batches = 0
+        Returns:
+            Dict[str, float]: 验证指标字典
+        """
+        self.model.eval()
+        total_loss = 0.0
+        num_batches = 0
 
-            with torch.no_grad():
-                for i, batch in enumerate(val_loader):
-                    try:
-                        processed_data = self.prepare_data(batch)
-                        inputs = processed_data["input"].to(self.device)
-                        targets = processed_data["targets"]
-                        predictions = self.model(inputs)
+        with torch.no_grad():
+            for i, batch in enumerate(val_loader):
+                try:
+                    processed_data = self.prepare_data(batch)
+                    inputs = processed_data["input"].to(self.device)
+                    targets = processed_data["targets"]
+                    predictions = self.model(inputs)
 
-                        # 计算损失
-                        loss = self.compute_loss(predictions, targets)
-                        total_loss += loss.item()
-                        num_batches += 1
-                    except Exception as e:
-                        self.logger.warning(f"验证批次 {i} 失败: {e}")
-                        pass
+                    # 计算损失
+                    loss = self.compute_loss(predictions, targets)
+                    total_loss += loss.item()
+                    num_batches += 1
+                except Exception as e:
+                    self.logger.warning(f"验证批次 {i} 失败: {e}")
+                    pass
 
-            # 计算平均损失
-            avg_loss = total_loss / num_batches if num_batches > 0 else 0.0
-            return {
-                "loss": avg_loss,
-                "dice": 0.0,
-                "iou": 0.0,
-                "precision": 0.0,
-                "recall": 0.0,
-                "specificity": 0.0,
-                "hausdorff": 0.0,
-            }
+        # 计算平均损失
+        avg_loss = total_loss / num_batches if num_batches > 0 else 0.0
+        return {
+            "loss": avg_loss,
+            "dice": 0.0,
+            "iou": 0.0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "specificity": 0.0,
+            "hausdorff": 0.0,
+        }

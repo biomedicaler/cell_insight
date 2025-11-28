@@ -10,7 +10,7 @@
 # 模型配置
 model:
   name: "CellposeModel"
-  pretrained_model: "/home/wsy_cellspace/data/cpsam"
+  pretrained_model: "C:\\Users\\CellS\\wsy_py\\test\\weights\\cpsam"
   diam_mean: 30.0
   device: "cuda"
   use_bfloat16: true
@@ -22,7 +22,7 @@ model:
 # 数据路径配置
 data:
   # 基础数据目录
-  data_dir: "/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1/train/flows"                         # 基础数据目录，包含train、val、test子目录
+  data_dir: "C:\\Users\\CellS\\Desktop\\PET\\incucyte1120\\cell1"                         # 基础数据目录，包含train、val、test子目录
   
   # 预分割数据集目录（可选，如果不指定则使用data_dir下的子目录）
   # train_dir: "data/train"                  # 训练数据目录（可选）
@@ -89,7 +89,7 @@ training:
   learning_rate: 0.0001  # 降低学习率
   weight_decay: 0.0001
   batch_size: 1
-  epochs: 100
+  epochs: 5
   device: "cuda"
   optimizer:
     type: "adam"
@@ -107,7 +107,7 @@ lr_scheduler:
 
 # 检查点配置
 checkpoint:
-  enabled: true
+  enabled: false
   save_frequency: 10
   save_best: true
   monitor: "val_loss"
@@ -127,7 +127,7 @@ postprocessing:
 
 # # Pipeline配置
 pipeline:
-  type: "wandb_cellpose" # 可选: "cellpose" 或 "wandb_cellpose"
+  type: "cellpose" # 可选: "cellpose" 或 "wandb_cellpose"
   config:
     diameter: 30.0
     flow_threshold: 0.4
@@ -136,7 +136,7 @@ pipeline:
 
 # 可视化配置（可选）
 visualization:
-  enabled: true
+  enabled: false
   type: "wandb"
   log_frequency: 1
   log_images: true
@@ -149,3 +149,10 @@ wandb:
   name: "cellpose_experiment_1113"
   entity: "crxc"
   tags: ["cellpose"]
+
+inference:
+  output_dir: "/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1/inference_results/cellprob"  # 推理结果输出目录
+  datasets: # 指定要对哪些数据集进行推理
+    train: false   # 对训练集进行推理
+    val: false     # 对验证集进行推理
+    test: false    # 对测试集进行推理

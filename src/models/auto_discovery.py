@@ -141,7 +141,8 @@ def validate_model_structure() -> Dict[str, Any]:
             # 计算相对于项目根目录的模块路径
             project_root = Path(__file__).parent.parent.parent
             module_path = model_file.relative_to(project_root)
-            module_name = str(module_path).replace("/", ".").replace(".py", "")
+            module_parts = list(module_path.parts)
+            module_name = ".".join(module_parts).replace(".py", "")
 
             importlib.import_module(module_name)
             results["valid_models"].append(model_name)

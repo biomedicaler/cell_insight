@@ -154,8 +154,8 @@ class ImageDataManager(BaseDataManager):
                 "extensions", [".jpg", ".jpeg", ".png", ".tiff", ".tif"]
             ),
         )
-        self.label_suffix = data_config.get("label_suffix", "_mask")
-        self.label_type = data_config.get("label_type", "mask")
+        self.label_suffix = data_config.get("label_suffix", ".npy")
+        self.label_type = data_config.get("label_type", "flow_labels")
 
         # 数据加载器配置
         self.loader_config = config.get("training", {})
