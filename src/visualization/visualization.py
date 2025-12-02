@@ -8,8 +8,9 @@ import torch
 import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.colors as mcolors
-from skimage.color import label2rgb
+from skimage.color import label2rgb, hsv2rgb
 import wandb
+from skimage.segmentation import find_boundaries
 from typing import Dict, Any
 
 from src.utils import utils
@@ -449,150 +450,166 @@ def _generate_sample_visualizations(
     return visualization_images
 
 
+def robust_normalize(img):
+    img = img.astype(np.float32)
+    if img.ndim == 3:
+        img_intensity = np.mean(img, axis=2)
+    else:
+        img_intensity = img
+    low = np.percentile(img_intensity, 1)
+    high = np.percentile(img_intensity, 99)
+    if high - low > 1e-5:
+        img = (img - low) / (high - low)
+    img = np.clip(img, 0, 1)
+    return img
+
+
+def cellpose_style_overlay(image, mask):
+    if mask is None or mask.max() == 0:
+        if image.ndim == 2:
+            return np.stack([image] * 3, axis=-1)
+        return image
+
+    if image.ndim == 3:
+        image_gray = np.mean(image, axis=2)
+    else:
+        image_gray = image
+
+    image_gray = np.clip(image_gray * 1.5, 0, 1)
+    H, W = mask.shape
+    hsv = np.zeros((H, W, 3), dtype=np.float32)
+    hsv[..., 2] = image_gray
+    hsv[..., 1] = 1.0
+    max_id = int(mask.max())
+    hues = np.linspace(0, 1, max_id + 1)
+    np.random.shuffle(hues)
+    hue_lookup = np.zeros(max_id + 1, dtype=np.float32)
+    hue_lookup[1:] = hues[1:]
+    hsv[..., 0] = hue_lookup[mask]
+    hsv[mask == 0, 1] = 0
+    rgb = hsv2rgb(hsv)
+    return rgb
+
+
+def get_outlines(mask):
+    if mask is None:
+        return None
+    return find_boundaries(mask, mode='inner', background=0)
+
+
 def _generate_sample_visualizations_instance(
-    images, masks, predictions, data_type, max_samples, epoch, global_step
+        images, masks, predictions, data_type, max_samples, epoch, global_step
 ):
-    """
-    生成样本可视化，专注于细胞概率预测
-
-    Args:
-        images: 图像列表，每个图像可以是numpy数组或tensor  [[H, W], ...] (已确认)
-        masks: 掩码列表，每个掩码可以是numpy数组或tensor   [[H, W], ...] (已确认)
-        predictions: 预测结果列表，每个预测结果可以是numpy数组或tensor  [[H, W], ...] (已确认)
-        data_type: 数据类型（"Train" 或 "Test"）
-        max_samples: 最大样本数量
-        epoch: 当前epoch
-        global_step: 当前全局步数
-
-    Returns:
-        visualization_images: 可视化图像列表
-    """
     visualization_images = []
     num_samples = min(max_samples, len(images))
 
     for i in range(num_samples):
+        # --- 1. 数据准备 ---
         img = images[i]
-        gt_mask = masks[i] if i < len(masks) else None
-        pred_result = predictions[i] if i < len(predictions) else None
+        gt_mask = masks[i] if masks is not None and i < len(masks) else None
+        pred_result = predictions[i] if predictions is not None and i < len(predictions) else None
 
-        if isinstance(img, torch.Tensor):
-            img = img.detach().cpu().numpy()
-        if isinstance(gt_mask, torch.Tensor):
-            gt_mask = gt_mask.detach().cpu().numpy()
-        if isinstance(pred_result, torch.Tensor):
-            pred_result = pred_result.detach().cpu().numpy()
-        
-        img_display = img
+        # Tensor -> Numpy
+        if isinstance(img, torch.Tensor): img = img.detach().cpu().numpy()
+        if isinstance(gt_mask, torch.Tensor): gt_mask = gt_mask.detach().cpu().numpy()
+        if isinstance(pred_result, torch.Tensor): pred_result = pred_result.detach().cpu().numpy()
 
-        if gt_mask is not None and gt_mask.ndim == 3:
-            gt_mask = gt_mask[0] if gt_mask.shape[0] == 1 else gt_mask
+        # 维度调整 [C, H, W] -> [H, W, C]
+        if img.ndim == 3 and img.shape[0] in [1, 3]:
+            img = np.transpose(img, (1, 2, 0))
+        if img.ndim == 3 and img.shape[2] == 1:
+            img = img.squeeze(2)  # 变成 [H, W] 处理方便
 
-        # 处理预测结果
-        if pred_result is not None:
-            instance_mask = pred_result
-        else:
-            instance_mask = None
-
-        if img_display.ndim == 2:
-            img_display = np.stack([img_display] * 3, axis=-1)
-        elif img_display.ndim == 3 and img_display.shape[2] == 1:
-             img_display = np.concatenate([img_display] * 3, axis=-1)
-
-        gt_mask_int = None
+        # Mask 类型转换
         if gt_mask is not None:
-            gt_mask_int = gt_mask.astype(int)
+            gt_mask = gt_mask.squeeze().astype(int)
+        if pred_result is not None:
+            pred_result = pred_result.squeeze().astype(int)
 
-        instance_mask_int = None
-        if instance_mask is not None:
-            instance_mask_int = instance_mask.astype(int)
+        # --- 2. 核心图像处理 ---
+        # 归一化 (Cellpose 风格: 1-99 percentile)
+        img_norm = robust_normalize(img)
 
-        # 创建可视化 - 4行4列布局
-        fig, axes = plt.subplots(2, 3, figsize=(10, 15))
+        # 确保显示用的底图是 RGB [H, W, 3]
+        if img_norm.ndim == 2:
+            img_display = np.stack([img_norm] * 3, axis=-1)
+        else:
+            img_display = img_norm
 
-        # 第一行：原图、GT、预测概率、GT描边图
-        img_display = np.clip(img_display, 0, 1)
+        # --- 3. 绘图 (2行3列) ---
+        fig, axes = plt.subplots(2, 3, figsize=(12, 8), constrained_layout=True)
+        fig.patch.set_facecolor('black')  # 黑色背景更显荧光感
 
-        # 列0: 原图
+        # [0,0] Original (Raw)
         axes[0, 0].imshow(img_display)
-        axes[0, 0].set_title(f"{data_type} Image (Sample {i+1})")
-        axes[0, 0].axis("off")
+        axes[0, 0].set_title(f"Sample {i + 1} Raw", color='white')
 
-        if gt_mask_int is not None:
-            gt_overlay = label2rgb(gt_mask_int, image=img_display, bg_label=0, kind='overlay')
+        # [0,1] GT Overlay (Cellpose Style)
+        if gt_mask is not None:
+            gt_overlay = cellpose_style_overlay(img_norm, gt_mask)
             axes[0, 1].imshow(gt_overlay)
-            axes[0, 1].set_title(f"GT Mask (Overlay)")
+            axes[0, 1].set_title("GT Overlay (Cellpose Style)", color='white')
         else:
-            axes[0, 1].text(0.5, 0.5, "No GT Mask", ha="center", va="center")
-            axes[0, 1].set_title(f"GT Mask (Overlay)")
-        axes[0, 1].axis("off")
+            axes[0, 1].text(0.5, 0.5, "No GT", color='white', ha='center')
 
-        if gt_mask_int is not None:
-            try:
-                gt_outlines = utils.masks_to_outlines(gt_mask_int)
-                gt_boundary_img = img_display.copy()
-                gt_boundary_img[gt_outlines > 0] = [1.0, 0.0, 0.0]
-                axes[0, 2].imshow(gt_boundary_img)
-                axes[0, 2].set_title(f"GT Boundaries (Red)")
-            except Exception as e:
-                axes[0, 2].text(0.5, 0.5, f"Error: {e}", ha="center", va="center", wrap=True)
-                axes[0, 2].set_title(f"GT Boundaries (Red)")
+        # [0,2] GT Outlines (Red)
+        if gt_mask is not None:
+            gt_outlines = get_outlines(gt_mask)
+            # 在原图上画红线
+            gt_out_img = img_display.copy()
+            gt_out_img[gt_outlines > 0] = [1.0, 0.0, 0.0]
+            axes[0, 2].imshow(gt_out_img)
+            axes[0, 2].set_title("GT Outlines", color='white')
         else:
-            axes[0, 2].text(0.5, 0.5, "No GT Mask", ha="center", va="center")
-            axes[0, 2].set_title(f"GT Boundaries (Red)")
-        axes[0, 2].axis("off")
+            axes[0, 2].text(0.5, 0.5, "No GT", color='white', ha='center')
 
-        if instance_mask_int is not None:
-            pred_overlay = label2rgb(instance_mask_int, image=img_display, bg_label=0, kind='overlay')
+        # [1,0] Pred Overlay (Cellpose Style)
+        if pred_result is not None:
+            pred_overlay = cellpose_style_overlay(img_norm, pred_result)
             axes[1, 0].imshow(pred_overlay)
-            axes[1, 0].set_title(f"Pred Mask (Overlay)")
+            axes[1, 0].set_title("Pred Overlay (Cellpose Style)", color='white')
         else:
-            axes[1, 0].text(0.5, 0.5, "No Prediction", ha="center", va="center")
-            axes[1, 0].set_title(f"Pred Mask (Overlay)")
-        axes[1, 0].axis("off")
+            axes[1, 0].text(0.5, 0.5, "No Pred", color='white', ha='center')
 
-        if instance_mask_int is not None:
-            try:
-                pred_outlines = utils.masks_to_outlines(instance_mask_int)
-                pred_boundary_img = img_display.copy()
-                pred_boundary_img[pred_outlines > 0] = [0.0, 1.0, 0.0]
-                axes[1, 1].imshow(pred_boundary_img)
-                axes[1, 1].set_title(f"Pred Boundaries (Green)")
-            except Exception as e:
-                axes[1, 1].text(0.5, 0.5, f"Error: {e}", ha="center", va="center", wrap=True)
-                axes[1, 1].set_title(f"Pred Boundaries (Green)")
+        # [1,1] Pred Outlines (Green)
+        if pred_result is not None:
+            pred_outlines = get_outlines(pred_result)
+            pred_out_img = img_display.copy()
+            pred_out_img[pred_outlines > 0] = [0.0, 1.0, 0.0]  # 纯绿
+            # 稍微调亮一点原图背景，让绿线看清
+            axes[1, 1].imshow(pred_out_img)
+            axes[1, 1].set_title("Pred Outlines", color='white')
         else:
-            axes[1, 1].text(0.5, 0.5, "No Prediction", ha="center", va="center")
-            axes[1, 1].set_title(f"Pred Boundaries (Green)")
-        axes[1, 1].axis("off")
+            axes[1, 1].text(0.5, 0.5, "No Pred", color='white', ha='center')
 
-        if gt_mask_int is not None and instance_mask_int is not None:
-            try:
-                gt_outlines = utils.masks_to_outlines(gt_mask_int)
-                pred_outlines = utils.masks_to_outlines(instance_mask_int)
-                comparison_img = img_display.copy()
-                comparison_img[gt_outlines > 0] = [1.0, 0.0, 0.0]
-                comparison_img[pred_outlines > 0] = [0.0, 1.0, 0.0]
-                
-                overlap = np.logical_and(gt_outlines > 0, pred_outlines > 0)
-                comparison_img[overlap] = [1.0, 1.0, 0.0]
-                
-                axes[1, 2].imshow(comparison_img)
-                axes[1, 2].set_title(f"Comparison (GT=R, Pred=G, Overlap=Y)")
-            except Exception as e:
-                axes[1, 2].text(0.5, 0.5, f"Error: {e}", ha="center", va="center", wrap=True)
-                axes[1, 2].set_title(f"Comparison (GT=R, Pred=G, Overlap=Y)")
+        # [1,2] Comparison (GT=Red, Pred=Green, Overlap=Yellow)
+        if gt_mask is not None and pred_result is not None:
+            comp_img = img_display.copy() * 0.6  # 压暗背景
+
+            gt_bounds = get_outlines(gt_mask)
+            pred_bounds = get_outlines(pred_result)
+
+            # 绘制逻辑：先红，再绿，重叠部分改黄
+            comp_img[gt_bounds > 0] = [1.0, 0.0, 0.0]
+
+            # 处理重叠
+            overlap = np.logical_and(gt_bounds, pred_bounds)
+            comp_img[pred_bounds > 0] = [0.0, 1.0, 0.0]
+            comp_img[overlap] = [1.0, 1.0, 0.0]
+
+            axes[1, 2].imshow(comp_img)
+            axes[1, 2].set_title("Comp: GT(R) vs Pred(G)", color='white')
         else:
-            axes[1, 2].text(0.5, 0.5, "No GT or Pred", ha="center", va="center")
-            axes[1, 2].set_title(f"Comparison (GT=R, Pred=G, Overlap=Y)")
-        axes[1, 2].axis("off")
+            axes[1, 2].text(0.5, 0.5, "Missing Data", color='white', ha='center')
 
+        # 统一去除坐标轴
+        for ax in axes.flat:
+            ax.axis('off')
 
-        plt.tight_layout()
-
-        # 转换为wandb图像
+        # 保存到 WandB
         wandb_img = wandb.Image(
             fig,
-            caption=f"{data_type} Sample {i+1} - Epoch {epoch}, Step {global_step}",
+            caption=f"{data_type} Sample {i + 1} (E{epoch}_S{global_step})"
         )
         visualization_images.append(wandb_img)
         plt.close(fig)

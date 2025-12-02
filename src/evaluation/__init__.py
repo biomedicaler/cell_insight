@@ -9,4 +9,5 @@ __all__ = [
     "BaseMetrics",
     "SegmentationMetrics",
     "SegMetricsTorch",
+    'InstanceSegMetricsTorch'
 ]

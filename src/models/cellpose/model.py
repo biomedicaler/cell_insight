@@ -13,7 +13,7 @@ import os
 
 from ..base_model import BaseModel
 from ..registry import register_model
-from .transformer_mp import TransformerMP, create_transformer_mp_model
+from .vit_sam import Transformer
 
 
 @register_model("cellpose", "cellpose/config.yaml")
@@ -74,7 +74,7 @@ class CellposeModel(BaseModel):
     def _build_model(self) -> None:
         """构建模型架构"""
         # 使用 TransformerMP 作为真正的 Cellpose 模型
-        self.net = create_transformer_mp_model(
+        self.net = Transformer(
             backbone=self.backbone,
             ps=self.patch_size,
             bsize=self.bsize,
@@ -130,7 +130,7 @@ class CellposeModel(BaseModel):
         if os.path.exists(model_path):
             try:
                 # 使用 TransformerMP 的加载方法
-                self.net.load_model(model_path, multigpu=False, strict=True)
+                self.net.load_model(model_path, device=self.device, strict=True)
                 print(f"✅ 模型权重加载成功: {model_path}")
             except Exception as e:
                 # 如果失败，尝试标准加载方法

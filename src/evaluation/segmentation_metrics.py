@@ -280,53 +280,265 @@ class SegMetricsTorch:
 
         return tensor.to(self.device)
 
-    # def _to_float_tensor(self, x: Union[np.ndarray, torch.Tensor, Image.Image, str, Path]) -> torch.Tensor:
-    #     if isinstance(x, (str, Path)):
-    #         try:
-    #             x = Image.open(x)
-    #         except FileNotFoundError:
-    #             raise FileNotFoundError(f"Image file not found at: {x}")
-    #         except Exception as e:
-    #             raise IOError(f"Error opening image file {x}: {e}")
+import torch
+from PIL import Image
+from pathlib import Path
+from typing import Union, Dict, List, Tuple
 
-    #     if isinstance(x, torch.Tensor):
-    #         t = x.detach().to(self.device)
-    #         if t.ndim == 3 and t.shape[0] in (1, 3):  # (C,H,W) -> 灰度
-    #             t = t[0] if t.shape[0] == 1 else TF.rgb_to_grayscale(t, num_output_channels=1).squeeze(0)
-    #         elif t.ndim == 3 and t.shape[-1] in (1, 3):  # (H,W,C)
-    #             t = t.movedim(-1, 0)
-    #             t = t[0] if t.shape[0] == 1 else TF.rgb_to_grayscale(t, num_output_channels=1).squeeze(0)
-    #         elif t.ndim != 2:
-    #             raise ValueError(f"Unsupported tensor shape: {tuple(t.shape)}")
+class InstanceSegMetricsTorch:
+    """
+    实例分割指标计算器 (Object-level Metrics)。
+    计算基于 IoU 匹配的 Precision, Recall, F1-Score 和 Panoptic Quality (PQ)。
 
-    #         if t.dtype == torch.uint8:
-    #             t = t.float() / 255.0
-    #         else:
-    #             t = t.float()
+    Args:
+        device (str): 计算设备。
+        iou_threshold (float): 判定预测对象与真值对象匹配的 IoU 阈值 (默认 0.5)。
+    """
 
-    #         return t
+    def __init__(
+            self,
+            device: str = "cuda",
+            iou_threshold: float = 0.5,
+            zero_division: float = 0.0,
+    ):
+        self.device = device if torch.cuda.is_available() else "cpu"
+        self.iou_threshold = iou_threshold
+        self.zero_division = zero_division
+        self._eps = 1e-12
+        self.reset()
 
-    #     elif isinstance(x, np.ndarray):
-    #         arr = x
-    #         if arr.ndim == 3 and arr.shape[-1] in (1, 3):  # (H,W,C)
-    #             if arr.shape[-1] == 3:
-    #                 arr = (0.299 * arr[..., 0] + 0.587 * arr[..., 1] + 0.114 * arr[..., 2]).astype(arr.dtype)
-    #             else:
-    #                 arr = arr[..., 0]
-    #         elif arr.ndim != 2:
-    #             raise ValueError(f"Unsupported ndarray shape: {arr.shape}")
+    def reset(self):
+        # 累积所有图像的统计数据
+        self.total_tp = 0  # 匹配成功的对象数
+        self.total_fp = 0  # 误检对象数
+        self.total_fn = 0  # 漏检对象数
+        self.total_iou_sum = 0.0  # 匹配成功的对象之间的 IoU 总和 (用于计算 SQ)
 
-    #         if np.issubdtype(arr.dtype, np.integer) and arr.max() > 1:
-    #             t = torch.from_numpy(arr.astype(np.float32) / 255.0).to(self.device)
-    #         else:
-    #             t = torch.from_numpy(arr.astype(np.float32)).to(self.device)
-    #         return t
+        # 记录每个样本的独立指标 (用于计算 variance 等)
+        self.metric_lists: Dict[str, List[float]] = {
+            "pq": [], "f1": [], "precision": [], "recall": [], "sq": [], "rq": []
+        }
 
-    #     elif isinstance(x, Image.Image):
-    #         img = x.convert("L")
-    #         return TF.to_tensor(img).squeeze(0).to(self.device)
-    #     else:
-    #         raise TypeError(f"Unsupported input type: {type(x)}")
+    @torch.no_grad()
+    def update(
+            self,
+            pred_mask: Union[np.ndarray, torch.Tensor, Image.Image, str, Path],
+            gt_mask: Union[np.ndarray, torch.Tensor, Image.Image, str, Path],
+    ):
+        """
+        更新当前 batch 或 样本的指标。
+        pred_mask / gt_mask: 形状 (H, W)，值为整数 ID (0=背景, 1,2,3...=实例)
+        """
+        # 1. 预处理：转为 GPU 上的 Int Tensor
+        pred, gt = self._prepare_pair(pred_mask, gt_mask)
+
+        # 2. 获取实例 ID (排除背景 0)
+        pred_ids = torch.unique(pred)
+        pred_ids = pred_ids[pred_ids != 0]
+
+        gt_ids = torch.unique(gt)
+        gt_ids = gt_ids[gt_ids != 0]
+
+        # 3. 计算匹配统计 (TP, FP, FN, IoU_Sum)
+        tp, fp, fn, iou_sum = self._compute_matching_stats(pred, gt, pred_ids, gt_ids)
+
+        # 4. 更新全局累积器
+        self.total_tp += tp
+        self.total_fp += fp
+        self.total_fn += fn
+        self.total_iou_sum += iou_sum
+
+        # 5. 计算并记录当前单图指标
+        sample_metrics = self._calculate_final_metrics(tp, fp, fn, iou_sum)
+        for key in sample_metrics:
+            if key in self.metric_lists:
+                self.metric_lists[key].append(sample_metrics[key])
+
+    @torch.no_grad()
+    def compute(self, average: str = 'micro') -> Dict[str, float]:
+        """
+        Args:
+            average: 
+                - 'micro': 基于所有样本累积的 TP/FP/FN 计算 (推荐，更稳健)。
+                - 'macro': 对所有样本的指标求平均值。
+        """
+        if average == 'micro':
+            return self._calculate_final_metrics(
+                self.total_tp, self.total_fp, self.total_tn, self.total_iou_sum
+            )
+        elif average == 'macro':
+            return {
+                k: (np.mean(v) if v else self.zero_division)
+                for k, v in self.metric_lists.items()
+            }
+        else:
+            raise ValueError("average must be 'micro' or 'macro'")
+
+    def get_metrics(self):
+        return self.metric_lists
+
+    def _compute_matching_stats(self, pred, gt, pred_ids, gt_ids) -> Tuple[int, int, int, float]:
+        """
+        核心匹配逻辑：计算当前图像的 TP, FP, FN。
+        策略：Greedy Matching (最大 IoU 优先匹配)。
+        """
+        num_pred = len(pred_ids)
+        num_gt = len(gt_ids)
+
+        # 边界情况处理
+        if num_pred == 0 and num_gt == 0:
+            return 0, 0, 0, 0.0  # 完美预测（都是空）
+        if num_pred == 0:
+            return 0, 0, num_gt, 0.0  # 全漏检
+        if num_gt == 0:
+            return 0, num_pred, 0, 0.0  # 全误检
+
+        # --- 构建 IoU 矩阵 ---
+        # 为了加速，我们不使用双重循环。
+        # 这里使用 One-hot 编码计算 IoU (显存消耗较大但速度快，适用于一般医学图像尺寸)
+        # 如果图像非常大或实例极多(>1000)，需改用循环或 bounding box 预筛选。
+
+        # 将 Mask 展开并广播比较
+        # 形状: (Num_Instances, H*W)
+        try:
+            # 优化：仅在有值的区域计算
+            # 这里为了显存安全，我们还是采用循环计算每个 pair 的 IoU，
+            # 也可以使用 torchmetrics.detection.mean_ap 的底层逻辑，但这里手写一个直观的。
+
+            # 初始化 IoU 矩阵: [Num_GT, Num_Pred]
+            iou_matrix = torch.zeros((num_gt, num_pred), device=self.device)
+
+            # 这是一个 O(N*M) 的操作，对于细胞通常 N,M < 200，是可以接受的
+            for i, g_id in enumerate(gt_ids):
+                g_mask = (gt == g_id)
+                g_area = g_mask.sum()
+
+                # 优化：只与有交集的 Pred 计算
+                # 找到与当前 GT 也就是 g_mask 有交集的所有 pred_id
+                # 这一步可以跳过完全不相交的，加速计算
+                intersect_mask = pred * g_mask
+                potential_pred_ids = torch.unique(intersect_mask)
+                potential_pred_ids = potential_pred_ids[potential_pred_ids != 0]
+
+                for p_id in potential_pred_ids:
+                    # 找到 pred_ids 列表中 p_id 对应的索引
+                    j = (pred_ids == p_id).nonzero(as_tuple=True)[0].item()
+
+                    p_mask = (pred == p_id)
+                    p_area = p_mask.sum()
+
+                    intersection = (g_mask & p_mask).sum()
+                    union = g_area + p_area - intersection
+
+                    iou = intersection.float() / (union.float() + self._eps)
+                    iou_matrix[i, j] = iou
+
+            # --- 贪婪匹配 (Greedy Matching) ---
+            # 1. 过滤掉低于阈值的 IoU
+            valid_matrix = iou_matrix.clone()
+            valid_matrix[valid_matrix < self.iou_threshold] = 0
+
+            tp = 0
+            matched_iou_sum = 0.0
+
+            # 循环直到没有匹配项
+            while True:
+                # 找到矩阵中的最大 IoU
+                max_iou_val = valid_matrix.max()
+                if max_iou_val == 0:
+                    break
+
+                # 获取最大值的索引 (GT_idx, Pred_idx)
+                # distinct matches
+                match_indices = (valid_matrix == max_iou_val).nonzero(as_tuple=False)
+                gt_idx, pred_idx = match_indices[0]  # 取第一个最大值
+
+                tp += 1
+                matched_iou_sum += max_iou_val.item()
+
+                # 移除这一行 (GT) 和这一列 (Pred)，防止重复匹配
+                valid_matrix[gt_idx, :] = 0
+                valid_matrix[:, pred_idx] = 0
+
+            fp = num_pred - tp
+            fn = num_gt - tp
+
+            return tp, fp, fn, matched_iou_sum
+
+        except RuntimeError as e:
+            # 如果显存炸了（极其罕见），回退到简易模式或报错
+            print(f"Warning in metric calculation: {e}")
+            return 0, num_pred, num_gt, 0.0
+
+    def _calculate_final_metrics(self, tp, fp, fn, iou_sum) -> Dict[str, float]:
+        """计算导出指标"""
+        # Detection Metrics
+        precision = self._safe_div(tp, tp + fp)
+        recall = self._safe_div(tp, tp + fn)
+        f1 = self._safe_div(2 * precision * recall, precision + recall)
+
+        # Segmentation Quality (SQ) = 平均匹配 IoU
+        sq = self._safe_div(iou_sum, tp)
+
+        # Recognition Quality (RQ) = F1 Score (实际上就是 Detection Quality)
+        rq = f1
+
+        # Panoptic Quality (PQ) = SQ * RQ
+        pq = sq * rq
+
+        return {
+            "pq": pq,
+            "sq": sq,
+            "rq": rq,
+            "f1": f1,
+            "precision": precision,
+            "recall": recall
+        }
+
+    def _prepare_pair(self, pred_mask, gt_mask):
+        pred = self._to_int_tensor(pred_mask)
+        gt = self._to_int_tensor(gt_mask)
+        return pred, gt
+
+    def _to_int_tensor(self, x) -> torch.Tensor:
+        """读取并转换为整数 Tensor，保留 ID 值"""
+        array = None
+        if isinstance(x, (str, Path)):
+            try:
+                # 使用 'nearest' 模式 resize 可能会破坏 ID，所以这里不 resize
+                # 假设输入已经是正确大小
+                with Image.open(x) as img:
+                    array = np.array(img)
+            except Exception as e:
+                raise IOError(f"Error reading {x}: {e}")
+        elif isinstance(x, Image.Image):
+            array = np.array(x)
+        elif isinstance(x, torch.Tensor):
+            array = x.cpu().detach().numpy()
+        elif isinstance(x, np.ndarray):
+            array = x
+        else:
+            raise TypeError(f"Unsupported type: {type(x)}")
+
+        # 维度处理
+        if array.ndim == 3:
+            # 如果是 (H, W, 1)，降维
+            if array.shape[-1] == 1:
+                array = array[..., 0]
+            # 警告：如果是 RGB (H,W,3)，Instance Mask 不应该是 RGB
+            elif array.shape[-1] == 3:
+                # 假设是 encoded mask，取第一通道或报错
+                # 实际上很多 dataset 把 ID 存在 R 通道
+                array = array[..., 0]
+
+                # 转为 PyTorch LongTensor (int64)
+        tensor = torch.from_numpy(array.astype(np.int64))
+        return tensor.to(self.device)
+
+    def _safe_div(self, num, den):
+        if abs(den) < self._eps:
+            return self.zero_division
+        return float(num) / float(den)
 
 """
 metrcis = SegMetricsTorchWSY()

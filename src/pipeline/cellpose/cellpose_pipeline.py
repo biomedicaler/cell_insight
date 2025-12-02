@@ -255,6 +255,7 @@ class CellposePipeline(BasePipeline):
             "pred_masks": masks,
             # "pred_masks": [masks, [plot.dx_to_circ(dP), dP, cell_prob]],     # masks [B,H,W], dP [2,B,H,W], cell_prob [B,H,W], plot.dx_to_circ(dP) [B, H, W, 3]
         }
+        torch.save(results, "cellpose_predictions.pt")
         return results
 
     def inference_dataset(self, dataset_name: str, data_loader, output_dir):

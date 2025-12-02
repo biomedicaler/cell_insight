@@ -116,7 +116,7 @@ class TransformerMP(nn.Module):
 
             new_state_dict = OrderedDict()
             for k, v in state_dict.items():
-                name = k[7:]  # remove 'module.' of DataParallel/DistributedDataParallel
+                name = k[7:]  
                 new_state_dict[name] = v
             self.load_state_dict(new_state_dict, strict=strict)
         else:

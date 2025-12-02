@@ -8,11 +8,26 @@ import torch
 import numpy as np
 from PIL import Image
 from typing import Union, Dict, Any, Optional, Tuple, List
-from skimage.segmentation import find_boundaries
 import wandb
 import matplotlib.pyplot as plt
 from matplotlib.patches import Patch
-import torchvision.transforms.functional as TF
+
+# 尝试导入必要的图像处理库
+try:
+    from skimage.segmentation import find_boundaries
+    from skimage.color import label2rgb, hsv2rgb
+
+    SKIMAGE_AVAILABLE = True
+except ImportError:
+    SKIMAGE_AVAILABLE = False
+    find_boundaries = None
+
+try:
+    import cv2
+
+    CV2_AVAILABLE = True
+except ImportError:
+    CV2_AVAILABLE = False
 
 
 class SegmentationComparator:
@@ -22,79 +37,90 @@ class SegmentationComparator:
         'mask': Union[np.ndarray, torch.Tensor, Image.Image, str, Path],
         'predictions':
             {
-                'net1': {'pred': Union[np.ndarray, torch.Tensor, Image.Image, str, Path], 
+                'net1': {'pred': Union[np.ndarray, torch.Tensor, Image.Image, str, Path],
                             'metrics':{...}},
-                'net2': {'pred': Union[np.ndarray, torch.Tensor, Image.Image, str, Path], 
+                'net2': {'pred': Union[np.ndarray, torch.Tensor, Image.Image, str, Path],
                             'metrics': {...}},
                 ....
             }
         }
-        # 'input','mask','predictions','pred','metrics'均为必需键
 
-    - 图像输入 (is_mask=False):
-        * numpy.ndarray:
-            - 灰度图: (H, W), dtype=float32 [0,1] 或 uint8 [0,255]
-            - 彩色图: (H, W, 3) 或 (H, W, 4), dtype 同上
-        * torch.Tensor:
-            - (C, H, W), C=1 或 3, float32 [0,1]
-        * PIL.Image:
-            - 模式 "L" (灰度) 或 "RGB"
-        * str / pathlib.Path:
-            - 指向图片文件路径 (png/jpg/tif 等)
-
-        输出: numpy.ndarray, float32, shape=(H,W) 或 (H,W,3)，范围 [0,1]
-
-    - 掩码输入 (is_mask=True):
-        * numpy.ndarray:
-            - bool: (H, W)，布尔掩码
-            - uint8/int: (H, W)，值为 0/1 或 0/255
-            - float: (H, W)，概率图 [0,1]，会根据 threshold 转为 bool
-        * torch.Tensor:
-            - (H, W) 或 (1, H, W)，值范围同上
-        * PIL.Image:
-            - 模式 "L"，灰度，值 0 或 255
-        * str / pathlib.Path:
-            - 指向掩码文件路径
-
-        输出: numpy.ndarray, bool, shape=(H,W)
+    Mode:
+        - 'binary': 传统的二值分割，Mask会被阈值化为 0/1。
+        - 'instance': 实例分割，Mask保留整数ID，可视化时使用彩色Mask。
     """
 
     def __init__(
             self,
+            mode: str = 'binary',  # 新增: 'binary' or 'instance'
             threshold: float = 0.5,
             figsize_per_model: tuple = (24, 6),
             force_grayscale: bool = False,
-            gt_color: tuple = (0, 1, 0),
-            pred_color: tuple = (1, 0, 0),
-            intersect_color: tuple = (1, 1, 0),
-            color_fp: Tuple[float, float, float] = (1, 0, 0),
-            color_fn: Tuple[float, float, float] = (0, 1, 1),
-            color_tp: Tuple[float, float, float] = (0, 0.8, 0),
+            gt_color: tuple = (0, 1, 0),  # Green
+            pred_color: tuple = (1, 0, 0),  # Red
+            intersect_color: tuple = (1, 1, 0),  # Yellow
+            color_fp: Tuple[float, float, float] = (1, 0, 0),  # Red
+            color_fn: Tuple[float, float, float] = (0, 1, 1),  # Cyan
+            color_tp: Tuple[float, float, float] = (0, 0.8, 0),  # Green
             alpha: float = 0.6
     ):
+        self.mode = mode
         self.threshold = threshold
         self.figsize_per_model = figsize_per_model
         self.force_grayscale = force_grayscale
-        # 边界图样式
         self.gt_color, self.pred_color, self.intersect_color = gt_color, pred_color, intersect_color
-        # 误差图样式
         self.color_fp, self.color_fn, self.color_tp, self.alpha = color_fp, color_fn, color_tp, alpha
 
-        if find_boundaries is None:
-            print("警告: scikit-image 未安装 (pip install scikit-image)。边界对比图将不可用。")
+        if not SKIMAGE_AVAILABLE:
+            print("警告: scikit-image 未安装。边界对比图和彩色实例图将不可用。")
 
     def _format_metric(self, value: Any) -> str:
-        """安全地格式化指标，处理 None 和 nan。"""
-        if value is None or not np.isfinite(value):
+        if value is None or (isinstance(value, float) and not np.isfinite(value)):
             return "N/A"
         return f"{value:.4f}"
 
+    def _cellpose_style_overlay(self, image, mask):
+        """生成类 Cellpose 的 HSV 风格叠加图 (保留原图纹理)"""
+        if mask is None or mask.max() == 0:
+            if image.ndim == 2: return np.stack([image] * 3, axis=-1)
+            return image
+
+        # 1. 准备 Intensity (Value)
+        if image.ndim == 3:
+            image_gray = np.mean(image, axis=2)
+        else:
+            image_gray = image
+
+        # 归一化并稍微提亮
+        image_gray = image_gray.astype(np.float32)
+        if image_gray.max() > 1: image_gray /= 255.0
+        image_gray = np.clip(image_gray * 1.5, 0, 1)
+
+        # 2. 准备 HSV
+        H_map, W_map = mask.shape
+        hsv = np.zeros((H_map, W_map, 3), dtype=np.float32)
+        hsv[..., 2] = image_gray  # V = Intensity
+        hsv[..., 1] = 1.0  # S = Saturation (Max)
+
+        # 3. 生成随机颜色 (Hue)
+        max_id = int(mask.max())
+        hue_lookup = np.zeros(max_id + 1, dtype=np.float32)
+        hues = np.linspace(0, 1, max_id + 1)
+        np.random.shuffle(hues)
+        hue_lookup[1:] = hues[1:]  # 背景保持 0
+
+        hsv[..., 0] = hue_lookup[mask]  # H = ID Color
+        hsv[mask == 0, 1] = 0  # 背景 Saturation = 0 (黑白)
+
+        return hsv2rgb(hsv)
+
     def _prepare_image_for_plotting(
-        self,
-        img_input: Any,
-        is_mask: bool = False,
-        target_size: Optional[Tuple[int, int]] = None
+            self,
+            img_input: Any,
+            is_mask: bool = False,
+            target_size: Optional[Tuple[int, int]] = None
     ) -> np.ndarray:
+        # --- 1. 加载数据 ---
         if isinstance(img_input, (str, Path)):
             try:
                 with Image.open(img_input) as img_pil:
@@ -114,53 +140,51 @@ class SegmentationComparator:
             raise TypeError(f"不支持的输入类型: {type(img_input)}")
 
         img_array = np.squeeze(img_array)
-        if img_array.ndim < 2:
-            raise ValueError("输入图像至少需要是二维的。")
 
-        if is_mask and img_array.ndim == 3 and img_array.shape[-1] in [3, 4]:
-            img_array = img_array[..., 0]
+        # 处理 Mask 通道
+        if is_mask and img_array.ndim == 3:
+            # 如果是 RGB mask，尝试转单通道 (通常不推荐，但为了兼容)
+            if img_array.shape[-1] in [3, 4]:
+                print("警告: 输入的 Mask 是多通道的，取第一个通道作为 Label。")
+                img_array = img_array[..., 0]
 
+        # 处理 RGB 图像转灰度 (仅针对 input image)
         is_rgb = img_array.ndim == 3 and img_array.shape[-1] == 3
-        if is_rgb and self.force_grayscale:
-            if np.issubdtype(img_array.dtype, np.floating):
-                weights = np.array([0.299, 0.587, 0.114], dtype=np.float32)
-                img_array = np.dot(img_array[..., :3], weights)
-            else:
-                img_array = ((img_array[..., 0].astype(np.uint32) * 299 +
-                              img_array[..., 1].astype(np.uint32) * 587 +
-                              img_array[..., 2].astype(np.uint32) * 114) // 1000).astype(np.uint8)
+        if not is_mask and is_rgb and self.force_grayscale:
+            img_array = np.mean(img_array, axis=-1)
 
+        # --- 2. Resize ---
         current_shape = (img_array.shape[0], img_array.shape[1])
         if target_size and current_shape != target_size:
             target_wh = (target_size[1], target_size[0])
             if CV2_AVAILABLE:
-                interpolation = cv2.INTER_NEAREST if is_mask else cv2.INTER_LANCZOS4
-                img_array = cv2.resize(img_array, target_wh, interpolation=interpolation)
+                # Mask 用最近邻，Image 用线性/Lanczos
+                interp = cv2.INTER_NEAREST if is_mask else cv2.INTER_LANCZOS4
+                img_array = cv2.resize(img_array, target_wh, interpolation=interp)
             else:
                 img_pil = Image.fromarray(img_array)
                 resample = Image.Resampling.NEAREST if is_mask else Image.Resampling.LANCZOS
                 img_pil = img_pil.resize(target_wh, resample=resample)
                 img_array = np.array(img_pil)
+
+        # --- 3. 格式化输出 ---
         if is_mask:
-            if np.issubdtype(img_array.dtype, np.floating):
-                return img_array > self.threshold
+            if self.mode == 'instance':
+                return img_array.astype(int)
             else:
-                if img_array.max() <= 1:
-                    return img_array > 0
+                # Binary 模式下进行阈值处理
+                if np.issubdtype(img_array.dtype, np.floating):
+                    return img_array > self.threshold
                 else:
-                    return img_array > 128
+                    return img_array > 0
         else:
+            # 图像归一化 [0, 1]
             if img_array.dtype == bool:
                 return img_array.astype(np.float32)
             if np.issubdtype(img_array.dtype, np.integer):
-                max_value = np.iinfo(img_array.dtype).max
-                if max_value == 0: return img_array.astype(np.float32)
-                return img_array.astype(np.float32) / max_value
-            if np.issubdtype(img_array.dtype, np.floating):
-                if img_array.max() > 1.0:
-                    img_array = img_array / 255.0
-                return img_array.astype(np.float32)
-            raise TypeError(f"无法处理的图像数据类型: {img_array.dtype}")
+                max_val = 255 if img_array.max() > 1 else 1
+                return img_array.astype(np.float32) / max_val
+            return img_array.astype(np.float32)
 
     def plot_detailed_comparison(
             self,
@@ -169,126 +193,163 @@ class SegmentationComparator:
             save_path: Optional[str] = None
     ) -> Optional[Any]:
         if output_mode == 'wandb' and wandb is None:
-            print("错误: wandb 未安装。请运行 'pip install wandb'。")
+            print("错误: wandb 未安装。")
             return None
-        if find_boundaries is None:
-            print("错误: scikit-image 未安装，无法绘制边界对比图。")
+        if not SKIMAGE_AVAILABLE:
+            print("错误: scikit-image 未安装，无法绘图。")
             return None
+
         try:
+            # 准备数据
             input_img = self._prepare_image_for_plotting(data['input'], is_mask=False)
-            target_size = input_img.shape[:2]  # (H, W)
+            target_size = input_img.shape[:2]  # H, W
+
+            # 归一化用于显示的底图
+            input_img_norm = input_img.copy()
+            if input_img_norm.max() > 1: input_img_norm /= 255.0
+
+            # 转RGB用于绘图
+            if input_img_norm.ndim == 2:
+                input_rgb = np.stack([input_img_norm] * 3, axis=-1)
+            else:
+                input_rgb = input_img_norm
+
             gt_mask = self._prepare_image_for_plotting(data['mask'], is_mask=True, target_size=target_size)
+
             predictions = data.get('predictions', {})
             num_models = len(predictions)
-
             if num_models == 0:
-                print("警告: 'predictions' 字典为空，无法绘图。")
+                print("警告: predictions 为空。")
                 return None
 
             n_rows, n_cols = num_models + 1, 4
             fig, axes = plt.subplots(n_rows, n_cols,
-                                     figsize=(self.figsize_per_model[0], self.figsize_per_model[1] * n_rows))
+                                     figsize=(self.figsize_per_model[0], self.figsize_per_model[1] * n_rows),
+                                     constrained_layout=True)
             if n_rows == 1: axes = np.expand_dims(axes, axis=0)
 
-            # 准备RGB背景图
-            input_rgb = np.stack([input_img] * 3, axis=-1) if input_img.ndim == 2 else input_img
-
-            # --- 第一行：基准信息 ---
-            axes[0, 0].imshow(input_rgb);
+            # --- 第一行：Ground Truth ---
+            # Col 1: Input
+            axes[0, 0].imshow(input_rgb)
             axes[0, 0].set_title('Input Image')
-            axes[0, 1].imshow(gt_mask, cmap='viridis');
-            axes[0, 1].set_title('Ground Truth (Mask)')
+
+            # Col 2: GT Mask (Instance Color or Binary)
+            if self.mode == 'instance':
+                gt_display = self._cellpose_style_overlay(input_img_norm, gt_mask)
+                axes[0, 1].imshow(gt_display)
+                axes[0, 1].set_title('Ground Truth (Instance Overlay)')
+            else:
+                axes[0, 1].imshow(gt_mask, cmap='viridis')
+                axes[0, 1].set_title('Ground Truth (Binary Mask)')
+
+            # Col 3: GT Boundary
+            # find_boundaries 对整数 Label 依然有效，能画出粘连边界
             gt_boundaries = find_boundaries(gt_mask, mode='thick')
-            gt_boundary_overlay = input_rgb.copy();
-            gt_boundary_overlay[gt_boundaries] = self.gt_color
-            axes[0, 2].imshow(gt_boundary_overlay);
+            gt_boundary_overlay = input_rgb.copy()
+            gt_boundary_overlay[gt_boundaries > 0] = self.gt_color
+            axes[0, 2].imshow(gt_boundary_overlay)
             axes[0, 2].set_title('Ground Truth (Boundary)')
-            axes[0, 3].axis('off')
+
+            axes[0, 3].axis('off')  # 第一行第四列留空
 
             wandb_caption = "Segmentation Comparison:"
 
-            # --- 后续行：模型对比 ---
+            # --- 后续行：模型预测 ---
             for i, (model_name, results) in enumerate(predictions.items()):
                 row_idx = i + 1
                 ax_boundary, ax_mask, ax_pred_boundary, ax_err_map = axes[row_idx]
-
-                pred_prob_map = self._prepare_image_for_plotting(results['pred'], is_mask=True, target_size=target_size)
-                pred_mask = (pred_prob_map > self.threshold)
                 metrics = results.get('metrics', {})
 
-                # --- 列1-3：边界对比 ---
-                pred_boundaries = find_boundaries(pred_mask, mode='thick')
-                intersection = gt_boundaries & pred_boundaries
-                combined_boundary_img = input_rgb.copy()
-                combined_boundary_img[pred_boundaries] = self.pred_color
-                combined_boundary_img[gt_boundaries] = self.gt_color
-                combined_boundary_img[intersection] = self.intersect_color
+                # 获取预测 Mask (Instance 模式下为 Int, Binary 下为 Bool)
+                pred_raw = self._prepare_image_for_plotting(results['pred'], is_mask=True, target_size=target_size)
 
-                dice_str, iou_str = self._format_metric(metrics.get("dice")), self._format_metric(metrics.get("iou"))
-                title = f'Boundaries (GT:G, Pred:R)\n{model_name}: Dice: {dice_str} | IoU: {iou_str}'
+                # --- 列1: Boundary Comparison (GT vs Pred) ---
+                pred_boundaries = find_boundaries(pred_raw, mode='thick')
+                intersection = np.logical_and(gt_boundaries, pred_boundaries)
+
+                combined_boundary_img = input_rgb.copy() * 0.5  # 压暗背景
+                combined_boundary_img[gt_boundaries > 0] = self.gt_color  # Green
+                combined_boundary_img[pred_boundaries > 0] = self.pred_color  # Red
+                combined_boundary_img[intersection > 0] = self.intersect_color  # Yellow (Overlap)
+
+                dice_str = self._format_metric(metrics.get("dice") or metrics.get("map_50"))  # 尝试获取Dice或mAP
+                iou_str = self._format_metric(metrics.get("iou") or metrics.get("map_75"))
+
                 ax_boundary.imshow(combined_boundary_img)
-                ax_boundary.set_title(title, fontsize=10)
+                ax_boundary.set_title(f'{model_name}\nBoundaries (GT:G, Pred:R)', fontsize=10)
 
-                ax_mask.imshow(pred_prob_map, cmap='viridis')
-                ax_mask.set_title(f'Prediction Mask ({model_name})')
-                
+                # --- 列2: Prediction Mask (Overlay) ---
+                if self.mode == 'instance':
+                    pred_display = self._cellpose_style_overlay(input_img_norm, pred_raw)
+                    ax_mask.imshow(pred_display)
+                else:
+                    ax_mask.imshow(pred_raw, cmap='viridis')
+                ax_mask.set_title(f'Pred Mask\nMetric1: {dice_str} | Metric2: {iou_str}')
+
+                # --- 列3: Prediction Boundary Only ---
                 pred_boundary_overlay = input_rgb.copy()
-                pred_boundary_overlay[pred_boundaries] = self.pred_color
+                pred_boundary_overlay[pred_boundaries > 0] = self.pred_color
                 ax_pred_boundary.imshow(pred_boundary_overlay)
-                ax_pred_boundary.set_title(f'Prediction Boundary ({model_name})')
+                ax_pred_boundary.set_title(f'Pred Boundary Only')
 
-                # --- 列4：差异误差图 ---
-                false_positive = pred_mask & ~gt_mask
-                false_negative = ~pred_mask & gt_mask
-                true_positive = pred_mask & gt_mask
+                # --- 列4: Error Map (Binary Foreground Error) ---
+                # 注意：为了直观展示漏检/误检，我们将 Instance Mask 转为 Binary (前景/背景)
+                gt_binary = (gt_mask > 0)
+                pred_binary = (pred_raw > 0)
 
-                tp_pixels = np.sum(true_positive)
-                fp_pixels = np.sum(false_positive)
-                fn_pixels = np.sum(false_negative)
+                false_positive = pred_binary & ~gt_binary  # 背景被预测为细胞
+                false_negative = ~pred_binary & gt_binary  # 细胞没被预测出来
+                true_positive = pred_binary & gt_binary  # 重叠部分 (忽略ID错误)
 
                 mixed_image = input_rgb.copy()
+                # 创建彩色遮罩层
                 overlay = np.zeros_like(mixed_image)
-                overlay[false_positive], overlay[false_negative], overlay[
-                    true_positive] = self.color_fp, self.color_fn, self.color_tp
+                overlay[false_positive] = self.color_fp  # Red
+                overlay[false_negative] = self.color_fn  # Cyan/Blue
+                overlay[true_positive] = self.color_tp  # Green
+
+                # 混合
                 mix_mask = (false_positive | false_negative | true_positive)
-                mixed_image[mix_mask] = (1 - self.alpha) * mixed_image[mix_mask] + self.alpha * overlay[mix_mask]
+                if mix_mask.any():
+                    mixed_image[mix_mask] = (1 - self.alpha) * mixed_image[mix_mask] + self.alpha * overlay[mix_mask]
+
                 ax_err_map.imshow(mixed_image)
 
-                # --- 6a. 自动计算与展示TP/FP/FN比例 ---
-                total_pixels = tp_pixels + fp_pixels + fn_pixels
-                tp_pct, fp_pct, fn_pct = np.sum(true_positive) / total_pixels, np.sum(
-                    false_positive) / total_pixels, np.sum(false_negative) / total_pixels
-                legend_elements = [
-                    Patch(facecolor=self.color_tp, label=f'TP ({tp_pct:.2%})'),
-                    Patch(facecolor=self.color_fp, label=f'FP ({fp_pct:.2%})'),
-                    Patch(facecolor=self.color_fn, label=f'FN ({fn_pct:.2%})'),
-                ]
-                # --- 5. 图例与axis('off') ---
-                ax_err_map.legend(handles=legend_elements, loc='lower right', fontsize='small')
-                ax_err_map.set_title(f'Error Map ({model_name})')
+                # 计算前景像素比例
+                total_pixels = np.sum(mix_mask) + 1e-6
+                tp_pct = np.sum(true_positive) / total_pixels
+                fp_pct = np.sum(false_positive) / total_pixels
+                fn_pct = np.sum(false_negative) / total_pixels
 
-                # --- 6b. W&B更友好 ---
-                wandb_caption += f" {model_name}: Dice={dice_str}, IoU={iou_str}, FP={fp_pct:.2%}, FN={fn_pct:.2%};"
+                legend_elements = [
+                    Patch(facecolor=self.color_tp, label=f'FG Match ({tp_pct:.1%})'),
+                    Patch(facecolor=self.color_fp, label=f'False Pos ({fp_pct:.1%})'),
+                    Patch(facecolor=self.color_fn, label=f'False Neg ({fn_pct:.1%})'),
+                ]
+                ax_err_map.legend(handles=legend_elements, loc='lower right', fontsize='x-small')
+                ax_err_map.set_title(f'Foreground Error Map')
+
+                wandb_caption += f" {model_name}: M1={dice_str}, M2={iou_str};"
 
             for ax in axes.flatten():
                 ax.axis('off')
-            plt.tight_layout(pad=1.0, h_pad=2.0, w_pad=1.5)
 
             if output_mode == 'show':
                 plt.show()
             elif output_mode == 'save':
                 if save_path:
                     fig.savefig(save_path, bbox_inches='tight', dpi=150)
-                    print(f"图像已保存至: {save_path}")
                 else:
-                    print("错误: output_mode='save' 需要提供 save_path 参数。")
+                    print("错误: output_mode='save' 需要 save_path")
             elif output_mode == 'wandb':
-                # wandb_image = wandb.Image(fig, caption=wandb_caption)
-                wandb_image = wandb.Image(fig)
+                wandb_image = wandb.Image(fig, caption=wandb_caption)
                 plt.close(fig)
                 return wandb_image
             plt.close(fig)
+
         except Exception as e:
+            import traceback
+            traceback.print_exc()
             print(f"生成图像时出错: {e}")
             if 'fig' in locals(): plt.close(fig)
             return None

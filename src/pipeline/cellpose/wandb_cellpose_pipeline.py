@@ -86,13 +86,29 @@ class WandBCellposePipeline(WandBPipeline, CellposePipeline):
                         images.append(img)
 
                         # 真实标签
-                        if isinstance(targets, dict) and "mask" in targets:
-                            mask = targets["mask"][j].cpu().numpy()
-                            if mask.ndim == 3 and mask.shape[0] == 1:
-                                mask = mask[0]
-                            masks.append(mask)
-                        else:
-                            masks.append(None)
+                        # if isinstance(targets, dict) and "mask" in targets:
+                        #     mask = targets["mask"][j].cpu().numpy()
+                        #     if mask.ndim == 3 and mask.shape[0] == 1:
+                        #         mask = mask[0]
+                        #     masks.append(mask)
+                        # else:
+                        #     masks.append(None)
+
+                        try:
+                            flow_path = Path(batch["label_path"][j])
+                            gt_path = flow_path.parents[1] / 'masks' / flow_path.with_suffix('.tif').name
+                            gt_mask = cv2.imread(str(gt_path), cv2.IMREAD_UNCHANGED)
+                            if gt_mask is None:
+                                raise FileNotFoundError(f"无法读取: {gt_path}")
+
+                            masks.append(gt_mask)
+
+                        except Exception as e:
+                            if isinstance(targets, dict) and "mask" in targets:
+                                m = targets["mask"][j].cpu().numpy()
+                                masks.append(m[0] if m.ndim == 3 else m)
+                            else:
+                                masks.append(np.zeros_like(img))  
 
                         # 预测结果
                         if "pred_masks" in postprocessed:
