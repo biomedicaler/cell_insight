@@ -12,6 +12,7 @@ from torch.utils.data import DataLoader
 import logging
 from .base_data_manager import BaseDataManager
 from .csv_dataset import create_dataloader
+from torch.utils.data import ConcatDataset
 
 logger = logging.getLogger(__name__)
 
@@ -97,7 +98,18 @@ class CSVDataManager(BaseDataManager):
 
         # CSV列名配置
         self.image_key = csv_config.get("image_key", data_config.get("image_key", "image_path"))
-        self.target_key = csv_config.get("target_key", data_config.get("target_key", "mask_path"))
+        
+        # 标签模式配置（需要在设置target_key之前）
+        self.mode = csv_config.get("mode", data_config.get("label_type", "mask"))
+        
+        # 根据mode自动设置target_key
+        if self.mode == 'flow':
+            # flow模式：使用flow_path列
+            self.target_key = csv_config.get("target_key", data_config.get("target_key", "flow_path"))
+        else:
+            # mask模式：使用mask_path列
+            self.target_key = csv_config.get("target_key", data_config.get("target_key", "mask_path"))
+        
         self.weight_key = csv_config.get("weight_key", data_config.get("weight_key", "sample_weight"))
 
         # 数据根目录
@@ -105,8 +117,8 @@ class CSVDataManager(BaseDataManager):
         if self.data_root:
             self.data_root = Path(self.data_root)
 
-        # 标签模式配置
-        self.mode = csv_config.get("mode", data_config.get("label_type", "mask"))
+        # 移除重复的mode设置（已经在上面设置了）
+        # self.mode = csv_config.get("mode", data_config.get("label_type", "mask"))
         self.imread_flag = csv_config.get("imread_flag", None)  # 默认在CSVDataset中使用cv2.IMREAD_GRAYSCALE
 
         # 筛选配置
@@ -139,13 +151,15 @@ class CSVDataManager(BaseDataManager):
             dataloader_kwargs = {
                 "batch_size": self.batch_size,
                 "num_workers": self.num_workers,
-                "transform": None,  # transform将在CSVDataset内部处理
+                "transform_config": self.transform_config,  # 改为 transform_config
                 "image_key": self.image_key,
                 "target_key": self.target_key,
                 "data_root": self.data_root,
                 "mode": self.mode,
                 "weight_key": self.weight_key,
                 "filter_config": self.filter_config,
+                "is_training": True,  # 训练数据加载器使用训练模式
+                "seed": self.seed,  # 传递随机种子
             }
 
             # 添加imread_flag（如果指定）
@@ -172,26 +186,32 @@ class CSVDataManager(BaseDataManager):
 
             self.train_loader = train_loader
 
-            # 创建验证数据加载器
+            # 创建验证数据加载器（验证时不需要数据增强）
+            val_dataloader_kwargs = dataloader_kwargs.copy()
+            val_dataloader_kwargs["is_training"] = False  # 验证数据加载器使用推理模式
+            
             val_loader = create_dataloader(
                 primary_csv_path=self.csv_path,
                 secondary_csv_path=self.secondary_csv,
                 mix_ratio=self.mix_ratio,
                 split="val",
                 worker_init_fn=self.worker_init_wrapper if self.seed is not None else None,
-                **dataloader_kwargs
+                **val_dataloader_kwargs
             )
 
             self.val_loader = val_loader
 
-            # 创建测试数据加载器
+            # 创建测试数据加载器（测试时不需要数据增强）
+            test_dataloader_kwargs = dataloader_kwargs.copy()
+            test_dataloader_kwargs["is_training"] = False  # 测试数据加载器使用推理模式
+            
             test_loader = create_dataloader(
                 primary_csv_path=self.csv_path,
                 secondary_csv_path=self.secondary_csv,
                 mix_ratio=self.mix_ratio,
                 split="test",
                 worker_init_fn=self.worker_init_wrapper if self.seed is not None else None,
-                **dataloader_kwargs
+                **test_dataloader_kwargs
             )
 
             self.test_loader = test_loader
@@ -280,16 +300,36 @@ class CSVDataManager(BaseDataManager):
     def set_training_mode(self, is_training: bool):
         """设置训练模式
 
-        注意：CSV数据集的数据变换是在创建时设置的，无法在运行时切换。
-        此方法主要用于保持接口一致性，仅记录日志。
-
         Args:
             is_training: 是否为训练模式
         """
-        logger.info(
-            f"CSV数据管理器训练模式设置请求: {'训练' if is_training else '推理'} "
-            f"(注意: CSV数据集的数据变换在创建时已固定，无法动态切换)"
-        )
+        # 更新所有数据集的状态
+        if hasattr(self, 'train_loader') and self.train_loader:
+            if hasattr(self.train_loader.dataset, 'set_training_mode'):
+                self.train_loader.dataset.set_training_mode(is_training)
+            elif isinstance(self.train_loader.dataset, ConcatDataset):
+                # 如果是ConcatDataset，需要更新所有子数据集
+                for dataset in self.train_loader.dataset.datasets:
+                    if hasattr(dataset, 'set_training_mode'):
+                        dataset.set_training_mode(is_training)
+        
+        if hasattr(self, 'val_loader') and self.val_loader:
+            if hasattr(self.val_loader.dataset, 'set_training_mode'):
+                self.val_loader.dataset.set_training_mode(False)  # 验证集始终使用推理模式
+            elif isinstance(self.val_loader.dataset, ConcatDataset):
+                for dataset in self.val_loader.dataset.datasets:
+                    if hasattr(dataset, 'set_training_mode'):
+                        dataset.set_training_mode(False)
+        
+        if hasattr(self, 'test_loader') and self.test_loader:
+            if hasattr(self.test_loader.dataset, 'set_training_mode'):
+                self.test_loader.dataset.set_training_mode(False)  # 测试集始终使用推理模式
+            elif isinstance(self.test_loader.dataset, ConcatDataset):
+                for dataset in self.test_loader.dataset.datasets:
+                    if hasattr(dataset, 'set_training_mode'):
+                        dataset.set_training_mode(False)
+        
+        logger.info(f"CSV数据管理器训练模式已设置为: {'训练' if is_training else '推理'}")
 
     def set_visualization_mode(self):
         """设置为可视化模式（训练时使用，带数据增强）"""
@@ -299,5 +339,5 @@ class CSVDataManager(BaseDataManager):
     def set_inference_mode(self):
         """设置为推理模式（最终推理时使用，不带数据增强）"""
         self.set_training_mode(False)
-        logger.info("已设置为推理模式（CSV数据集的数据变换在创建时已固定）")
+        logger.info("已设置为推理模式")
 

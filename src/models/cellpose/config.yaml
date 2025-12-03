@@ -18,7 +18,7 @@
 # 模型配置
 model:
   name: "CellposeModel"
-  pretrained_model: "C:\\Users\\CellS\\wsy_py\\test\\weights\\cpsam"
+  pretrained_model: "/home/wsy_cellspace/data/cpsam"
   diam_mean: 30.0
   device: "cuda"
   use_bfloat16: true
@@ -57,7 +57,7 @@ data:
   
 csv:
  
-  csv_path: "./data/data.csv"  # CSV索引文件路径，必须包含 'split' 列
+  csv_path: "/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1/fine0-tune.csv" 
   
   # 可选的辅数据集路径（用于混合微调模式）
   # secondary_csv: "./data/anchor.csv"  # 辅数据集CSV路径，如果指定则启用混合微调
@@ -67,14 +67,14 @@ csv:
   
   # CSV列名配置
   image_key: "image_path"      # CSV中图像路径的列名
-  target_key: "mask_path"      # CSV中标签路径的列名
+  target_key: "flow_path"      # CSV中标签路径的列名
   weight_key: "sample_weight"  # CSV中样本权重的列名（可选，如果不存在则使用统一权重）
   
   # 数据根目录（如果CSV中的路径是相对路径，需要指定此参数）
-  # data_root: "./data"  # 数据根目录，CSV中的路径将相对于此目录
+  data_root: "/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1"  # 数据根目录，CSV中的路径将相对于此目录
   
   # 标签模式配置
-  mode: "mask"  # 可选值: "mask"（掩码）或 "flow"（流场）
+  mode: "flow"  # 可选值: "mask"（掩码）或 "flow"（流场）
   
   # 图像读取标志（可选）
   # imread_flag: 0  # cv2.IMREAD_GRAYSCALE=0, cv2.IMREAD_COLOR=1, cv2.IMREAD_UNCHANGED=-1
@@ -153,7 +153,7 @@ postprocessing:
 
 # # Pipeline配置
 pipeline:
-  type: "cellpose" # 可选: "cellpose" 或 "wandb_cellpose"
+  type: "wandb_cellpose" # 可选: "cellpose" 或 "wandb_cellpose"
   config:
     diameter: 30.0
     flow_threshold: 0.4
@@ -162,7 +162,7 @@ pipeline:
 
 # 可视化配置（可选）
 visualization:
-  enabled: false
+  enabled: true
   type: "wandb"
   log_frequency: 1
   log_images: true
@@ -172,13 +172,13 @@ visualization:
 # WandB配置（当启用可视化时使用）
 wandb:
   project: "cellinsight"
-  name: "cellpose_experiment_1113"
+  name: "cellpose_experiment_1203"
   entity: "crxc"
   tags: ["cellpose"]
 
 inference:
-  output_dir: "C:\\Users\\CellS\\Desktop\\PET\\incucyte1120\\cell1\\inference"  # 推理结果输出目录
+  output_dir: "/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1/inference_results/cellpose"  # 推理结果输出目录
   datasets: # 指定要对哪些数据集进行推理
     train: false   # 对训练集进行推理
-    val: true     # 对验证集进行推理
+    val: false     # 对验证集进行推理
     test: false    # 对测试集进行推理

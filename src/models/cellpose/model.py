@@ -130,7 +130,7 @@ class CellposeModel(BaseModel):
         if os.path.exists(model_path):
             try:
                 # 使用 TransformerMP 的加载方法
-                self.net.load_model(model_path, device=self.device, strict=True)
+                self.net.load_model(model_path, device=self.device, strict=False)
                 print(f"✅ 模型权重加载成功: {model_path}")
             except Exception as e:
                 # 如果失败，尝试标准加载方法

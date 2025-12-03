@@ -2,27 +2,15 @@ import torch
 import numpy as np
 import pandas as pd
 import cv2
-import albumentations as A
-from albumentations.pytorch import ToTensorV2
 from pathlib import Path
-from typing import Dict, Any, List, Optional, Union, Callable
+from typing import Dict, Any, List, Optional, Union, Callable, Tuple
 from torch.utils.data import Dataset, DataLoader, ConcatDataset, WeightedRandomSampler
+from PIL import Image
 import logging
 
+from ..utils.transforms import random_rotate_and_resize, normalize_img
+
 logger = logging.getLogger(__name__)
-
-
-def get_default_transforms() -> A.Compose:
-    """
-    返回默认的预处理流程：归一化 + 转Tensor
-    
-    Returns:
-        albumentations.Compose: 默认变换管道
-    """
-    return A.Compose([
-        A.Normalize(mean=(0.5,), std=(0.5,)),
-        ToTensorV2()
-    ])
 
 
 class CSVDataset(Dataset):
@@ -30,11 +18,10 @@ class CSVDataset(Dataset):
     通用 CSV 数据集类
     
     特性：
-    - 单模态图像读取（支持灰度图）
-    - 灵活的列名配置（image_key, target_key）
+    - 完全参照 image_dataset.py 的处理流程
     - 支持 mask 和 flow 两种标签模式
     - 样本权重支持（用于 WeightedRandomSampler）
-    - 数据预处理完全解耦（通过 transform 参数）
+    - 数据预处理完全解耦（通过 transform_config 参数）
     """
 
     def __init__(
@@ -43,10 +30,11 @@ class CSVDataset(Dataset):
         data_root: Optional[Union[str, Path]] = None,
         image_key: str = 'image_path',
         target_key: str = 'mask_path',
-        transform: Optional[A.Compose] = None,
         mode: str = 'mask',
         weight_key: str = 'sample_weight',
-        imread_flag: int = cv2.IMREAD_GRAYSCALE,
+        transform_config: Optional[Dict[str, Any]] = None,
+        is_training: bool = True,
+        seed: Optional[int] = None,
     ):
         """
         初始化 CSV 数据集
@@ -56,12 +44,13 @@ class CSVDataset(Dataset):
             data_root: 数据根目录（如果 CSV 中路径是相对路径，需要指定此参数）
             image_key: CSV 中图像路径的列名，默认 'image_path'
             target_key: CSV 中标签路径的列名，默认 'mask_path'
-            transform: Albumentations 变换管道。如果为 None，则使用 get_default_transforms()
             mode: 标签读取模式
                 - 'mask': 读取图片格式掩码 (png/tif/bmp)，输出 [H, W] 或 [1, H, W]
                 - 'flow': 读取 .npy 流场文件，输出 [C, H, W]
             weight_key: CSV 中样本权重的列名，默认 'sample_weight'
-            imread_flag: cv2.imread 的读取标志，默认 cv2.IMREAD_GRAYSCALE
+            transform_config: 数据变换配置字典
+            is_training: 是否为训练模式，训练时应用数据增强，推理时不应用
+            seed: 随机种子，用于可复现的数据增强
         """
         self.df = df.reset_index(drop=True)
         self.data_root = Path(data_root) if data_root else None
@@ -69,7 +58,12 @@ class CSVDataset(Dataset):
         self.target_key = target_key
         self.mode = mode
         self.weight_key = weight_key
-        self.imread_flag = imread_flag
+        self.transform_config = transform_config or {}
+        self.is_training = is_training
+        self.seed = seed
+        
+        # 当前epoch，用于生成可复现种子
+        self.current_epoch = 0
 
         # 验证必需的列是否存在
         if image_key not in self.df.columns:
@@ -77,26 +71,21 @@ class CSVDataset(Dataset):
         if target_key not in self.df.columns:
             raise ValueError(f"Required column '{target_key}' not found in DataFrame")
 
-        # 设置变换：如果为 None，使用默认变换
-        if transform is None:
-            self.transform = get_default_transforms()
-        else:
-            self.transform = transform
-
         logger.info(
             f"CSVDataset initialized: {len(self.df)} samples, "
-            f"mode={mode}, image_key={image_key}, target_key={target_key}"
+            f"mode={mode}, image_key={image_key}, target_key={target_key}, "
+            f"is_training={is_training}"
         )
 
     def _load_image(self, rel_path: Union[str, Path, float]) -> np.ndarray:
         """
-        加载图像文件
+        加载图像文件，完全参照 image_dataset.py 的处理流程
         
         Args:
             rel_path: 相对路径（可能是 NaN）
             
         Returns:
-            numpy.ndarray: 图像数组 [H, W]
+            numpy.ndarray: 图像数组 [H, W, 3] (RGB格式)
             
         Raises:
             FileNotFoundError: 文件不存在
@@ -116,23 +105,43 @@ class CSVDataset(Dataset):
         if not full_path.exists():
             raise FileNotFoundError(f"Image not found: {full_path}")
 
-        # 读取图像
-        img = cv2.imread(str(full_path), self.imread_flag)
+        # 加载图像，完全参照 image_dataset.py
+        if full_path.suffix.lower() in [".tif", ".tiff"]:
+            image = cv2.imread(str(full_path), cv2.IMREAD_UNCHANGED)
+            if image is None:
+                raise IOError(f"cv2.imread 无法加载图像: {full_path}")
 
-        if img is None:
-            raise IOError(f"Failed to load image: {full_path}")
+            # 统一颜色通道为 RGB
+            if len(image.shape) == 3:
+                if image.shape[2] == 3:
+                    image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+                elif image.shape[2] == 4:
+                    image = cv2.cvtColor(image, cv2.COLOR_BGRA2RGBA)
+        else:
+            image = np.array(Image.open(full_path))
 
-        return img
+        # 如果图像是RGBA (4通道)，只取RGB部分
+        if len(image.shape) == 3 and image.shape[2] == 4:
+            image = image[:, :, :3]
+
+        # 如果图像是单通道灰度图，扩展为3通道
+        # 经过此处理后，所有 image 数组的 shape 都保证是 (H, W, 3)
+        if len(image.shape) == 2:
+            image = cv2.cvtColor(image, cv2.COLOR_GRAY2RGB)
+
+        return image
 
     def _load_target(self, rel_path: Union[str, Path, float]) -> np.ndarray:
         """
-        加载标签/掩码文件
+        加载标签/掩码文件，完全参照 image_dataset.py 的处理流程
         
         Args:
             rel_path: 相对路径
             
         Returns:
             numpy.ndarray: 标签数组
+                - mask模式: [H, W] uint8
+                - flow模式: [C, H, W] float32 (格式: [cell_prob, flow_y, flow_x])
             
         Raises:
             FileNotFoundError: 文件不存在
@@ -152,61 +161,159 @@ class CSVDataset(Dataset):
         if not full_path.exists():
             raise FileNotFoundError(f"Target file not found: {full_path}")
 
-        if self.mode == 'flow':
-            # 流场模式：读取 .npy 文件
-            target = np.load(str(full_path))
-            
-            # 检查维度并转换为 [C, H, W] 格式（PyTorch 标准）
-            if target.ndim == 2:
-                target = target[np.newaxis, :, :]
-            elif target.ndim == 3:
-                # 判断是 [C, H, W] 还是 [H, W, C]
-                # 通常流场的通道数 C 较小（2 或 3），且 C < H 和 C < W
-                # 如果第一个维度明显小于后两个维度，可能是 [C, H, W]
-                # 如果最后一个维度明显小于前两个维度，可能是 [H, W, C]
-                dim0, dim1, dim2 = target.shape
-                if dim2 <= 10 and dim2 < dim0 and dim2 < dim1:
-                    # 可能是 [H, W, C] 格式，需要转换
-                    target = target.transpose(2, 0, 1)  # [H, W, C] -> [C, H, W]
-                elif dim0 <= 10 and dim0 < dim1 and dim0 < dim2:
-                    pass
+        # 完全参照 image_dataset.py 的 _load_label 方法
+        try:
+            if self.mode == 'mask':
+                # 加载传统掩码
+                if full_path.suffix.lower() in [".tif", ".tiff"]:
+                    mask = cv2.imread(str(full_path), cv2.IMREAD_UNCHANGED)
                 else:
-                    # 无法确定，默认假设是 [H, W, C] 并转换
-                    logger.warning(
-                        f"Ambiguous target shape {target.shape}, "
-                        f"assuming [H, W, C] and converting to [C, H, W]"
-                    )
-                    target = target.transpose(2, 0, 1)
+                    mask = np.array(Image.open(full_path))
+
+                if len(mask.shape) == 3:
+                    mask = mask[:, :, 0]  # 取第一个通道
+
+                return mask.astype(np.uint8)
+
+            else:  # flow
+                # 加载流场标签 [cell_prob, flow_y, flow_x]
+                labels = np.load(str(full_path), allow_pickle=True)
+
+                # 检查维度并转换为 [C, H, W] 格式
+                if labels.ndim == 2:
+                    # [H, W] -> [1, H, W]
+                    labels = labels[np.newaxis, :, :]
+                elif labels.ndim == 3:
+                    # 判断是 [C, H, W] 还是 [H, W, C]
+                    dim0, dim1, dim2 = labels.shape
+                    if dim2 <= 10 and dim2 < dim0 and dim2 < dim1:
+                        # 可能是 [H, W, C] 格式，需要转换
+                        labels = labels.transpose(2, 0, 1)  # [H, W, C] -> [C, H, W]
+                    elif dim0 <= 10 and dim0 < dim1 and dim0 < dim2:
+                        # 已经是 [C, H, W] 格式
+                        pass
+                    else:
+                        # 无法确定，默认假设是 [H, W, C] 并转换
+                        logger.warning(
+                            f"Ambiguous target shape {labels.shape}, "
+                            f"assuming [H, W, C] and converting to [C, H, W]"
+                        )
+                        labels = labels.transpose(2, 0, 1)
+                
+                # 确保格式为 [cell_prob, flow_y, flow_x]，共3个通道
+                if labels.shape[0] == 3:
+                    # 格式: [cell_prob, flow_y, flow_x]
+                    return labels.astype(np.float32)
+                else:
+                    raise ValueError(f"不支持的流场标签格式: {labels.shape}, 期望 [3, H, W]")
+
+        except Exception as e:
+            logger.error(f"标签加载失败: {full_path}, 错误: {e}")
+            raise
+
+    def _apply_transforms(
+        self,
+        image: np.ndarray,
+        label: np.ndarray,
+        epoch: int = 0,
+        idx: int = 0,
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """
+        应用数据变换，完全参照 image_dataset.py 的 _apply_transforms 方法
+        
+        Args:
+            image: 图像数组 [H, W, 3]
+            label: 标签数组 [H, W] 或 [C, H, W]
+            epoch: 当前epoch
+            idx: 样本索引
+            
+        Returns:
+            Tuple[np.ndarray, np.ndarray]: 变换后的图像和标签
+        """
+        target_size = self.transform_config.get("target_size", (256, 256))
+        if isinstance(target_size, int):
+            target_size = (target_size, target_size)
+
+        enable_augmentation = self.transform_config.get("enable_augmentation", True)
+
+        # 只有在训练模式下才应用数据增强
+        if enable_augmentation and self.is_training:
+            scale_range = self.transform_config.get("scale_range", 1.0)
+            do_flip = self.transform_config.get("do_flip", True)
+            rotate = self.transform_config.get("rotate", True)
+
+            # 将图像转换为 [C, H, W] 格式
+            if len(image.shape) == 3:
+                image_transposed = np.transpose(image, (2, 0, 1))
             else:
-                raise ValueError(f"Unsupported target shape: {target.shape}")
-            
-            return target.astype(np.float32)
-        else:
-            # mask 模式：读取图片格式
-            target = cv2.imread(str(full_path), cv2.IMREAD_UNCHANGED)
-            
-            if target is None:
-                raise IOError(f"Failed to load target: {full_path}")
-            
-            # 处理多通道掩码（取第一个通道）
-            if len(target.shape) == 3:
-                target = target[:, :, 0]
-            
-            return target.astype(np.uint8)
+                image_transposed = image[np.newaxis, :, :]
+
+            # 统一处理标签：确保标签为 [C, H, W] 格式
+            if len(label.shape) == 2:
+                # 掩码：[H, W] -> [1, H, W]
+                label_transposed = label[np.newaxis, :, :]
+            else:
+                # 流场标签：[C, H, W] -> [C, H, W]
+                label_transposed = label
+
+            # 生成基于基础种子、epoch和样本索引的组合种子
+            if self.seed is not None:
+                # 简化的种子生成：base_seed + epoch * 大质数 + idx
+                combined_seed = (self.seed + epoch * 50000 + idx) % (2**32)
+            else:
+                combined_seed = None
+
+            imgi, lbl, scale = random_rotate_and_resize(
+                X=[image_transposed],
+                Y=[label_transposed],
+                scale_range=scale_range,
+                xy=target_size,
+                do_flip=do_flip,
+                rotate=rotate,
+                random_per_image=True,
+                seed=combined_seed,
+            )
+
+            # 将结果转回 [H, W, C] 格式
+            if imgi[0].shape[0] == 3:
+                image = np.transpose(imgi[0], (1, 2, 0))
+            else:
+                image = imgi[0][0]
+
+            label = lbl[0]
+
+        return image, label
+
+    def set_training_mode(self, is_training: bool):
+        """动态设置训练模式
+        
+        Args:
+            is_training: 是否为训练模式
+        """
+        self.is_training = is_training
+        logger.info(f"数据集训练模式已设置为: {'训练' if is_training else '推理'}")
+
+    def set_epoch(self, epoch: int):
+        """设置当前epoch，用于生成可复现的随机种子
+        
+        Args:
+            epoch: 当前epoch
+        """
+        self.current_epoch = epoch
 
     def __len__(self) -> int:
         return len(self.df)
 
     def __getitem__(self, idx: int) -> Dict[str, Any]:
         """
-        获取数据项
+        获取数据项，完全参照 image_dataset.py 的处理流程
         
         Args:
             idx: 样本索引
             
         Returns:
             包含以下键的字典:
-            - image: torch.Tensor [1, H, W] 或 [H, W] 图像
+            - image: torch.Tensor [C, H, W] 图像
             - label: torch.Tensor [H, W] 或 [C, H, W] 标签
             - image_path: str 图像文件路径
             - label_path: str 标签文件路径
@@ -216,7 +323,6 @@ class CSVDataset(Dataset):
         row = self.df.iloc[idx]
 
         # 构建完整路径（用于返回）
-        # 注意：如果路径是 NaN，_load_image 和 _load_target 会抛出异常
         image_rel_path = str(row[self.image_key]) if not pd.isna(row[self.image_key]) else ""
         target_rel_path = str(row[self.target_key]) if not pd.isna(row[self.target_key]) else ""
         
@@ -230,65 +336,42 @@ class CSVDataset(Dataset):
         # 1. 加载图像（会检查 NaN 并抛出异常）
         image = self._load_image(row[self.image_key])
 
-        # 2. 加载标签（会检查 NaN 并抛出异常）
-        target = self._load_target(row[self.target_key])
+        # 2. 图像预处理：转换为float32并归一化（完全参照 image_dataset.py）
+        image = image.astype(np.float32)
+        image = normalize_img(image, axis=-1)
 
-        # 3. 应用 Albumentations 变换
-        if self.transform:
-            # 对于 flow 模式的多通道 target，需要特殊处理
-            if self.mode == 'flow' and target.ndim == 3:
-                # 将 [C, H, W] 转回 [H, W, C] 以适配 albumentations
-                target_for_aug = target.transpose(1, 2, 0)
-                augmented = self.transform(image=image, mask=target_for_aug)
-                image = augmented['image']
-                target_aug = augmented['mask']
-                # 转回 [C, H, W]
-                if target_aug.ndim == 3:
-                    target = target_aug.transpose(2, 0, 1)
-                else:
-                    target = target_aug[np.newaxis, :, :]
-            else:
-                # mask 模式：单通道
-                augmented = self.transform(image=image, mask=target)
-                image = augmented['image']
-                target = augmented['mask']
+        # 3. 加载标签（会检查 NaN 并抛出异常）
+        label = self._load_target(row[self.target_key])
 
-        # 4. 转换为 Tensor（如果 transform 没有转换）
-        if not isinstance(image, torch.Tensor):
-            if image.ndim == 2:
-                # [H, W] -> [1, H, W]
-                image = torch.from_numpy(image).unsqueeze(0).float()
-            else:
-                image = torch.from_numpy(image).float()
+        # 4. 应用数据变换（完全参照 image_dataset.py）
+        epoch = self.current_epoch
+        image, label = self._apply_transforms(image, label, epoch, idx)
 
-        if not isinstance(target, torch.Tensor):
-            if self.mode == 'flow':
-                # 流场：确保是 [C, H, W] 格式
-                if target.ndim == 2:
-                    target = torch.from_numpy(target).unsqueeze(0).float()
-                else:
-                    target = torch.from_numpy(target).float()
-            else:
-                # mask：确保是 [H, W] 或 [1, H, W] 格式
-                if target.ndim == 2:
-                    target = torch.from_numpy(target).long()
-                else:
-                    target = torch.from_numpy(target).long()
+        # 5. 转换为tensor（完全参照 image_dataset.py）
+        image = torch.from_numpy(image.copy()).permute(2, 0, 1)  # [H, W, C] -> [C, H, W]
 
-        # 5. 提取元数据
+        # 统一处理标签tensor转换
+        if len(label.shape) == 2:
+            # 掩码：[H, W] -> [1, H, W]
+            label = torch.from_numpy(label).unsqueeze(0)
+        else:
+            # 流场标签：[C, H, W] -> [C, H, W]
+            label = torch.from_numpy(label)
+
+        # 6. 提取元数据
         metadata = {}
         for key in ['cell_type', 'condition', 'source', 'split']:
             if key in row:
                 metadata[key] = row[key]
 
-        # 6. 获取样本权重
+        # 7. 获取样本权重
         sample_weight = float(row.get(self.weight_key, 1.0))
         if pd.isna(sample_weight):
             sample_weight = 1.0
 
         return {
             "image": image,
-            "label": target,
+            "label": label,
             "image_path": image_path,
             "label_path": label_path,
             "sample_weight": sample_weight,
@@ -321,11 +404,12 @@ def create_dataset(
     data_root: Optional[Union[str, Path]] = None,
     image_key: str = 'image_path',
     target_key: str = 'mask_path',
-    transform: Optional[A.Compose] = None,
     mode: str = 'mask',
     filter_config: Optional[Dict[str, Any]] = None,
     weight_key: str = 'sample_weight',
-    imread_flag: int = cv2.IMREAD_GRAYSCALE,
+    transform_config: Optional[Dict[str, Any]] = None,
+    is_training: bool = True,
+    seed: Optional[int] = None,
     **kwargs
 ) -> CSVDataset:
     """
@@ -337,13 +421,14 @@ def create_dataset(
         data_root: 数据根目录
         image_key: CSV 中图像路径的列名
         target_key: CSV 中标签路径的列名
-        transform: Albumentations 变换管道（None 时使用默认变换）
         mode: 标签读取模式（'mask' 或 'flow'）
         filter_config: 筛选配置字典
             - 示例: {'cell_type': 'HeLa', 'source': 'finetune'}
             - 支持列表值: {'cell_type': ['HeLa', 'A549']}
         weight_key: CSV 中样本权重的列名
-        imread_flag: cv2.imread 的读取标志
+        transform_config: 数据变换配置字典
+        is_training: 是否为训练模式
+        seed: 随机种子
         **kwargs: 其他传递给 CSVDataset 的参数
         
     Returns:
@@ -408,10 +493,11 @@ def create_dataset(
         data_root=data_root,
         image_key=image_key,
         target_key=target_key,
-        transform=transform,
         mode=mode,
         weight_key=weight_key,
-        imread_flag=imread_flag,
+        transform_config=transform_config,
+        is_training=is_training,
+        seed=seed,
         **kwargs
     )
 
@@ -428,17 +514,18 @@ def create_dataloader(
     mix_ratio: float = 1.0,
     batch_size: int = 16,
     num_workers: int = 4,
-    transform: Optional[A.Compose] = None,
     image_key: str = 'image_path',
     target_key: str = 'mask_path',
     data_root: Optional[Union[str, Path]] = None,
     mode: str = 'mask',
     weight_key: str = 'sample_weight',
-    imread_flag: int = cv2.IMREAD_GRAYSCALE,
     filter_config: Optional[Dict[str, Any]] = None,
     split: str = 'train',
     secondary_split: Optional[str] = None,
     worker_init_fn: Optional[Callable] = None,
+    transform_config: Optional[Dict[str, Any]] = None,
+    is_training: bool = True,
+    seed: Optional[int] = None,
     **kwargs
 ) -> DataLoader:
     """
@@ -451,19 +538,20 @@ def create_dataloader(
                    例如 0.5 代表辅数据采样量是主数据的 0.5 倍.
         batch_size: 批次大小
         num_workers: DataLoader 工作进程数
-        transform: Albumentations 变换管道
         image_key: CSV 中图像路径的列名
         target_key: CSV 中标签路径的列名
         data_root: 数据根目录
         mode: 标签读取模式（'mask' 或 'flow'）
         weight_key: CSV 中样本权重的列名
-        imread_flag: cv2.imread 的读取标志
         filter_config: 筛选配置字典
         split: 数据集分割（'train', 'val', 'test'），用于主数据集
         secondary_split: 辅数据集的分割（'train', 'val', 'test'）。如果为 None，则：
             - 如果 secondary_csv 有 split 列，使用与主数据集相同的 split
             - 如果 secondary_csv 没有 split 列，使用所有数据（适用于 anchor 数据）
         worker_init_fn: DataLoader worker 初始化函数（用于设置随机种子）
+        transform_config: 数据变换配置字典
+        is_training: 是否为训练模式
+        seed: 随机种子
         **kwargs: 其他传递给 CSVDataset 的参数
         
     Returns:
@@ -477,11 +565,12 @@ def create_dataloader(
         data_root=data_root,
         image_key=image_key,
         target_key=target_key,
-        transform=transform,
         mode=mode,
         filter_config=filter_config,
         weight_key=weight_key,
-        imread_flag=imread_flag,
+        transform_config=transform_config,
+        is_training=is_training,
+        seed=seed,
         **kwargs
     )
     
@@ -515,11 +604,12 @@ def create_dataloader(
         data_root=data_root,
         image_key=image_key,
         target_key=target_key,
-        transform=transform,  # 必须保持变换一致
         mode=mode,
         filter_config=filter_config,
         weight_key=weight_key,
-        imread_flag=imread_flag,
+        transform_config=transform_config,  # 必须保持变换一致
+        is_training=is_training,
+        seed=seed,
         **kwargs
     )
     

@@ -623,8 +623,18 @@ class BasePipeline(ABC):
                 - predictions: Dict[str, Any] - 预测结果字典（通过postprocess_predictions处理）
         """
         # 准备数据
-        processed_data = self.prepare_data(batch_data)
+        logger.info(f"准备数据的shape: {batch_data['input'].shape}")
+        logger.info(f"准备数据的label的shape: {batch_data['label'].shape}")
+        logger.info(f"准备数据的flow的shape: {batch_data['flow'].shape}")
+        logger.info(f"准备数据的label_type: {batch_data['label_type']}")
+        logger.info(f"准备数据的flow_type: {batch_data['flow_type']}")
 
+        processed_data = self.prepare_data(batch_data)
+        logger.info(f"处理后的数据的shape: {processed_data['input'].shape}")
+        logger.info(f"处理后的数据的label的shape: {processed_data['label'].shape}")
+        logger.info(f"处理后的数据的flow的shape: {processed_data['flow'].shape}")
+        logger.info(f"处理后的数据的label_type: {processed_data['label_type']}")
+        logger.info(f"处理后的数据的flow_type: {processed_data['flow_type']}")
         # 前向传播
         predictions = self.model(processed_data["input"])
 

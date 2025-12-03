@@ -491,7 +491,7 @@ def main():
     parser.add_argument(
         "--data_dir",
         type=str,
-        default="C:\\Users\\CellS\\Desktop\\PET\\incucyte1120\\cell1",
+        default=None,
         help="数据目录（智能模式：如果配置中未指定则使用此路径）",
     )
     parser.add_argument(
@@ -503,13 +503,13 @@ def main():
     parser.add_argument(
         "--output_dir",
         type=str,
-        default="C:\\Users\\CellS\\Desktop\\PET\\incucyte1120\\cell1\\inference_results",
-        help="输出目录（推理配置中output_dir的父目录，会为每个模型创建子目录）",
+        default='/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1/inference_results/cellpose',
+        help="输出目录(推理配置中output_dir的父目录，会为每个模型创建子目录)",
     )
 
     # 训练参数
     parser.add_argument(
-        "--epochs", type=int, default=0, help="训练轮数（覆盖配置文件设置）"
+        "--epochs", type=int, default=5, help="训练轮数（覆盖配置文件设置）"
     )
     parser.add_argument(
         "--learning_rate", type=float, default=None, help="学习率（覆盖配置文件设置）"
