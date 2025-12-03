@@ -8,6 +8,7 @@ import logging
 from .base_data_manager import BaseDataManager
 from .image_data_manager import ImageDataManager
 from .coco_data_manager import LiveCellCOCODataManager
+from .csv_data_manager import CSVDataManager
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +19,7 @@ class DataManagerFactory:
     _managers = {
         "livecell_coco": LiveCellCOCODataManager,
         "image": ImageDataManager,
+        "csv": CSVDataManager,
     }
 
     @classmethod
@@ -27,7 +29,7 @@ class DataManagerFactory:
         """创建数据管理器
 
         Args:
-            manager_type: 管理器类型 ("livecell_coco", "image")
+            manager_type: 管理器类型 ("livecell_coco", "image", "csv")
             config: 配置字典
 
         Returns:

@@ -326,7 +326,7 @@ def main():
     parser.add_argument('--split', type=str, default='test', choices=['train', 'val', 'test'])
     parser.add_argument('--dataset-name', type=str, default='dataset-1')
     parser.add_argument('--reference-model', type=str, default=None)
-    parser.add_argument('--plot-bad-cases', action='store_true', default=True)
+    parser.add_argument('--plot-bad-cases', action='store_false', default=True)
     parser.add_argument('--plot-threshold', type=float, default=0.7)
     parser.add_argument('--wandb-project', type=str, default="cellinsight")
     parser.add_argument('--wandb-entity', type=str, default="crxc")

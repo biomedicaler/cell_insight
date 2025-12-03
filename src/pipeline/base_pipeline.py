@@ -203,7 +203,12 @@ class BasePipeline(ABC):
         self.logger.info(f"将在模型设置后加载检查点: {checkpoint_path}")
 
     def _load_pending_checkpoint(self):
-        """加载待处理的检查点"""
+        """加载待处理的检查点
+        
+        根据配置中的 load_model 参数决定是否加载模型权重：
+        - load_model=True: 加载checkpoint中的模型权重（恢复训练场景）
+        - load_model=False: 跳过模型权重加载，只加载优化器和lr_scheduler（微调场景，保留预训练权重）
+        """
         if (
             not hasattr(self, "_pending_checkpoint_load")
             or not self._pending_checkpoint_load
@@ -212,6 +217,8 @@ class BasePipeline(ABC):
 
         load_config = self._pending_checkpoint_load
         checkpoint_path = load_config.get("path")
+        # 从配置中读取 load_model，默认为 True（直接载入checkpoint）
+        load_model_weights = load_config.get("load_model", True)
 
         try:
             # 加载检查点
@@ -219,12 +226,17 @@ class BasePipeline(ABC):
                 filepath=checkpoint_path,
                 load_optimizer=load_config.get("load_optimizer", True),
                 load_lr_scheduler=load_config.get("load_lr_scheduler", True),
+                load_model=load_model_weights,
             )
 
             # 记录加载信息
             epoch = checkpoint_data.get("epoch", "Unknown")
             metrics = checkpoint_data.get("metrics", {})
             self.logger.info(f"✅ 检查点加载成功: {checkpoint_path}")
+            if load_model_weights:
+                self.logger.info(f"   模型权重: 已加载")
+            else:
+                self.logger.info(f"   模型权重: 已跳过（保留预训练权重）")
             self.logger.info(f"   训练轮数: {epoch}")
             if metrics:
                 self.logger.info(f"   训练指标: {metrics}")
@@ -309,7 +321,11 @@ class BasePipeline(ABC):
         )
 
     def load_checkpoint(
-        self, filepath: str, load_optimizer: bool = True, load_lr_scheduler: bool = True
+        self, 
+        filepath: str, 
+        load_optimizer: bool = True, 
+        load_lr_scheduler: bool = True,
+        load_model: bool = True
     ) -> Dict[str, Any]:
         """加载检查点
 
@@ -317,6 +333,7 @@ class BasePipeline(ABC):
             filepath: 检查点文件路径
             load_optimizer: 是否加载优化器状态
             load_lr_scheduler: 是否加载学习率调度器状态
+            load_model: 是否加载模型权重（默认 True）。如果为 False，只加载优化器和lr_scheduler状态
 
         Returns:
             Dict[str, Any]: 检查点数据，包含以下字段：
@@ -336,6 +353,7 @@ class BasePipeline(ABC):
             model=self.model,
             optimizer=self.optimizer if load_optimizer else None,
             lr_scheduler=self.lr_scheduler if load_lr_scheduler else None,
+            load_model=load_model,
         )
 
     def step_lr_scheduler(

@@ -1,11 +1,19 @@
 # Cellpose模型配置文件
 # 
 # 使用说明：
-# 1. 修改 data 部分中的路径配置，支持相对路径和绝对路径
-# 2. 相对路径相对于项目根目录，绝对路径以 / 开头
-# 3. 训练时可通过命令行参数覆盖配置中的路径：
+# 1. 数据管理器类型选择：
+#    - 设置 data.type = "image" 使用预分割目录结构（默认）
+#    - 设置 data.type = "csv" 使用CSV索引文件（需要配置 csv 部分）
+# 2. 修改 data 部分中的路径配置，支持相对路径和绝对路径
+# 3. 相对路径相对于项目根目录，绝对路径以 / 开头
+# 4. 训练时可通过命令行参数覆盖配置中的路径：
 #    python train_models.py --models cellpose --data_dir /path/to/data --output_dir /path/to/results
-# 4. 确保所有指定的目录存在，或程序会自动创建输出目录
+# 5. 确保所有指定的目录存在，或程序会自动创建输出目录
+# 6. CSV数据集使用说明：
+#    - CSV文件必须包含 'split' 列（值为 'train', 'val', 'test'）
+#    - CSV文件必须包含 image_key 和 target_key 指定的列
+#    - 如果CSV中的路径是相对路径，需要设置 csv.data_root
+#    - 支持混合微调：设置 csv.secondary_csv 和 csv.mix_ratio
 
 # 模型配置
 model:
@@ -21,23 +29,11 @@ model:
 
 # 数据路径配置
 data:
-  # 基础数据目录
-  data_dir: "C:\\Users\\CellS\\Desktop\\PET\\incucyte1120\\cell1"                         # 基础数据目录，包含train、val、test子目录
+  type: "csv"
   
-  # 预分割数据集目录（可选，如果不指定则使用data_dir下的子目录）
-  # train_dir: "data/train"                  # 训练数据目录（可选）
-  # val_dir: "data/val"                      # 验证数据目录（可选）
-  # test_dir: "data/test"                    # 测试数据目录（可选）
+  # 基础数据目录（用于 image 类型）
+  data_dir: "C:\\Users\\CellS\\Desktop\\PET\\incucyte1120\\cell1"             # 基础数据目录，包含train、val、test子目录
   
-  # 掩码和流场目录（可选，默认在各自分割目录下）
-  # train_mask_dir: "data/train/masks"      # 训练掩码目录（可选）
-  # val_mask_dir: "data/val/masks"          # 验证掩码目录（可选）
-  # test_mask_dir: "data/test/masks"        # 测试掩码目录（可选）
-  # train_flow_dir: "data/train/flows"      # 训练流场目录（可选）
-  # val_flow_dir: "data/val/flows"          # 验证流场目录（可选）
-  # test_flow_dir: "data/test/flows"        # 测试流场目录（可选）
-  
-  # 文件格式配置
   image_formats: [".tif", ".tiff", ".png", ".jpg", ".jpeg"]  # 支持的图像格式
   
   # 标签配置
@@ -59,15 +55,35 @@ data:
   #     ├── masks/      # 测试掩码 (支持 .tif, .tiff, .png, .jpg, .jpeg)
   #     └── flows/      # 测试流场 (.npy文件)
   
-  # 或者分别指定各个目录（使用train_dir/val_dir/test_dir配置）：
-  # train_dir: "/path/to/train"
-  # val_dir: "/path/to/val"  
-  # test_dir: "/path/to/test"
+csv:
+ 
+  csv_path: "./data/data.csv"  # CSV索引文件路径，必须包含 'split' 列
   
-  # 路径配置示例（注释掉，实际使用时取消注释并修改）
-  # train_dir: "/home/user/dataset/train"     # 绝对路径示例
-  # val_dir: "/home/user/dataset/val"         # 绝对路径示例
-  # test_dir: "/home/user/dataset/test"       # 绝对路径示例
+  # 可选的辅数据集路径（用于混合微调模式）
+  # secondary_csv: "./data/anchor.csv"  # 辅数据集CSV路径，如果指定则启用混合微调
+  
+  # 混合比例（当指定secondary_csv时生效）
+  # mix_ratio: 0.5  # 主数据:辅数据 = 1:mix_ratio，例如0.5表示辅数据采样量是主数据的0.5倍
+  
+  # CSV列名配置
+  image_key: "image_path"      # CSV中图像路径的列名
+  target_key: "mask_path"      # CSV中标签路径的列名
+  weight_key: "sample_weight"  # CSV中样本权重的列名（可选，如果不存在则使用统一权重）
+  
+  # 数据根目录（如果CSV中的路径是相对路径，需要指定此参数）
+  # data_root: "./data"  # 数据根目录，CSV中的路径将相对于此目录
+  
+  # 标签模式配置
+  mode: "mask"  # 可选值: "mask"（掩码）或 "flow"（流场）
+  
+  # 图像读取标志（可选）
+  # imread_flag: 0  # cv2.IMREAD_GRAYSCALE=0, cv2.IMREAD_COLOR=1, cv2.IMREAD_UNCHANGED=-1
+  
+  # 筛选配置（可选，用于过滤CSV中的特定数据）
+  # filter_config:
+  #   cell_type: "HeLa"           # 筛选特定细胞类型
+  #   source: ["finetune", "train"] # 筛选多个来源（支持列表）
+  #   condition: "control"          # 筛选特定条件
 
 # 数据预处理
 preprocessing:
@@ -111,6 +127,16 @@ checkpoint:
   save_frequency: 10
   save_best: true
   monitor: "val_loss"
+  
+  # 检查点加载配置（用于恢复训练或微调）
+  load_checkpoint:
+    enabled: false              # 是否启用检查点加载
+    path: "./checkpoints/best_model.pth"  # 检查点文件路径
+    load_model: true            # 是否加载模型权重（默认true）
+                                # - true: 加载checkpoint中的模型权重（恢复训练场景）
+                                # - false: 跳过模型权重加载，只加载优化器和lr_scheduler（微调场景，保留预训练权重）
+    load_optimizer: true        # 是否加载优化器状态
+    load_lr_scheduler: true     # 是否加载学习率调度器状态
 
 # 损失函数配置
 loss:

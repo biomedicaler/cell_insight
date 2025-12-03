@@ -135,6 +135,7 @@ class CheckpointManager:
         model: torch.nn.Module,
         optimizer: Optional[torch.optim.Optimizer] = None,
         lr_scheduler: Optional[Any] = None,
+        load_model: bool = True,
     ) -> Dict[str, Any]:
         """加载检查点
 
@@ -143,6 +144,7 @@ class CheckpointManager:
             model: 模型
             optimizer: 优化器（可选）
             lr_scheduler: 学习率调度器（可选）
+            load_model: 是否加载模型权重（默认 True）。如果为 False，只加载优化器和lr_scheduler状态
 
         Returns:
             Dict[str, Any]: 检查点数据
@@ -154,17 +156,23 @@ class CheckpointManager:
         checkpoint = torch.load(filepath, map_location="cpu")
 
         # 加载模型状态
-        model.load_state_dict(checkpoint["model_state_dict"])
+        if load_model:
+            model.load_state_dict(checkpoint["model_state_dict"])
+            logger.info(f"模型权重已从检查点加载: {filepath}")
+        else:
+            logger.info(f"跳过模型权重加载（保留预训练权重）: {filepath}")
 
         # 加载优化器状态
         if optimizer is not None and "optimizer_state_dict" in checkpoint:
             optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+            logger.info("优化器状态已从检查点加载")
 
         # 加载学习率调度器状态
         if lr_scheduler is not None and "lr_scheduler_state_dict" in checkpoint:
             lr_scheduler.load_state_dict(checkpoint["lr_scheduler_state_dict"])
+            logger.info("学习率调度器状态已从检查点加载")
 
-        logger.info(f"检查点已加载: {filepath}, epoch={checkpoint['epoch']}")
+        logger.info(f"检查点已加载: {filepath}, epoch={checkpoint.get('epoch', 'Unknown')}")
 
         return checkpoint
 
