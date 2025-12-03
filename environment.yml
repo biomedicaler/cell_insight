@@ -117,6 +117,7 @@ dependencies:
   - six=1.17.0=pyhd8ed1ab_0
   - sqlite=3.45.3=h5eee18b_0
   - stack_data=0.6.3=pyhd8ed1ab_1
+  - scikit-learn>=1.0.0
   - tbb=2021.8.0=hdb19cb5_0
   - tensorboard=2.20.0=pyhe01879c_0
   - tensorboard-data-server=0.7.0=py310h6c63255_2
