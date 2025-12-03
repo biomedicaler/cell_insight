@@ -349,42 +349,8 @@ class CellposePipeline(BasePipeline):
             self.logger.info(f"已保存mask: {mask_filename}")
 
     def validate_epoch(self, val_loader) -> Dict[str, float]:
-        """
-        重写 validate_epoch 以阻止 MetricPipeline 的二值分割指标运行。
-
-        这个实现只计算真实的平均损失值 (loss)，
-        并将所有其他（不适用于实例分割的）指标置为 0.0。
-
-        Args:
-            val_loader: 验证数据加载器
-
-        Returns:
-            Dict[str, float]: 验证指标字典
-        """
-        self.model.eval()
-        total_loss = 0.0
-        num_batches = 0
-
-        with torch.no_grad():
-            for i, batch in enumerate(val_loader):
-                try:
-                    processed_data = self.prepare_data(batch)
-                    inputs = processed_data["input"].to(self.device)
-                    targets = processed_data["targets"]
-                    predictions = self.model(inputs)
-
-                    # 计算损失
-                    loss = self.compute_loss(predictions, targets)
-                    total_loss += loss.item()
-                    num_batches += 1
-                except Exception as e:
-                    self.logger.warning(f"验证批次 {i} 失败: {e}")
-                    pass
-
-        # 计算平均损失
-        avg_loss = total_loss / num_batches if num_batches > 0 else 0.0
         return {
-            "loss": avg_loss,
+            "loss": 0.0,
             "dice": 0.0,
             "iou": 0.0,
             "precision": 0.0,

@@ -1,5 +1,5 @@
 # Cellpose模型配置文件
-# 
+#
 # 使用说明：
 # 1. 数据管理器类型选择：
 #    - 设置 data.type = "image" 使用预分割目录结构（默认）
@@ -18,7 +18,8 @@
 # 模型配置
 model:
   name: "CellposeModel"
-  pretrained_model: "/home/wsy_cellspace/data/cpsam"
+  pretrained_model: "C:\\Users\\CellS\\wsy_py\\test\\weights\\cpsam"
+#  pretrained_model: "C:\\Users\\CellS\\wsy_py\\test\\weights\\cpsam"
   diam_mean: 30.0
   device: "cuda"
   use_bfloat16: true
@@ -30,16 +31,17 @@ model:
 # 数据路径配置
 data:
   type: "csv"
-  
+
   # 基础数据目录（用于 image 类型）
   data_dir: "C:\\Users\\CellS\\Desktop\\PET\\incucyte1120\\cell1"             # 基础数据目录，包含train、val、test子目录
-  
+#  data_dir: "C:\\Users\\CellS\\Desktop\\PET\\incucyte1120\\cell1"
+
   image_formats: [".tif", ".tiff", ".png", ".jpg", ".jpeg"]  # 支持的图像格式
-  
+
   # 标签配置
   label_type: "flow_labels"           # 标签类型："mask"表示传统掩码，"flow_labels"表示包含细胞概率和流场的组合标签
   label_suffix: ".npy"               # 标签文件后缀（如"_masks.npy"，包含完整文件名）
-  
+
   # 数据组织结构（使用data_dir配置）：
   # data/
   # ├── train/          # 训练数据
@@ -54,31 +56,32 @@ data:
   #     ├── images/     # 测试图像 (支持 .tif, .tiff, .png, .jpg, .jpeg)
   #     ├── masks/      # 测试掩码 (支持 .tif, .tiff, .png, .jpg, .jpeg)
   #     └── flows/      # 测试流场 (.npy文件)
-  
+
 csv:
- 
-  csv_path: "/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1/fine0-tune.csv" 
-  
+
+  csv_path: "C:\\Users\\CellS\\Desktop\\PET\\incucyte1120\\cell1\\fine-tune.csv"
+
   # 可选的辅数据集路径（用于混合微调模式）
   # secondary_csv: "./data/anchor.csv"  # 辅数据集CSV路径，如果指定则启用混合微调
-  
+
   # 混合比例（当指定secondary_csv时生效）
   # mix_ratio: 0.5  # 主数据:辅数据 = 1:mix_ratio，例如0.5表示辅数据采样量是主数据的0.5倍
-  
+
   # CSV列名配置
   image_key: "image_path"      # CSV中图像路径的列名
   target_key: "flow_path"      # CSV中标签路径的列名
   weight_key: "sample_weight"  # CSV中样本权重的列名（可选，如果不存在则使用统一权重）
-  
+
   # 数据根目录（如果CSV中的路径是相对路径，需要指定此参数）
-  data_root: "/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1"  # 数据根目录，CSV中的路径将相对于此目录
-  
-  # 标签模式配置
-  mode: "flow"  # 可选值: "mask"（掩码）或 "flow"（流场）
-  
+#  data_root: "C:\\Users\\CellS\\Desktop\\PET\\incucyte1120\\cell1"  # 数据根目录，CSV中的路径将相对于此目录
+  data_root: "C:\\Users\\CellS\\Desktop\\PET\\incucyte1120\\cell1"
+
+  # 标签类型配置 (替代旧的 mode 参数)
+  label_type: "flow_labels"  # 可选值: "mask"（掩码）或 "flow_labels"（流场，对应旧版 "flow"）
+
   # 图像读取标志（可选）
-  # imread_flag: 0  # cv2.IMREAD_GRAYSCALE=0, cv2.IMREAD_COLOR=1, cv2.IMREAD_UNCHANGED=-1
-  
+  imread_flag: 0  # cv2.IMREAD_GRAYSCALE=0, cv2.IMREAD_COLOR=1, cv2.IMREAD_UNCHANGED=-1
+
   # 筛选配置（可选，用于过滤CSV中的特定数据）
   # filter_config:
   #   cell_type: "HeLa"           # 筛选特定细胞类型
@@ -127,7 +130,7 @@ checkpoint:
   save_frequency: 10
   save_best: true
   monitor: "val_loss"
-  
+
   # 检查点加载配置（用于恢复训练或微调）
   load_checkpoint:
     enabled: false              # 是否启用检查点加载
@@ -153,7 +156,7 @@ postprocessing:
 
 # # Pipeline配置
 pipeline:
-  type: "wandb_cellpose" # 可选: "cellpose" 或 "wandb_cellpose"
+  type: "cellpose" # 可选: "cellpose" 或 "wandb_cellpose"
   config:
     diameter: 30.0
     flow_threshold: 0.4

@@ -259,11 +259,5 @@ def main():
 if __name__ == "__main__":
     main()
     """
-    python generate_dataset_csv.py \
-    --mode flat \
-    --data_root /mnt/disk1/cell_space/dataset/Incucyte_data/cell_1 \
-    --output_csv /mnt/disk1/cell_space/dataset/Incucyte_data/cell_1/fine-tune.csv \
-    --phase_folder images \
-    --mask_folder masks \
-    --flow_folder flows
+    python generate_dataset_csv.py --mode flat --data_root C:\\Users\\CellS\\Desktop\\PET\\incucyte1120\\cell1 --output_csv C:\\Users\\CellS\\Desktop\\PET\\incucyte1120\\cell1\\fine-tune.csv --phase_folder images --mask_folder masks --flow_folder flows
     """
