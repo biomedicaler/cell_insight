@@ -145,21 +145,14 @@ class CSVDataset(Dataset):
                 return mask.astype(np.uint8)
 
             else:  # flow_labels / flow
-                # 加载流场标签
-                labels = np.load(str(full_path), allow_pickle=True)
+                # 加载流场标签 [cell_prob, flow_y, flow_x]
+                labels = np.load(str(full_path))
 
-                # 检查维度并转换为 [C, H, W] 格式
-                if labels.ndim == 2:
-                    labels = labels[np.newaxis, :, :]
-                elif labels.ndim == 3:
-                    dim0, dim1, dim2 = labels.shape
-                    if dim2 <= 10 and dim2 < dim0 and dim2 < dim1:
-                        labels = labels.transpose(2, 0, 1)
-
-                if labels.shape[0] == 3:
+                if len(labels.shape) == 3 and labels.shape[0] == 3:
+                    # 格式: [cell_prob, flow_y, flow_x]
                     return labels.astype(np.float32)
                 else:
-                    raise ValueError(f"不支持的流场标签格式: {labels.shape}, 期望 [3, H, W]")
+                    raise ValueError(f"不支持的流场标签格式: {labels.shape}")
 
         except Exception as e:
             logger.error(f"标签加载失败: {full_path}, 错误: {e}")
@@ -175,46 +168,67 @@ class CSVDataset(Dataset):
         target_size = self.transform_config.get("target_size", (256, 256))
         if isinstance(target_size, int):
             target_size = (target_size, target_size)
+        
+        # 如果 target_size 为 None，跳过 resize/crop（用于大图推理）
+        if target_size is None:
+            return image, label
 
         enable_augmentation = self.transform_config.get("enable_augmentation", True)
 
-        if enable_augmentation and self.is_training:
-            scale_range = self.transform_config.get("scale_range", 1.0)
-            do_flip = self.transform_config.get("do_flip", True)
-            rotate = self.transform_config.get("rotate", True)
-
-            if len(image.shape) == 3:
-                image_transposed = np.transpose(image, (2, 0, 1))
+        # 无论是否训练，都需要 resize/crop 到 target_size
+        # is_training 只控制是否做数据增强（旋转、翻转、随机缩放）
+        if enable_augmentation:
+            if self.is_training:
+                # 训练模式：应用数据增强
+                scale_range = self.transform_config.get("scale_range", 1.0)
+                do_flip = self.transform_config.get("do_flip", True)
+                rotate = self.transform_config.get("rotate", True)
             else:
-                image_transposed = image[np.newaxis, :, :]
+                # 验证/测试模式：不做数据增强，只 resize/crop
+                scale_range = 0.0  # 不随机缩放
+                do_flip = False    # 不翻转
+                rotate = False     # 不旋转
+        else:
+            # 如果完全禁用增强，也不做 resize/crop
+            return image, label
 
-            if len(label.shape) == 2:
-                label_transposed = label[np.newaxis, :, :]
-            else:
-                label_transposed = label
+        if len(image.shape) == 3:
+            image_transposed = np.transpose(image, (2, 0, 1))
+        else:
+            image_transposed = image[np.newaxis, :, :]
 
-            if self.seed is not None:
-                combined_seed = (self.seed + epoch * 50000 + idx) % (2 ** 32)
-            else:
-                combined_seed = None
+        # 统一处理标签：确保标签为 [C, H, W] 格式
+        if len(label.shape) == 2:
+            # 掩码：[H, W] -> [1, H, W]
+            label_transposed = label[np.newaxis, :, :]
+        else:
+            # 流场标签：[C, H, W] -> [C, H, W]
+            label_transposed = label
 
-            imgi, lbl, scale = random_rotate_and_resize(
-                X=[image_transposed],
-                Y=[label_transposed],
-                scale_range=scale_range,
-                xy=target_size,
-                do_flip=do_flip,
-                rotate=rotate,
-                random_per_image=True,
-                seed=combined_seed,
-            )
+        # 生成基于基础种子、epoch和样本索引的组合种子
+        if self.seed is not None:
+            # 简化的种子生成：base_seed + epoch * 大质数 + idx
+            combined_seed = (self.seed + epoch * 50000 + idx) % (2 ** 32)
+        else:
+            combined_seed = None
 
-            if imgi[0].shape[0] == 3:
-                image = np.transpose(imgi[0], (1, 2, 0))
-            else:
-                image = imgi[0][0]
+        imgi, lbl, scale = random_rotate_and_resize(
+            X=[image_transposed],
+            Y=[label_transposed],
+            scale_range=scale_range,
+            xy=target_size,
+            do_flip=do_flip,
+            rotate=rotate,
+            random_per_image=True,
+            seed=combined_seed,
+        )
 
-            label = lbl[0]
+        if imgi[0].shape[0] == 3:
+            image = np.transpose(imgi[0], (1, 2, 0))
+        else:
+            image = imgi[0][0]
+
+        label = lbl[0]
 
         return image, label
 
@@ -245,6 +259,15 @@ class CSVDataset(Dataset):
             image_path = image_rel_path
             label_path = target_rel_path
 
+        # 硬编码的 mask_path：从 DataFrame 的 mask_path 列读取（如果存在）
+        mask_path = ""
+        if 'mask_path' in row and not pd.isna(row.get('mask_path')):
+            mask_rel_path = str(row['mask_path'])
+            if self.data_root:
+                mask_path = str(self.data_root / mask_rel_path) if mask_rel_path else ""
+            else:
+                mask_path = mask_rel_path
+
         # 1. 加载和预处理
         image = self._load_image(row[self.image_key])
         image = image.astype(np.float32)
@@ -253,16 +276,19 @@ class CSVDataset(Dataset):
         # 2. 加载标签
         label = self._load_target(row[self.target_key])
 
-        # 3. 变换
+        # 3. 应用数据变换 - 只使用epoch和idx生成种子
         epoch = self.current_epoch
         image, label = self._apply_transforms(image, label, epoch, idx)
 
         # 4. 转 Tensor
         image = torch.from_numpy(image.copy()).permute(2, 0, 1)
 
+        # 统一处理标签tensor转换
         if len(label.shape) == 2:
+            # 掩码：[H, W] -> [1, H, W]
             label = torch.from_numpy(label).unsqueeze(0)
         else:
+            # 流场标签：[C, H, W] -> [C, H, W]
             label = torch.from_numpy(label)
 
         # 5. 元数据和权重
@@ -278,8 +304,9 @@ class CSVDataset(Dataset):
         return {
             "image": image,
             "label": label,
-            "image_path": image_path,
-            "label_path": label_path,
+            "image_path": str(image_path),
+            "label_path": str(label_path),
+            "mask_path": str(mask_path),  # 硬编码的 mask_path，仅记录地址，不加载图像
             "label_type": self.label_type,  # 关键：添加 label_type 以兼容 Pipeline
             "sample_weight": sample_weight,
             "metadata": metadata,

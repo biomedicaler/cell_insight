@@ -9,11 +9,12 @@ import logging
 from abc import ABC, abstractmethod
 from typing import Dict, Any, Optional, List
 from .metric_pipeline import MetricPipeline
+from .instance_metrics_pipeline import InstanceMetricPipeline
 
 logger = logging.getLogger(__name__)
 
 
-class VisualizationPipeline(MetricPipeline, ABC):
+class VisualizationPipeline(InstanceMetricPipeline, ABC):
     """通用可视化Pipeline基类"""
 
     def __init__(self, config: Dict[str, Any]):

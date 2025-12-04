@@ -255,7 +255,7 @@ class CellposePipeline(BasePipeline):
             "pred_masks": masks,
             # "pred_masks": [masks, [plot.dx_to_circ(dP), dP, cell_prob]],     # masks [B,H,W], dP [2,B,H,W], cell_prob [B,H,W], plot.dx_to_circ(dP) [B, H, W, 3]
         }
-        torch.save(results, "cellpose_predictions.pt")
+        logger.info(f"mask有{np.max(masks)}个ROI")
         return results
 
     def inference_dataset(self, dataset_name: str, data_loader, output_dir):
@@ -269,24 +269,55 @@ class CellposePipeline(BasePipeline):
         self.model.eval()
         self.logger.info(f"开始推理 {dataset_name} 数据集...")
 
-        with torch.no_grad():
-            for batch_idx, batch in enumerate(data_loader):
-                # 准备数据
-                processed_data = self.prepare_data(batch)
-                inputs = processed_data["input"].to(self.device)
+        # 临时设置 target_size=None，使数据集跳过 crop，保持大图用于 tiled 推理
+        # 保存原始 transform_config 以便恢复
+        original_target_size = None
+        dataset = data_loader.dataset
+        if isinstance(dataset, torch.utils.data.ConcatDataset):
+            # 如果是 ConcatDataset，修改所有子数据集
+            for ds in dataset.datasets:
+                if hasattr(ds, 'transform_config'):
+                    if original_target_size is None:
+                        original_target_size = ds.transform_config.get("target_size")
+                    ds.transform_config["target_size"] = None
+        elif hasattr(dataset, 'transform_config'):
+            original_target_size = dataset.transform_config.get("target_size")
+            dataset.transform_config["target_size"] = None
 
-                # 模型大图推理
-                predictions = net_utils.run_net_tiled(
-                    self.model,
-                    inputs,
-                    batch_size=data_loader.batch_size,
-                    augment=False,
-                    tile_overlap=0.1,
-                    bsize=256,
-                )
+        try:
+            with torch.no_grad():
+                for batch_idx, batch in enumerate(data_loader):
+                    # 准备数据（此时图像已归一化但未 crop，保持原始尺寸）
+                    processed_data = self.prepare_data(batch)
+                    inputs = processed_data["input"]  # [B, C, H, W] tensor
+                    
+                    # 转换格式：run_net_tiled 期望 [Lz x nchan x Ly x Lx] numpy 格式
+                    # [B, C, H, W] tensor -> [B, C, H, W] numpy
+                    inputs_np = inputs.cpu().numpy()  # [B, C, H, W]
 
-                # 保存结果
-                self.save_inference_results(batch, predictions, output_dir, batch_idx)
+                    # 模型大图推理（先归一化大图，然后在 run_net_tiled 内部切片）
+                    # run_net_tiled 内部会将 [B, C, H, W] 视为 [Lz x nchan x Ly x Lx]
+                    predictions = net_utils.run_net_tiled(
+                        self.model,
+                        inputs_np,
+                        batch_size=data_loader.batch_size,
+                        augment=False,  # 可以设置为 True 启用 TTA
+                        tile_overlap=0.1,
+                        bsize=256,
+                    )
+
+                    # 保存结果
+                    self.save_inference_results(batch, predictions, output_dir, batch_idx)
+
+        finally:
+            # 恢复原始的 target_size，不影响训练
+            if original_target_size is not None:
+                if isinstance(dataset, torch.utils.data.ConcatDataset):
+                    for ds in dataset.datasets:
+                        if hasattr(ds, 'transform_config'):
+                            ds.transform_config["target_size"] = original_target_size
+                elif hasattr(dataset, 'transform_config'):
+                    dataset.transform_config["target_size"] = original_target_size
 
         self.logger.info(f"{dataset_name} 数据集推理完成")
 

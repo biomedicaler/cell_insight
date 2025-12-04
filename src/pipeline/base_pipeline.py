@@ -678,10 +678,10 @@ class BasePipeline(ABC):
 
         # 早停配置
         early_stopping_config = config.get("early_stopping", {})
-        use_early_stopping = early_stopping_config.get("enabled", True)  # 默认启用早停
+        use_early_stopping = early_stopping_config.get("enabled", False)  # 默认关闭早停
         patience = early_stopping_config.get("patience", 20)
         min_delta = early_stopping_config.get("min_delta", 0.001)
-        monitor_metric = early_stopping_config.get("monitor", "val_loss")
+        monitor_metric = early_stopping_config.get("monitor", "loss")
         monitor_mode = early_stopping_config.get("mode", "min")
 
         # 早停状态

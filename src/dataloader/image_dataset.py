@@ -167,52 +167,67 @@ class ImageDataset(Dataset):
         target_size = self.transform_config.get("target_size", (256, 256))
         if isinstance(target_size, int):
             target_size = (target_size, target_size)
+        
+        # 如果 target_size 为 None，跳过 resize/crop（用于大图推理）
+        if target_size is None:
+            return image, label
 
         enable_augmentation = self.transform_config.get("enable_augmentation", True)
 
-        # 只有在训练模式下才应用数据增强
-        if enable_augmentation and self.is_training:
-            scale_range = self.transform_config.get("scale_range", 1.0)
-            do_flip = self.transform_config.get("do_flip", True)
-            rotate = self.transform_config.get("rotate", True)
-
-            if len(image.shape) == 3:
-                image_transposed = np.transpose(image, (2, 0, 1))
+        # 无论是否训练，都需要 resize/crop 到 target_size
+        # is_training 只控制是否做数据增强（旋转、翻转、随机缩放）
+        if enable_augmentation:
+            if self.is_training:
+                # 训练模式：应用数据增强
+                scale_range = self.transform_config.get("scale_range", 1.0)
+                do_flip = self.transform_config.get("do_flip", True)
+                rotate = self.transform_config.get("rotate", True)
             else:
-                image_transposed = image[np.newaxis, :, :]
+                # 验证/测试模式：不做数据增强，只 resize/crop
+                scale_range = 0.0  # 不随机缩放
+                do_flip = False    # 不翻转
+                rotate = False     # 不旋转
+        else:
+            # 如果完全禁用增强，也不做 resize/crop
+            return image, label
 
-            # 统一处理标签：确保标签为 [C, H, W] 格式
-            if len(label.shape) == 2:
-                # 掩码：[H, W] -> [1, H, W]
-                label_transposed = label[np.newaxis, :, :]
-            else:
-                # 流场标签：[C, H, W] -> [C, H, W]
-                label_transposed = label
+        if len(image.shape) == 3:
+            image_transposed = np.transpose(image, (2, 0, 1))
+        else:
+            image_transposed = image[np.newaxis, :, :]
 
-            # 生成基于基础种子、epoch和样本索引的组合种子
-            if self.seed is not None:
-                # 简化的种子生成：base_seed + epoch * 大质数 + idx
-                combined_seed = (self.seed + epoch * 50000 + idx) % (2**32)
-            else:
-                combined_seed = None
+        # 统一处理标签：确保标签为 [C, H, W] 格式
+        if len(label.shape) == 2:
+            # 掩码：[H, W] -> [1, H, W]
+            label_transposed = label[np.newaxis, :, :]
+        else:
+            # 流场标签：[C, H, W] -> [C, H, W]
+            label_transposed = label
 
-            imgi, lbl, scale = random_rotate_and_resize(
-                X=[image_transposed],
-                Y=[label_transposed],
-                scale_range=scale_range,
-                xy=target_size,
-                do_flip=do_flip,
-                rotate=rotate,
-                random_per_image=True,
-                seed=combined_seed,
-            )
+        # 生成基于基础种子、epoch和样本索引的组合种子
+        if self.seed is not None:
+            # 简化的种子生成：base_seed + epoch * 大质数 + idx
+            combined_seed = (self.seed + epoch * 50000 + idx) % (2**32)
+        else:
+            combined_seed = None
 
-            if imgi[0].shape[0] == 3:
-                image = np.transpose(imgi[0], (1, 2, 0))
-            else:
-                image = imgi[0][0]
+        imgi, lbl, scale = random_rotate_and_resize(
+            X=[image_transposed],
+            Y=[label_transposed],
+            scale_range=scale_range,
+            xy=target_size,
+            do_flip=do_flip,
+            rotate=rotate,
+            random_per_image=True,
+            seed=combined_seed,
+        )
 
-            label = lbl[0]
+        if imgi[0].shape[0] == 3:
+            image = np.transpose(imgi[0], (1, 2, 0))
+        else:
+            image = imgi[0][0]
+
+        label = lbl[0]
 
         return image, label
 

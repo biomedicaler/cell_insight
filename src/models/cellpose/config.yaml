@@ -18,7 +18,7 @@
 # 模型配置
 model:
   name: "CellposeModel"
-  pretrained_model: "C:\\Users\\CellS\\wsy_py\\test\\weights\\cpsam"
+  pretrained_model: "/home/wsy_cellspace/data/cpsam"
 #  pretrained_model: "C:\\Users\\CellS\\wsy_py\\test\\weights\\cpsam"
   diam_mean: 30.0
   device: "cuda"
@@ -33,7 +33,7 @@ data:
   type: "csv"
 
   # 基础数据目录（用于 image 类型）
-  data_dir: "C:\\Users\\CellS\\Desktop\\PET\\incucyte1120\\cell1"             # 基础数据目录，包含train、val、test子目录
+  data_dir: ""             # 基础数据目录，包含train、val、test子目录
 #  data_dir: "C:\\Users\\CellS\\Desktop\\PET\\incucyte1120\\cell1"
 
   image_formats: [".tif", ".tiff", ".png", ".jpg", ".jpeg"]  # 支持的图像格式
@@ -59,7 +59,7 @@ data:
 
 csv:
 
-  csv_path: "C:\\Users\\CellS\\Desktop\\PET\\incucyte1120\\cell1\\fine-tune.csv"
+  csv_path: "/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1/fine0-tune.csv"
 
   # 可选的辅数据集路径（用于混合微调模式）
   # secondary_csv: "./data/anchor.csv"  # 辅数据集CSV路径，如果指定则启用混合微调
@@ -74,7 +74,7 @@ csv:
 
   # 数据根目录（如果CSV中的路径是相对路径，需要指定此参数）
 #  data_root: "C:\\Users\\CellS\\Desktop\\PET\\incucyte1120\\cell1"  # 数据根目录，CSV中的路径将相对于此目录
-  data_root: "C:\\Users\\CellS\\Desktop\\PET\\incucyte1120\\cell1"
+  data_root: "/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1"
 
   # 标签类型配置 (替代旧的 mode 参数)
   label_type: "flow_labels"  # 可选值: "mask"（掩码）或 "flow_labels"（流场，对应旧版 "flow"）
@@ -126,10 +126,10 @@ lr_scheduler:
 
 # 检查点配置
 checkpoint:
-  enabled: false
+  enabled: true
   save_frequency: 10
   save_best: true
-  monitor: "val_loss"
+  monitor: "ap_50"   # 使用ap_50作为监控指标
 
   # 检查点加载配置（用于恢复训练或微调）
   load_checkpoint:
@@ -156,7 +156,7 @@ postprocessing:
 
 # # Pipeline配置
 pipeline:
-  type: "cellpose" # 可选: "cellpose" 或 "wandb_cellpose"
+  type: "wandb_cellpose" # 可选: "cellpose" 或 "wandb_cellpose"
   config:
     diameter: 30.0
     flow_threshold: 0.4

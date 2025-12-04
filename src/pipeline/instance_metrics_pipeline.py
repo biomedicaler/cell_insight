@@ -49,29 +49,16 @@ class InstanceMetricPipeline(BasePipeline):
 
         with torch.no_grad():
             for i, batch in enumerate(val_loader):
-                # 1. 数据准备
                 processed = self.prepare_data(batch)
                 inputs = processed["input"].to(self.device)
                 targets = processed["targets"]
-
-                # 2. 推理
-                # 注意: 这里的 model 输出应该是已经后处理好的 Mask，或者是 Flows
-                # 如果是 Cellpose，这里通常需要调用 .eval() 并带上 post-processing
                 preds = self.model(inputs)
-
-                # *重要*: 如果 preds 是 tensor (B, C, H, W) 或 flows，你需要在这里转成 label map
-                # 假设 preds 已经是 (B, H, W) 的 int tensor/numpy
-
-                # 3. 数据格式转换 (转 Numpy CPU 进行匹配计算)
                 preds_np = self._to_numpy_label(preds)
                 targets_np = self._to_numpy_label(targets['mask'] if isinstance(targets, dict) else targets)
-
-                # 4. 逐张图计算 (Instance Segmentation 不能 Batch 并行)
                 batch_size = len(preds_np)
                 for b in range(batch_size):
                     self.update(preds_np[b], targets_np[b])
 
-        # 5. 汇总结果
         return self.compute()
 
     def update(self, pred_map: np.ndarray, gt_map: np.ndarray):
