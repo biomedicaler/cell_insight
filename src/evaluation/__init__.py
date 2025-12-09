@@ -3,7 +3,7 @@
 """
 
 from .base_metrics import BaseMetrics
-from .segmentation_metrics import SegmentationMetrics, SegMetricsTorch 
+from .segmentation_metrics import SegmentationMetrics, SegMetricsTorch, InstanceSegMetricsTorch 
 
 __all__ = [
     "BaseMetrics",

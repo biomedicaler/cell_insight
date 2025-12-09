@@ -120,7 +120,7 @@ class CellposePipeline(BasePipeline):
         if flow is not None:
             targets["flow"] = flow
             logger.debug(f"流场数据形状: {flow.shape}")
-        else:
+        elif label_type_str == "flow_labels":
             logger.warning("未找到流场数据，Cellpose模型可能无法正常工作")
 
         return {"input": image, "targets": targets}
@@ -255,7 +255,7 @@ class CellposePipeline(BasePipeline):
             "pred_masks": masks,
             # "pred_masks": [masks, [plot.dx_to_circ(dP), dP, cell_prob]],     # masks [B,H,W], dP [2,B,H,W], cell_prob [B,H,W], plot.dx_to_circ(dP) [B, H, W, 3]
         }
-        logger.info(f"mask有{np.max(masks)}个ROI")
+        # logger.info(f"mask有{np.max(masks)}个ROI")
         return results
 
     def inference_dataset(self, dataset_name: str, data_loader, output_dir):

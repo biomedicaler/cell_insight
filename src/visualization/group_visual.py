@@ -447,7 +447,7 @@ def plot_model_summary(results_dict: Dict[str, Dict[str, Union[List[float], floa
         for j, model in enumerate(model_names):
             ax.bar(x[j], means[j], yerr=stds[j], width=0.4,
                    capsize=5, color=colors[j], edgecolor="black", linewidth=0.7,
-                   label=model if idx == 0 else "") 
+                   label=model if idx == 0 else "")
         ax.set_title(metric.capitalize(), fontsize=14, weight='bold')
         ax.set_xticks(x)
         ax.set_xticklabels(model_names, rotation=25, ha='right', fontsize=10)
@@ -461,6 +461,19 @@ def plot_model_summary(results_dict: Dict[str, Dict[str, Union[List[float], floa
             y_min = (means - stds).min() if len(means) > 0 else 0.0
             padding = (y_max - y_min) * 0.1 if (y_max - y_min) > 1e-6 else 0.1
             ax.set_ylim(max(0, y_min - padding), y_max + padding)
+        
+        # 在柱状图上添加 mean±std 数值标签（在设置 ylim 之后）
+        y_lim = ax.get_ylim()
+        y_range = y_lim[1] - y_lim[0]
+        for j, model in enumerate(model_names):
+            if stds[j] > 0:
+                label_text = f'{means[j]:.3f}±{stds[j]:.3f}'
+            else:
+                label_text = f'{means[j]:.3f}'
+            # 标签位置：柱状图顶部 + 误差条 + 一点间距
+            label_y = means[j] + stds[j] + y_range * 0.02
+            ax.text(x[j], label_y, label_text, ha='center', va='bottom', 
+                   fontsize=9, rotation=0)
 
     for k in range(num_metrics, len(axes)):
         axes[k].axis("off")

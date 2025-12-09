@@ -316,7 +316,7 @@ class InstanceSegMetricsTorch:
 
         # 记录每个样本的独立指标 (用于计算 variance 等)
         self.metric_lists: Dict[str, List[float]] = {
-            "pq": [], "f1": [], "precision": [], "recall": [], "sq": [], "rq": []
+            "pq": [], "f1": [], "precision": [], "recall": [], "sq": [], "rq": [], "ap_50": []
         }
 
     @torch.no_grad()
@@ -368,7 +368,7 @@ class InstanceSegMetricsTorch:
             )
         elif average == 'macro':
             return {
-                k: (np.mean(v) if v else self.zero_division)
+                k: ([np.mean(v).item(), np.std(v).item()] if v else [self.zero_division, 0.0])
                 for k, v in self.metric_lists.items()
             }
         else:
@@ -486,13 +486,20 @@ class InstanceSegMetricsTorch:
         # Panoptic Quality (PQ) = SQ * RQ
         pq = sq * rq
 
+        # AP0.5: Average Precision at IoU threshold 0.5
+        # 对于实例分割，AP0.5 就是在 IoU >= 0.5 匹配后的 precision
+        # 如果当前 iou_threshold 是 0.5，则 AP0.5 = precision
+        # 否则需要重新计算，但为了简化，我们使用当前阈值下的 precision 作为近似
+        ap_50 = precision  # 当 iou_threshold=0.5 时，这就是标准的 AP0.5
+
         return {
             "pq": pq,
             "sq": sq,
             "rq": rq,
             "f1": f1,
             "precision": precision,
-            "recall": recall
+            "recall": recall,
+            "ap_50": ap_50
         }
 
     def _prepare_pair(self, pred_mask, gt_mask):

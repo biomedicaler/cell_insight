@@ -110,10 +110,18 @@ class CSVDataset(Dataset):
         else:
             image = np.array(Image.open(full_path))
 
-        if len(image.shape) == 3 and image.shape[2] == 4:
-            image = image[:, :, :3]
+        # 统一处理图像通道：确保所有图像都是3通道
+        # 如果通道数 < 3：补零到3通道
+        # 如果通道数 > 3：截断到3通道
         if len(image.shape) == 2:
-            image = cv2.cvtColor(image, cv2.COLOR_GRAY2RGB)
+            image = np.stack([image, np.zeros_like(image), np.zeros_like(image)], axis=-1)
+        elif len(image.shape) == 3:
+            num_channels = image.shape[2]
+            if num_channels < 3:
+                zeros = np.zeros((image.shape[0], image.shape[1], 3 - num_channels), dtype=image.dtype)
+                image = np.concatenate([image, zeros], axis=-1)
+            elif num_channels > 3:
+                image = image[:, :, :3]
 
         return image
 
@@ -133,7 +141,6 @@ class CSVDataset(Dataset):
 
         try:
             if self.label_type == 'mask':
-                # 加载传统掩码
                 if full_path.suffix.lower() in [".tif", ".tiff"]:
                     mask = cv2.imread(str(full_path), cv2.IMREAD_UNCHANGED)
                 else:
@@ -347,7 +354,11 @@ def create_dataset(
     if 'split' in df.columns:
         df = df[df['split'] == split]
         if len(df) == 0:
-            raise ValueError(f"No samples found for split '{split}'")
+            # train集必须存在，val和test可以没有
+            if split == 'train':
+                raise ValueError(f"No samples found for split '{split}' (train集必须存在)")
+            else:
+                logger.warning(f"未找到split '{split}'的样本，将创建空数据集")
     else:
         logger.warning("CSV does not contain 'split' column, using all samples")
 
@@ -410,8 +421,23 @@ def create_dataloader(
     )
 
     n_prim = len(ds_primary)
+    # train集必须存在，val和test可以为空
     if n_prim == 0:
-        raise ValueError(f"主数据集为空: {primary_csv_path}, Split: {split}")
+        if split == 'train':
+            raise ValueError(f"主数据集为空: {primary_csv_path}, Split: {split} (train集必须存在)")
+        else:
+            # 对于val和test，返回空数据集
+            logger.warning(f"Split '{split}'的数据集为空，将创建空DataLoader")
+            # 创建一个最小的空数据集用于返回空DataLoader
+            # 使用train split创建一个临时数据集来获取结构，但实际不会使用
+            return DataLoader(
+                ds_primary,  # 空数据集
+                batch_size=batch_size,
+                shuffle=False,
+                num_workers=num_workers,
+                pin_memory=True,
+                worker_init_fn=worker_init_fn
+            )
 
     if secondary_csv_path is None:
         return DataLoader(

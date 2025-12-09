@@ -129,15 +129,21 @@ class BaseDataManager(ABC):
             bool: 数据是否有效
         """
         try:
-            # 检查数据加载器是否存在
-            if not all([self.train_loader, self.val_loader, self.test_loader]):
-                logger.error("数据加载器未完全初始化")
+            # 检查训练数据加载器是否存在（必须）
+            if not self.train_loader:
+                logger.error("训练数据加载器未初始化")
                 return False
 
-            # 检查数据集是否为空
+            # 检查训练数据集是否为空（必须）
             if len(self.train_loader.dataset) == 0:
                 logger.error("训练数据集为空")
                 return False
+
+            # val和test可以为空，只检查是否存在（不是None）
+            if self.val_loader is not None and len(self.val_loader.dataset) == 0:
+                logger.warning("验证集为空，训练时将跳过验证步骤")
+            if self.test_loader is not None and len(self.test_loader.dataset) == 0:
+                logger.warning("测试集为空")
 
             logger.info("数据验证通过")
             return True

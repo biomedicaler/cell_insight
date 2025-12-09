@@ -171,6 +171,9 @@ class CSVDataManager(BaseDataManager):
             )
             # 验证集也包装，虽然不需要随机，但为了接口一致
             self.val_loader = SeededDataLoader(raw_val_loader)
+            val_samples = len(raw_val_loader.dataset)
+            if val_samples == 0:
+                logger.warning("验证集为空，训练时将跳过验证步骤")
 
             test_dataloader_kwargs = dataloader_kwargs.copy()
             test_dataloader_kwargs["is_training"] = False
@@ -184,13 +187,16 @@ class CSVDataManager(BaseDataManager):
                 **test_dataloader_kwargs
             )
             self.test_loader = SeededDataLoader(raw_test_loader)
+            test_samples = len(raw_test_loader.dataset)
+            if test_samples == 0:
+                logger.warning("测试集为空")
 
             # 更新数据集信息
             self.dataset_info = {
                 "type": "csv",
                 "train_samples": len(raw_train_loader.dataset),
-                "val_samples": len(raw_val_loader.dataset),
-                "test_samples": len(raw_test_loader.dataset),
+                "val_samples": val_samples,
+                "test_samples": test_samples,
                 "csv_path": str(self.csv_path),
                 "label_type": self.label_type,
             }

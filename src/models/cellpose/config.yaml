@@ -33,14 +33,14 @@ data:
   type: "csv"
 
   # 基础数据目录（用于 image 类型）
-  data_dir: ""             # 基础数据目录，包含train、val、test子目录
+  data_dir: "/mnt/disk1/cell_space/dataset/livecell"             # 基础数据目录，包含train、val、test子目录
 #  data_dir: "C:\\Users\\CellS\\Desktop\\PET\\incucyte1120\\cell1"
 
   image_formats: [".tif", ".tiff", ".png", ".jpg", ".jpeg"]  # 支持的图像格式
 
   # 标签配置
-  label_type: "flow_labels"           # 标签类型："mask"表示传统掩码，"flow_labels"表示包含细胞概率和流场的组合标签
-  label_suffix: ".npy"               # 标签文件后缀（如"_masks.npy"，包含完整文件名）
+  label_type: "mask"           # 标签类型："mask"表示传统掩码，"flow_labels"表示包含细胞概率和流场的组合标签
+  label_suffix: ""               # 标签文件后缀。masks自动拼接.tif, flow_labels不自动拼接.npy
 
   # 数据组织结构（使用data_dir配置）：
   # data/
@@ -59,7 +59,7 @@ data:
 
 csv:
 
-  csv_path: "/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1/fine0-tune.csv"
+  csv_path: "/mnt/disk2/Dataset/csv_dataset/livecell.csv"
 
   # 可选的辅数据集路径（用于混合微调模式）
   # secondary_csv: "./data/anchor.csv"  # 辅数据集CSV路径，如果指定则启用混合微调
@@ -69,18 +69,18 @@ csv:
 
   # CSV列名配置
   image_key: "image_path"      # CSV中图像路径的列名
-  target_key: "flow_path"      # CSV中标签路径的列名
+  target_key: "mask_path"      # CSV中标签路径的列名
   weight_key: "sample_weight"  # CSV中样本权重的列名（可选，如果不存在则使用统一权重）
 
   # 数据根目录（如果CSV中的路径是相对路径，需要指定此参数）
 #  data_root: "C:\\Users\\CellS\\Desktop\\PET\\incucyte1120\\cell1"  # 数据根目录，CSV中的路径将相对于此目录
-  data_root: "/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1"
+  data_root: ""
 
   # 标签类型配置 (替代旧的 mode 参数)
-  label_type: "flow_labels"  # 可选值: "mask"（掩码）或 "flow_labels"（流场，对应旧版 "flow"）
+  label_type: "mask"  # 可选值: "mask"（掩码）或 "flow_labels"（流场，对应旧版 "flow"）
 
   # 图像读取标志（可选）
-  imread_flag: 0  # cv2.IMREAD_GRAYSCALE=0, cv2.IMREAD_COLOR=1, cv2.IMREAD_UNCHANGED=-1
+  imread_flag: -1  # cv2.IMREAD_GRAYSCALE=0, cv2.IMREAD_COLOR=1, cv2.IMREAD_UNCHANGED=-1
 
   # 筛选配置（可选，用于过滤CSV中的特定数据）
   # filter_config:
@@ -126,7 +126,7 @@ lr_scheduler:
 
 # 检查点配置
 checkpoint:
-  enabled: true
+  enabled: false
   save_frequency: 10
   save_best: true
   monitor: "ap_50"   # 使用ap_50作为监控指标
@@ -156,7 +156,7 @@ postprocessing:
 
 # # Pipeline配置
 pipeline:
-  type: "wandb_cellpose" # 可选: "cellpose" 或 "wandb_cellpose"
+  type: "cellpose" # 可选: "cellpose" 或 "wandb_cellpose"
   config:
     diameter: 30.0
     flow_threshold: 0.4
@@ -180,8 +180,8 @@ wandb:
   tags: ["cellpose"]
 
 inference:
-  output_dir: "/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1/inference_results/cellpose"  # 推理结果输出目录
+  output_dir: "/mnt/disk2/Dataset/pred_dataset/livecell_dataset"  # 推理结果输出目录
   datasets: # 指定要对哪些数据集进行推理
-    train: false   # 对训练集进行推理
-    val: false     # 对验证集进行推理
-    test: false    # 对测试集进行推理
+    train: true   # 对训练集进行推理
+    val: true     # 对验证集进行推理
+    test: true    # 对测试集进行推理

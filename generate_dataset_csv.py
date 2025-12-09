@@ -63,10 +63,8 @@ def match_files(phase_dir, mask_dir, flow_dir, root, metadata, args, exts):
         match_stem = get_stem(p_path.name, args.phase_suffix)
         entry = metadata.copy()
         
-        try:
-            entry["image_path"] = str(p_path.relative_to(root))
-        except:
-            entry["image_path"] = str(p_path)
+        # 保存绝对路径
+        entry["image_path"] = str(p_path.resolve())
             
         # 匹配 Mask
         entry["mask_path"] = np.nan
@@ -75,10 +73,8 @@ def match_files(phase_dir, mask_dir, flow_dir, root, metadata, args, exts):
             for ext in exts:
                 candidate = mask_dir / f"{target_stem}{ext}"
                 if candidate.exists():
-                    try:
-                        entry["mask_path"] = str(candidate.relative_to(root))
-                    except:
-                        entry["mask_path"] = str(candidate)
+                    # 保存绝对路径
+                    entry["mask_path"] = str(candidate.resolve())
                     break
         
         # 匹配 Flow
@@ -87,10 +83,8 @@ def match_files(phase_dir, mask_dir, flow_dir, root, metadata, args, exts):
             for ext in exts:
                 candidate = flow_dir / f"{match_stem}{ext}"
                 if candidate.exists():
-                    try:
-                        entry["flow_path"] = str(candidate.relative_to(root))
-                    except:
-                        entry["flow_path"] = str(candidate)
+                    # 保存绝对路径
+                    entry["flow_path"] = str(candidate.resolve())
                     break
         
         samples.append(entry)
@@ -127,7 +121,12 @@ def scan_hierarchical(args):
     return pd.DataFrame(all_samples)
 
 def scan_flat(args):
-    """模式2：扁平扫描 (Train/Images...)"""
+    """模式2：扁平扫描 (Train/Images...)
+    
+    支持两种结构：
+    1. 有 train/val/test 文件夹：train/images, train/masks, val/images, val/masks...
+    2. 没有 train/val/test，直接是 images/masks：需要自动划分
+    """
     root = Path(args.data_root)
     print(f"-> [扁平模式] 正在扫描: {root} ...")
     
@@ -141,43 +140,75 @@ def scan_flat(args):
     exts = {".tif", ".tiff", ".png", ".jpg", ".jpeg", ".npy", ".bmp"}
     all_samples = []
     
-    # 遍历根目录下的子文件夹 (期望是 train/val/test)
-    for subdir in root.iterdir():
-        if not subdir.is_dir(): continue
-        
-        # 识别这个文件夹是属于哪个 split
-        split_name = split_map.get(subdir.name.lower())
-        if not split_name:
-            print(f"   跳过未知文件夹: {subdir.name} (不是 train/val/test)")
-            continue
+    # 检查根目录下是否有 train/val/test 文件夹
+    subdirs = [d for d in root.iterdir() if d.is_dir()]
+    has_split_folders = any(split_map.get(d.name.lower()) for d in subdirs)
+    
+    if has_split_folders:
+        # 情况1：有 train/val/test 文件夹，使用文件夹名作为 split
+        print("-> 检测到 train/val/test 文件夹结构")
+        for subdir in subdirs:
+            # 识别这个文件夹是属于哪个 split
+            split_name = split_map.get(subdir.name.lower())
+            if not split_name:
+                print(f"   跳过未知文件夹: {subdir.name} (不是 train/val/test)")
+                continue
+                
+            print(f"   处理 {split_name} 集: {subdir.name}")
             
-        print(f"   处理 {split_name} 集: {subdir.name}")
+            # 寻找 images 和 masks 文件夹
+            phase_dir = subdir / args.phase_folder
+            mask_dir = subdir / args.mask_folder
+            flow_dir = subdir / args.flow_folder
+            
+            if not phase_dir.exists():
+                print(f"     警告: 在 {subdir.name} 下未找到 '{args.phase_folder}' 文件夹")
+                continue
+                
+            # 扁平模式下，元数据通常缺失，填默认值
+            metadata = {
+                "cell_type": args.default_cell_type,
+                "condition": "default",
+                "timing": "default",
+                "split": split_name # 直接使用文件夹名作为 split
+            }
+            
+            samples = match_files(phase_dir, mask_dir, flow_dir, root, metadata, args, exts)
+            print(f"     找到 {len(samples)} 个样本")
+            all_samples.extend(samples)
+    else:
+        # 情况2：没有 train/val/test，直接是 images/masks，需要自动划分
+        print("-> 未检测到 train/val/test 文件夹，直接扫描根目录下的 images/masks")
+        print("   将在后续步骤中自动划分 train/val/test")
         
-        # 寻找 images 和 masks 文件夹
-        phase_dir = subdir / args.phase_folder
-        mask_dir = subdir / args.mask_folder
-        flow_dir = subdir / args.flow_folder
+        phase_dir = root / args.phase_folder
+        mask_dir = root / args.mask_folder
+        flow_dir = root / args.flow_folder
         
         if not phase_dir.exists():
-            print(f"     警告: 在 {subdir.name} 下未找到 '{args.phase_folder}' 文件夹")
-            continue
-            
-        # 扁平模式下，元数据通常缺失，填默认值
+            print(f"   错误: 在根目录下未找到 '{args.phase_folder}' 文件夹")
+            return pd.DataFrame(all_samples)
+        
+        # split 设为 NaN，让 process_data 自动划分
         metadata = {
             "cell_type": args.default_cell_type,
             "condition": "default",
             "timing": "default",
-            "split": split_name # 直接使用文件夹名作为 split
+            "split": np.nan  # 待自动划分
         }
         
         samples = match_files(phase_dir, mask_dir, flow_dir, root, metadata, args, exts)
-        print(f"     找到 {len(samples)} 个样本")
+        print(f"   找到 {len(samples)} 个样本")
         all_samples.extend(samples)
         
     return pd.DataFrame(all_samples)
 
 def process_data(df, args):
     if len(df) == 0: return df
+    
+    # 确保 split 列存在
+    if 'split' not in df.columns:
+        df['split'] = np.nan
     
     # 1. 划分逻辑
     # 检查是否已经有 split (flat 模式会自带 split)
@@ -246,18 +277,40 @@ def main():
     
     df = process_data(df, args)
     
-    # 保存
+    # 确保 split 列存在（即使为空）
+    if 'split' not in df.columns:
+        df['split'] = np.nan
+    
+    # 保存 - 确保 split 列总是被包含
     potential_cols = ['image_path', 'mask_path', 'flow_path', 'split', 'sample_weight', 
                       'cell_type', 'condition', 'timing']
     final_cols = [c for c in potential_cols if c in df.columns]
+    
+    # 强制包含 split 列（即使它可能全是 NaN）
+    if 'split' not in final_cols:
+        df['split'] = np.nan
+        final_cols.append('split')
+    
     df = df[final_cols]
     
     Path(args.output_csv).parent.mkdir(parents=True, exist_ok=True)
-    df.to_csv(args.output_csv, index=False)
+    # 使用 na_rep='' 将 NaN 保存为空字符串，而不是完全省略列
+    df.to_csv(args.output_csv, index=False, na_rep='')
     print(f"-> 成功生成: {args.output_csv}")
 
 if __name__ == "__main__":
     main()
     """
     python generate_dataset_csv.py --mode flat --data_root C:\\Users\\CellS\\Desktop\\PET\\incucyte1120\\cell1 --output_csv C:\\Users\\CellS\\Desktop\\PET\\incucyte1120\\cell1\\fine-tune.csv --phase_folder images --mask_folder masks --flow_folder flows
+    
+    python generate_dataset_csv.py \
+    --mode flat \
+    --data_root /mnt/disk2/Dataset/tissuenet_dataset \
+    --output_csv /mnt/disk2/Dataset/csv_dataset/tissuenet.csv \
+    --phase_folder images \
+    --mask_folder masks \
+    --mask_suffix _masks 
+    # --phase_suffix _img
+    # --flow_folder flows
+
     """

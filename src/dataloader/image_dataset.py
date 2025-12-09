@@ -278,14 +278,21 @@ class ImageDataset(Dataset):
         else:
             image = np.array(Image.open(image_path))
 
-        # 如果图像是RGBA (4通道)，只取RGB部分
-        if len(image.shape) == 3 and image.shape[2] == 4:
-            image = image[:, :, :3]
-
-        # 如果图像是单通道灰度图，扩展为3通道
-        # 经过此处理后，所有 image 数组的 shape 都保证是 (H, W, 3)
+        # 统一处理图像通道：确保所有图像都是3通道
+        # 如果通道数 < 3：补零到3通道
+        # 如果通道数 > 3：截断到3通道
         if len(image.shape) == 2:
-            image = cv2.cvtColor(image, cv2.COLOR_GRAY2RGB)
+            # 单通道图像：先扩展为3D，然后补零
+            image = np.stack([image, np.zeros_like(image), np.zeros_like(image)], axis=-1)
+        elif len(image.shape) == 3:
+            num_channels = image.shape[2]
+            if num_channels < 3:
+                # 补零到3通道
+                zeros = np.zeros((image.shape[0], image.shape[1], 3 - num_channels), dtype=image.dtype)
+                image = np.concatenate([image, zeros], axis=-1)
+            elif num_channels > 3:
+                # 截断到3通道
+                image = image[:, :, :3]
 
         image = image.astype(np.float32)
         image = normalize_img(image, axis=-1)

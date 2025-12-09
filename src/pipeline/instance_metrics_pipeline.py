@@ -32,9 +32,9 @@ class InstanceMetricPipeline(BasePipeline):
             "ap_50": [],  # AP at IoU 0.5
             "precision": [],
             "recall": [],
-            "counting_error": [],  # 计数误差
-            "split_rate": [],  # 过分割率
-            "merge_rate": []  # 欠分割率
+            "counting_error": [],  
+            "split_rate": [],  
+            "merge_rate": []  
         }
 
     def validate_epoch(self, val_loader) -> Dict[str, float]:
