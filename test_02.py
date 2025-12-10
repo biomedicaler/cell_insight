@@ -368,5 +368,7 @@ def main():
 if __name__ == "__main__":
     main()
     """
-    python test_02.py --input_dir /mnt/disk1/cell_space/dataset/Incucyte_data/cell_1/val/masks --output_dir /mnt/disk1/cell_space/dataset/Incucyte_data/cell_1/val/flows_dP
+    python test_02.py \
+    --input_dir /mnt/disk2/Dataset/livecell_dataset/train/masks \
+    --output_dir /mnt/disk2/Dataset/livecell_dataset/train/flows_dP
     """

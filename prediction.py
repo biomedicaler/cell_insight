@@ -17,7 +17,37 @@
 3.  在脚本的调用处，修改 `model_names` 列表，填入需要对比的模型名称。
 4.  运行相应的评估器。
 
-    示例:
+    命令行使用示例:
+    
+    # 二值分割评估
+    python prediction.py \
+        --mode binary \
+        --model-names unet deeplab \
+        --data-root /path/to/data \
+        --root-pred-dir /path/to/predictions \
+        --dataset-name dataset-1 \
+        --split test \
+        --plot-bad-cases \
+        --plot-threshold 0.7 \
+        --threshold 0.5 \
+        --wandb-project cell_segmentation \
+        --wandb-mode online
+    
+    # 实例分割评估
+    python prediction.py \
+        --mode instance \
+        --model-names livecell_dataset \
+        --data-root /mnt/disk2/Dataset/livecell_dataset \
+        --root-pred-dir /mnt/disk2/Dataset/pred_dataset \
+        --dataset-name livecell_dataset \
+        --split train \
+        --plot-bad-cases \
+        --plot-threshold 0.5 \
+        --iou-threshold 0.5 \
+        --wandb-project cell_instance_segmentation \
+        --wandb-mode online
+    
+    Python API 使用示例:
     # 二值分割评估
     evaluator = BinarySegmentationEvaluator(...)
     evaluator.run(...)
@@ -58,13 +88,18 @@ import wandb
 import glob
 import argparse
 import os
+import shutil
 from typing import Dict, Any, List, Tuple, Optional
 from abc import ABC, abstractmethod
+from tqdm import tqdm
 from src.evaluation import SegMetricsTorch, InstanceSegMetricsTorch
 from src.visualization import SegmentationComparator, plot_model_summary, plot_score_distribution
 
-os.environ["http_proxy"] = "http://172.168.10.111:1080"
-os.environ["https_proxy"] = "http://172.168.10.111:1080"
+# 配置代理（如果需要，优先使用环境变量）
+if "http_proxy" not in os.environ:
+    os.environ["http_proxy"] = "http://172.168.10.111:1080"
+if "https_proxy" not in os.environ:
+    os.environ["https_proxy"] = "http://172.168.10.111:1080"
 
 
 class BaseSegmentationEvaluator(ABC):
@@ -83,6 +118,7 @@ class BaseSegmentationEvaluator(ABC):
         want_to_plot: bool = False,
         plot_threshold: float = 0.7,
         reference_model_name: Optional[str] = None,
+        max_wandb_plots: int = 50,
     ):
         self.model_names = model_names
         self.img_dir = img_dir
@@ -92,8 +128,12 @@ class BaseSegmentationEvaluator(ABC):
         self.split_name = split_name
         self.want_to_plot = want_to_plot
         self.plot_threshold = plot_threshold
+        self.max_wandb_plots = max_wandb_plots
 
         # 基准模型逻辑
+        if not model_names:
+            raise ValueError("model_names cannot be empty")
+        
         if reference_model_name and reference_model_name in model_names:
             self.reference_model = reference_model_name
         else:
@@ -122,10 +162,252 @@ class BaseSegmentationEvaluator(ABC):
         """为所有模型计算并收集指标。子类必须实现此方法。"""
         pass
 
-    @abstractmethod
-    def _generate_detailed_plots(self, model_metrics_for_bins: Dict, all_filenames: List) -> List:
-        """生成详细图表。子类必须实现此方法。"""
-        pass
+    def _export_case_files(self, strategy_name: str, base_name: str, input_path: str, mask_path: str, pred_path: str):
+        """
+        将原图、GT Mask、预测结果三个文件复制到 bad_case_analysis 目录下。
+        
+        Args:
+            strategy_name: 策略名称，用于创建子目录
+            base_name: 文件基础名称（不含扩展名）
+            input_path: 原始图像路径
+            mask_path: GT Mask 路径
+            pred_path: 预测结果路径
+        """
+        # 构建目标目录路径
+        target_dir = os.path.join(self.root_pred_dir, 'bad_case_analysis', strategy_name)
+        os.makedirs(target_dir, exist_ok=True)
+        
+        # 获取文件扩展名
+        input_ext = os.path.splitext(input_path)[1]
+        mask_ext = os.path.splitext(mask_path)[1]
+        pred_ext = os.path.splitext(pred_path)[1]
+        
+        # 构建目标文件路径（添加后缀以避免混淆）
+        target_input_path = os.path.join(target_dir, f"{base_name}_img{input_ext}")
+        target_mask_path = os.path.join(target_dir, f"{base_name}_mask{mask_ext}")
+        target_pred_path = os.path.join(target_dir, f"{base_name}_pred{pred_ext}")
+        
+        # 复制文件
+        try:
+            shutil.copy2(input_path, target_input_path)
+            shutil.copy2(mask_path, target_mask_path)
+            shutil.copy2(pred_path, target_pred_path)
+        except Exception as e:
+            print(f"Warning: Failed to export case files for {base_name} to {strategy_name}: {e}")
+
+    def _build_file_path_mapping(self, all_filenames: List[str]) -> Dict[str, Tuple[str, str]]:
+        """
+        预先构建文件名到文件路径的映射，避免循环内重复的 glob 操作。
+        
+        Returns:
+            Dict[str, Tuple[str, str]]: {base_name: (input_path, mask_path)}
+        """
+        file_mapping = {}
+        supported_exts = ['tif', 'tiff', 'png', 'jpg', 'jpeg']
+        
+        # 预先扫描所有可能的文件
+        img_files = {}
+        mask_files = {}
+        
+        for ext in supported_exts:
+            # 扫描输入图像目录
+            pattern = os.path.join(self.img_dir, f'*.{ext}')
+            for path in glob.glob(pattern):
+                base = os.path.splitext(os.path.basename(path))[0]
+                if base not in img_files:
+                    img_files[base] = path
+            
+            # 扫描掩码目录
+            pattern = os.path.join(self.mask_dir, f'*.{ext}')
+            for path in glob.glob(pattern):
+                base = os.path.splitext(os.path.basename(path))[0]
+                if base not in mask_files:
+                    mask_files[base] = path
+        
+        # 构建映射（仅包含同时存在输入和掩码的文件）
+        for filename in all_filenames:
+            base_name = os.path.splitext(filename)[0]
+            if base_name in img_files and base_name in mask_files:
+                file_mapping[base_name] = (img_files[base_name], mask_files[base_name])
+        
+        return file_mapping
+
+    def _analyze_and_export_bad_cases(self, model_metrics_for_bins: Dict, all_filenames: List) -> List:
+        """
+        多维度 Bad Case 自动分流与分析。
+        
+        实现以下筛选策略：
+        - Strategy 1 (Hard Fail): 主指标低于阈值
+        - Strategy 2 (Severe Under-segmentation): recall < 0.5
+        - Strategy 3 (Severe Over-segmentation): precision < 0.5
+        - Strategy 4 (High Merge Rate): merge_rate > 0.1 (仅 Instance 模式)
+        
+        返回 W&B 图片列表（包含所有触发策略的样本，当 want_to_plot=True 时）。
+        
+        Code Review 修复：
+        1. 安全的字典访问：使用显式的键存在性检查
+        2. should_plot 逻辑：所有策略触发的样本都会在 W&B 显示
+        3. IO 性能优化：预先构建文件路径映射，避免循环内 glob
+        """
+        plot_wandb_figs = []
+        
+        if not (all_filenames and self.model_names and self.model_names[0] in model_metrics_for_bins):
+            return plot_wandb_figs
+
+        first_model_name = self.model_names[0]
+        metric_key = self.primary_metric
+
+        print(f"\n--- Analyzing Bad Cases (Multi-dimensional Triage) ---")
+
+        # 安全检查：确保主指标存在
+        if first_model_name not in model_metrics_for_bins:
+            print(f"Warning: Model '{first_model_name}' not found in metrics. Skipping bad case analysis.")
+            return []
+        
+        if metric_key not in model_metrics_for_bins[first_model_name]:
+            print(f"Warning: Primary metric '{metric_key}' not found. Skipping bad case analysis.")
+            return []
+
+        # 性能优化：预先构建文件路径映射
+        print("  Building file path mapping...")
+        file_mapping = self._build_file_path_mapping(all_filenames)
+        print(f"  Found {len(file_mapping)} valid file pairs.")
+
+        # 统计各策略触发的样本数
+        strategy_counts = {
+            'Strategy1': 0,
+            'Strategy2': 0,
+            'Strategy3': 0,
+            'Strategy4': 0
+        }
+
+        # 定义可用的指标键（用于安全检查）
+        available_metrics = set(model_metrics_for_bins[first_model_name].keys())
+
+        # W&B 图片计数器
+        wandb_plot_count = 0
+
+        for i, pred_filename_full in enumerate(tqdm(all_filenames, desc="Analyzing bad cases")):
+            # 边界检查
+            if i >= len(model_metrics_for_bins[first_model_name][metric_key]):
+                continue
+
+            base_name = os.path.splitext(pred_filename_full)[0]
+
+            # 性能优化：使用预构建的映射而非 glob
+            if base_name not in file_mapping:
+                continue
+            input_path, mask_path = file_mapping[base_name]
+
+            # 获取第一个模型的指标（用于判断）
+            first_model_metrics = {}
+            for key, value_list in model_metrics_for_bins[first_model_name].items():
+                if i < len(value_list):
+                    first_model_metrics[key] = value_list[i]
+                else:
+                    first_model_metrics[key] = None
+
+            # 获取第一个模型的预测路径
+            pred_path = os.path.join(self.root_pred_dir, first_model_name, self.split_name, pred_filename_full)
+            if not os.path.exists(pred_path):
+                continue
+
+            # 判断是否触发各个策略（使用安全的键访问）
+            triggered_strategies = []
+            should_plot = False
+
+            # Strategy 1: 主指标过低
+            if metric_key in first_model_metrics and first_model_metrics[metric_key] is not None:
+                primary_score = first_model_metrics[metric_key]
+                if primary_score < self.plot_threshold:
+                    strategy_name = f"Low_{metric_key.capitalize()}"
+                    triggered_strategies.append(('Strategy1', strategy_name))
+                    should_plot = True
+
+            # Strategy 2: Severe Under-segmentation (recall < 0.5)
+            # 安全检查：确保 recall 键存在且值有效
+            if 'recall' in first_model_metrics and first_model_metrics['recall'] is not None:
+                recall = first_model_metrics['recall']
+                if recall < 0.5:
+                    strategy_name = "Severe_Under_Segmentation_LowRecall"
+                    triggered_strategies.append(('Strategy2', strategy_name))
+                    should_plot = True  # 修复：所有策略触发时都应该绘图
+
+            # Strategy 3: Severe Over-segmentation (precision < 0.5)
+            # 安全检查：确保 precision 键存在且值有效
+            if 'precision' in first_model_metrics and first_model_metrics['precision'] is not None:
+                precision = first_model_metrics['precision']
+                if precision < 0.5:
+                    strategy_name = "Severe_Over_Segmentation_LowPrec"
+                    triggered_strategies.append(('Strategy3', strategy_name))
+                    should_plot = True  # 修复：所有策略触发时都应该绘图
+
+            # Strategy 4: High Merge Rate (仅 Instance 模式)
+            # 安全检查：确保 merge_rate 键存在且值有效
+            if 'merge_rate' in first_model_metrics and first_model_metrics['merge_rate'] is not None:
+                merge_rate = first_model_metrics['merge_rate']
+                if merge_rate > 0.1:
+                    strategy_name = "High_Merge_Rate"
+                    triggered_strategies.append(('Strategy4', strategy_name))
+                    should_plot = True  # 修复：所有策略触发时都应该绘图
+
+            # 如果触发了任意策略，导出文件
+            if triggered_strategies:
+                for strategy_id, strategy_name in triggered_strategies:
+                    self._export_case_files(strategy_name, base_name, input_path, mask_path, pred_path)
+                    strategy_counts[strategy_id] += 1
+
+            # 修复：所有策略触发的样本都会在 W&B 显示（当 want_to_plot=True 时）
+            # 但受 max_wandb_plots 限制
+            if should_plot and self.want_to_plot and wandb_plot_count < self.max_wandb_plots:
+                plot_data = {
+                    'input': input_path,
+                    'mask': mask_path,
+                    'predictions': {}
+                }
+
+                for model_name in self.model_names:
+                    if model_name not in model_metrics_for_bins:
+                        continue
+                    
+                    # 安全的边界检查
+                    model_metrics = model_metrics_for_bins[model_name]
+                    if metric_key not in model_metrics or i >= len(model_metrics[metric_key]):
+                        continue
+
+                    # 安全地构建图像特定指标
+                    image_specific_metrics = {}
+                    for key, value_list in model_metrics.items():
+                        if i < len(value_list):
+                            image_specific_metrics[key] = value_list[i]
+                        else:
+                            image_specific_metrics[key] = None
+
+                    model_pred_path = os.path.join(self.root_pred_dir, model_name, self.split_name, pred_filename_full)
+                    if not os.path.exists(model_pred_path):
+                        continue
+
+                    plot_data['predictions'][model_name] = {
+                        'pred': model_pred_path,
+                        'metrics': image_specific_metrics
+                    }
+
+                wandb_img = self.plotter.plot_detailed_comparison(plot_data, output_mode='wandb')
+                if wandb_img:
+                    plot_wandb_figs.append(wandb_img)
+                    wandb_plot_count += 1
+
+        # 打印统计信息
+        print(f"\n--- Bad Case Analysis Summary ---")
+        print(f"Strategy 1 (Low {metric_key.capitalize()}): {strategy_counts['Strategy1']} cases")
+        print(f"Strategy 2 (Severe Under-segmentation): {strategy_counts['Strategy2']} cases")
+        print(f"Strategy 3 (Severe Over-segmentation): {strategy_counts['Strategy3']} cases")
+        print(f"Strategy 4 (High Merge Rate): {strategy_counts['Strategy4']} cases")
+        print(f"W&B plots generated: {len(plot_wandb_figs)} cases (limit: {self.max_wandb_plots})")
+        if wandb_plot_count >= self.max_wandb_plots:
+            print(f"Note: W&B plot limit reached. File exports continued for all bad cases.")
+
+        return plot_wandb_figs
 
     @abstractmethod
     def _get_plot_ranges(self) -> Tuple[Dict[str, Tuple[float, float]], Dict[str, Tuple[float, float]]]:
@@ -161,8 +443,8 @@ class BaseSegmentationEvaluator(ABC):
             # 分布图
             distribution_figs = plot_score_distribution(metrics_by_image, dist_bins)
 
-            # 详细对比图
-            detailed_figs = self._generate_detailed_plots(metrics_by_image, filenames)
+            # Bad Case 分析与导出
+            detailed_figs = self._analyze_and_export_bad_cases(metrics_by_image, filenames)
 
             log_payload = {
                 f"{self.split_name.capitalize()} Summary": summary_fig,
@@ -177,7 +459,8 @@ class BaseSegmentationEvaluator(ABC):
         except Exception as e:
             import traceback
             traceback.print_exc()
-            print(f"Error: {e}")
+            print(f"Error during evaluation: {e}")
+            raise
         finally:
             if wandb.run:
                 wandb.finish()
@@ -202,6 +485,7 @@ class BinarySegmentationEvaluator(BaseSegmentationEvaluator):
         reference_model_name: Optional[str] = None,
         threshold: float = 0.5,
         compute_hausdorff: bool = False,
+        max_wandb_plots: int = 50,
     ):
         super().__init__(
             model_names=model_names,
@@ -213,6 +497,7 @@ class BinarySegmentationEvaluator(BaseSegmentationEvaluator):
             want_to_plot=want_to_plot,
             plot_threshold=plot_threshold,
             reference_model_name=reference_model_name,
+            max_wandb_plots=max_wandb_plots,
         )
 
         print(">>> Initializing Evaluation in [BINARY] mode (Dice, IoU)...")
@@ -239,7 +524,7 @@ class BinarySegmentationEvaluator(BaseSegmentationEvaluator):
             self.metrics_calculator.reset()
             pred_dir_for_model = os.path.join(self.root_pred_dir, model_name, self.split_name)
 
-            for pred_filename_full in target_filenames:
+            for pred_filename_full in tqdm(target_filenames, desc=f"Processing {model_name}", leave=False):
                 pred_path = os.path.join(pred_dir_for_model, pred_filename_full)
 
                 if not os.path.exists(pred_path):
@@ -269,70 +554,6 @@ class BinarySegmentationEvaluator(BaseSegmentationEvaluator):
 
         return model_metrics_for_summary, model_metrics_for_bins, target_filenames
 
-    def _generate_detailed_plots(self, model_metrics_for_bins: Dict, all_filenames: List) -> List:
-        """生成二值分割的详细对比图。"""
-        plot_wandb_figs = []
-        if not (self.want_to_plot and all_filenames and self.model_names and 
-                self.model_names[0] in model_metrics_for_bins):
-            return plot_wandb_figs
-
-        first_model_name = self.model_names[0]
-        metric_key = self.primary_metric  # 'dice'
-
-        print(f"\n--- Generating Bad Case Plots (Threshold: {metric_key} < {self.plot_threshold}) ---")
-
-        if metric_key not in model_metrics_for_bins[first_model_name]:
-            print(f"Warning: Primary metric '{metric_key}' not found. Skipping plots.")
-            return []
-
-        for i, pred_filename_full in enumerate(all_filenames):
-            if i >= len(model_metrics_for_bins[first_model_name][metric_key]):
-                continue
-
-            score = model_metrics_for_bins[first_model_name][metric_key][i]
-
-            if score < self.plot_threshold:
-                base_name = os.path.splitext(pred_filename_full)[0]
-
-                input_search = glob.glob(os.path.join(self.img_dir, base_name + '.*'))
-                if not input_search:
-                    continue
-                input_path = input_search[0]
-
-                mask_search = glob.glob(os.path.join(self.mask_dir, base_name + '.*'))
-                if not mask_search:
-                    continue
-                mask_path = mask_search[0]
-
-                plot_data = {
-                    'input': input_path,
-                    'mask': mask_path,
-                    'predictions': {}
-                }
-
-                for model_name in self.model_names:
-                    if model_name not in model_metrics_for_bins or i >= len(
-                            model_metrics_for_bins[model_name][metric_key]):
-                        continue
-
-                    image_specific_metrics = {
-                        key: value[i] for key, value in model_metrics_for_bins[model_name].items()
-                    }
-
-                    pred_path = os.path.join(self.root_pred_dir, model_name, self.split_name, pred_filename_full)
-                    if not os.path.exists(pred_path):
-                        continue
-
-                    plot_data['predictions'][model_name] = {
-                        'pred': pred_path,
-                        'metrics': image_specific_metrics
-                    }
-
-                wandb_img = self.plotter.plot_detailed_comparison(plot_data, output_mode='wandb')
-                if wandb_img:
-                    plot_wandb_figs.append(wandb_img)
-
-        return plot_wandb_figs
 
     def _get_plot_ranges(self) -> Tuple[Dict[str, Tuple[float, float]], Dict[str, Tuple[float, float]]]:
         """获取二值分割的绘图范围配置。"""
@@ -367,6 +588,7 @@ class InstanceSegmentationEvaluator(BaseSegmentationEvaluator):
         plot_threshold: float = 0.7,
         reference_model_name: Optional[str] = None,
         iou_threshold: float = 0.5,
+        max_wandb_plots: int = 50,
     ):
         super().__init__(
             model_names=model_names,
@@ -378,6 +600,7 @@ class InstanceSegmentationEvaluator(BaseSegmentationEvaluator):
             want_to_plot=want_to_plot,
             plot_threshold=plot_threshold,
             reference_model_name=reference_model_name,
+            max_wandb_plots=max_wandb_plots,
         )
 
         print(">>> Initializing Evaluation in [INSTANCE] mode (PQ, F1, Split/Merge)...")
@@ -406,10 +629,7 @@ class InstanceSegmentationEvaluator(BaseSegmentationEvaluator):
             skipped_mask_not_found = 0
             skipped_error = 0
 
-            # 调试：列出掩码目录中的实际文件（前5个）
-            mask_files_actual = sorted(glob.glob(os.path.join(self.mask_dir, '*')))
-
-            for pred_filename_full in target_filenames:
+            for pred_filename_full in tqdm(target_filenames, desc=f"Processing {model_name}", leave=False):
                 pred_path = os.path.join(pred_dir_for_model, pred_filename_full)
 
                 if not os.path.exists(pred_path):
@@ -422,7 +642,7 @@ class InstanceSegmentationEvaluator(BaseSegmentationEvaluator):
 
                 if not mask_files_found:
                     skipped_mask_not_found += 1
-                    # 调试：显示前3个找不到掩码的文件名
+                    # 仅在调试模式下显示详细信息
                     if skipped_mask_not_found <= 3:
                         print(f"    Mask not found for: {pred_filename_full} (searched: {mask_search_pattern})")
                     continue
@@ -442,76 +662,15 @@ class InstanceSegmentationEvaluator(BaseSegmentationEvaluator):
             if any(len(v) > 0 for v in current_metrics.values()):
                 model_metrics_for_summary[model_name] = self.metrics_calculator.compute('macro')
                 model_metrics_for_bins[model_name] = current_metrics
+                print(f"  Processed: {processed_count}, Skipped (pred not found): {skipped_pred_not_found}, "
+                      f"Skipped (mask not found): {skipped_mask_not_found}, Errors: {skipped_error}")
             else:
                 print(f"Warning: No valid metrics for '{model_name}'. "
-                      f"Check if files exist in the directories above.")
+                      f"Processed: {processed_count}, Skipped (pred not found): {skipped_pred_not_found}, "
+                      f"Skipped (mask not found): {skipped_mask_not_found}, Errors: {skipped_error}")
 
         return model_metrics_for_summary, model_metrics_for_bins, target_filenames
 
-    def _generate_detailed_plots(self, model_metrics_for_bins: Dict, all_filenames: List) -> List:
-        """生成实例分割的详细对比图。"""
-        plot_wandb_figs = []
-        if not (self.want_to_plot and all_filenames and self.model_names and 
-                self.model_names[0] in model_metrics_for_bins):
-            return plot_wandb_figs
-
-        first_model_name = self.model_names[0]
-        metric_key = self.primary_metric  # 'pq'
-
-        print(f"\n--- Generating Bad Case Plots (Threshold: {metric_key} < {self.plot_threshold}) ---")
-
-        if metric_key not in model_metrics_for_bins[first_model_name]:
-            print(f"Warning: Primary metric '{metric_key}' not found. Skipping plots.")
-            return []
-
-        for i, pred_filename_full in enumerate(all_filenames):
-            if i >= len(model_metrics_for_bins[first_model_name][metric_key]):
-                continue
-
-            score = model_metrics_for_bins[first_model_name][metric_key][i]
-
-            if score < self.plot_threshold:
-                base_name = os.path.splitext(pred_filename_full)[0]
-
-                input_search = glob.glob(os.path.join(self.img_dir, base_name + '.*'))
-                if not input_search:
-                    continue
-                input_path = input_search[0]
-
-                mask_search = glob.glob(os.path.join(self.mask_dir, base_name + '.*'))
-                if not mask_search:
-                    continue
-                mask_path = mask_search[0]
-
-                plot_data = {
-                    'input': input_path,
-                    'mask': mask_path,
-                    'predictions': {}
-                }
-
-                for model_name in self.model_names:
-                    if model_name not in model_metrics_for_bins or i >= len(
-                            model_metrics_for_bins[model_name][metric_key]):
-                        continue
-
-                    image_specific_metrics = {
-                        key: value[i] for key, value in model_metrics_for_bins[model_name].items()
-                    }
-
-                    pred_path = os.path.join(self.root_pred_dir, model_name, self.split_name, pred_filename_full)
-                    if not os.path.exists(pred_path):
-                        continue
-
-                    plot_data['predictions'][model_name] = {
-                        'pred': pred_path,
-                        'metrics': image_specific_metrics
-                    }
-
-                wandb_img = self.plotter.plot_detailed_comparison(plot_data, output_mode='wandb')
-                if wandb_img:
-                    plot_wandb_figs.append(wandb_img)
-
-        return plot_wandb_figs
 
     def _get_plot_ranges(self) -> Tuple[Dict[str, Tuple[float, float]], Dict[str, Tuple[float, float]]]:
         """获取实例分割的绘图范围配置。"""
@@ -527,7 +686,7 @@ class InstanceSegmentationEvaluator(BaseSegmentationEvaluator):
             'merge_rate': (0.0, 0.2)
         }
         dist_bins = {
-            'pq': (0.6, 0.8),
+            'pq': (0.5, 0.7),
             'f1': (0.7, 0.9),
             'sq': (0.7, 0.9),
             'precision': (0.7, 0.9),
@@ -556,6 +715,7 @@ def main():
     parser.add_argument('--reference-model', type=str, default=None)
     parser.add_argument('--plot-bad-cases', action='store_true', default=False, help='是否绘制表现不佳的样本对比图')
     parser.add_argument('--plot-threshold', type=float, default=0.7)
+    parser.add_argument('--max-wandb-plots', type=int, default=50, help='W&B 上传图片的最大数量限制')
     parser.add_argument('--wandb-project', type=str, default="cellinsight")
     parser.add_argument('--wandb-entity', type=str, default="crxc")
     parser.add_argument('--wandb-mode', type=str, default="online")
@@ -595,6 +755,7 @@ def main():
             plot_threshold=args.plot_threshold,
             reference_model_name=args.reference_model,
             iou_threshold=args.iou_threshold,
+            max_wandb_plots=args.max_wandb_plots,
         )
     else:  # binary
         evaluator = BinarySegmentationEvaluator(
@@ -609,6 +770,7 @@ def main():
             reference_model_name=args.reference_model,
             threshold=args.threshold,
             compute_hausdorff=args.compute_hausdorff,
+            max_wandb_plots=args.max_wandb_plots,
         )
 
     evaluator.run(
@@ -620,34 +782,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-    """
-    使用示例:
-    
-    # 二值分割评估
-    python prediction.py \
-        --mode binary \
-        --model-names unet deeplab \
-        --data-root /path/to/data \
-        --root-pred-dir /path/to/predictions \
-        --dataset-name dataset-1 \
-        --split test \
-        --plot-bad-cases \
-        --plot-threshold 0.7 \
-        --threshold 0.5 \
-        --wandb-project cell_segmentation \
-        --wandb-mode online
-    
-    # 实例分割评估
-    python prediction.py \
-        --mode instance \
-        --model-names livecell_dataset \
-        --data-root /mnt/disk2/Dataset/livecell_dataset \
-        --root-pred-dir /mnt/disk2/Dataset/pred_dataset \
-        --dataset-name  livecell_dataset \
-        --split test \
-        --plot-bad-cases \
-        --plot-threshold 0.5 \
-        --iou-threshold 0.5 \
-        --wandb-project cell_instance_segmentation \
-        --wandb-mode online
-    """

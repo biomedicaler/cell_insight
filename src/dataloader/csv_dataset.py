@@ -29,7 +29,7 @@ class CSVDataset(Dataset):
             data_root: Optional[Union[str, Path]] = None,
             image_key: str = 'image_path',
             target_key: str = 'mask_path',
-            label_type: str = 'mask',  # 统一参数名为 label_type
+            label_type: str = 'mask', 
             weight_key: str = 'sample_weight',
             transform_config: Optional[Dict[str, Any]] = None,
             is_training: bool = True,
@@ -67,10 +67,8 @@ class CSVDataset(Dataset):
         self.is_training = is_training
         self.seed = seed
 
-        # 当前epoch，用于生成可复现种子
         self.current_epoch = 0
 
-        # 验证必需的列是否存在
         if image_key not in self.df.columns:
             raise ValueError(f"Required column '{image_key}' not found in DataFrame")
         if target_key not in self.df.columns:
@@ -110,9 +108,6 @@ class CSVDataset(Dataset):
         else:
             image = np.array(Image.open(full_path))
 
-        # 统一处理图像通道：确保所有图像都是3通道
-        # 如果通道数 < 3：补零到3通道
-        # 如果通道数 > 3：截断到3通道
         if len(image.shape) == 2:
             image = np.stack([image, np.zeros_like(image), np.zeros_like(image)], axis=-1)
         elif len(image.shape) == 3:
@@ -354,7 +349,6 @@ def create_dataset(
     if 'split' in df.columns:
         df = df[df['split'] == split]
         if len(df) == 0:
-            # train集必须存在，val和test可以没有
             if split == 'train':
                 raise ValueError(f"No samples found for split '{split}' (train集必须存在)")
             else:

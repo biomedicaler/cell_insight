@@ -168,6 +168,84 @@ class CosineAnnealingWarmRestartsScheduler(BaseLRScheduler):
         )
 
 
+class LinearWithWarmupScheduler(BaseLRScheduler):
+
+    def __init__(self, optimizer: torch.optim.Optimizer, config: Dict[str, Any]):
+        self.optimizer = optimizer
+        self.config = config
+        self.scheduler = None 
+        
+        self.warmup_epochs = int(self.config.get("warmup_epochs", 10))
+        self.max_epochs = int(self.config.get("max_epochs", 100))
+        self.target_lr = float(self.config.get("target_lr", 0.001))
+        self.min_lr = float(self.config.get("min_lr", 0.0))
+        
+        self.warmup_start_lr = self.min_lr
+        
+        self.optimizer_initial_lr = self.optimizer.param_groups[0]["lr"]
+        
+        self.current_epoch = -1  
+        
+        self.decay_epochs = max(1, self.max_epochs - self.warmup_epochs)
+        
+        for param_group in self.optimizer.param_groups:
+            param_group["lr"] = self.warmup_start_lr
+
+    def _create_scheduler(self):
+        pass
+
+    def step(
+        self, epoch: Optional[int] = None, metrics: Optional[Dict[str, float]] = None
+    ):
+        if epoch is not None:
+            self.current_epoch = epoch
+        else:
+            self.current_epoch += 1
+        
+        next_epoch = self.current_epoch + 1
+        
+        if self.warmup_epochs > 0 and next_epoch <= self.warmup_epochs:
+            lr = self.warmup_start_lr + (self.target_lr - self.warmup_start_lr) * (
+                next_epoch / self.warmup_epochs
+            )
+        elif next_epoch <= self.max_epochs:
+            if self.decay_epochs > 0:
+                decay_progress = (next_epoch - self.warmup_epochs) / self.decay_epochs
+                lr = self.target_lr - (self.target_lr - self.min_lr) * decay_progress
+            else:
+                lr = self.target_lr
+        else:
+            lr = self.min_lr
+        
+        for param_group in self.optimizer.param_groups:
+            param_group["lr"] = lr
+
+    def get_lr(self) -> float:
+        return self.optimizer.param_groups[0]["lr"]
+
+    def state_dict(self) -> Dict[str, Any]:
+        return {
+            "current_epoch": self.current_epoch,
+            "warmup_epochs": self.warmup_epochs,
+            "max_epochs": self.max_epochs,
+            "target_lr": self.target_lr,
+            "min_lr": self.min_lr,
+            "warmup_start_lr": self.warmup_start_lr,
+            "optimizer_initial_lr": self.optimizer_initial_lr,
+            "decay_epochs": self.decay_epochs,
+        }
+
+    def load_state_dict(self, state_dict: Dict[str, Any]):
+        self.current_epoch = state_dict.get("current_epoch", -1)
+        self.warmup_epochs = state_dict.get("warmup_epochs", self.warmup_epochs)
+        self.max_epochs = state_dict.get("max_epochs", self.max_epochs)
+        self.target_lr = state_dict.get("target_lr", self.target_lr)
+        self.min_lr = state_dict.get("min_lr", self.min_lr)
+        self.warmup_start_lr = state_dict.get("warmup_start_lr", self.min_lr)
+        self.optimizer_initial_lr = state_dict.get("optimizer_initial_lr", self.optimizer_initial_lr)
+        self.decay_epochs = state_dict.get("decay_epochs", max(1, self.max_epochs - self.warmup_epochs))
+
+
 class LRSchedulerFactory:
     """学习率调度器工厂"""
 
@@ -178,6 +256,7 @@ class LRSchedulerFactory:
         "cosine": CosineAnnealingLRScheduler,
         "plateau": ReduceLROnPlateauScheduler,
         "cosine_warm_restarts": CosineAnnealingWarmRestartsScheduler,
+        "linear_with_warmup": LinearWithWarmupScheduler,
     }
 
     @classmethod

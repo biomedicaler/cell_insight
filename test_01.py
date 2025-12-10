@@ -4,9 +4,9 @@
 
 用法:
     python scripts/combine_flows_with_masks.py --flows_dir /path/to/flows --masks_dir /path/to/masks --output_dir /path/to/output
-    python test_01.py --flows_dir /mnt/disk1/cell_space/dataset/Incucyte_data/cell_1/val/flows_dP/masks \
-                      --masks_dir  /mnt/disk1/cell_space/dataset/Incucyte_data/cell_1/val/masks \
-                      --output_dir /mnt/disk1/cell_space/dataset/Incucyte_data/cell_1/val/flows
+    python test_01.py --flows_dir /mnt/disk2/Dataset/livecell_dataset/train/flows_dP/masks \
+                      --masks_dir  /mnt/disk2/Dataset/livecell_dataset/train/masks \
+                      --output_dir /mnt/disk2/Dataset/livecell_dataset/train/flows
 """
 
 import argparse

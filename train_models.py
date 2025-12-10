@@ -509,7 +509,7 @@ def main():
 
     # 训练参数
     parser.add_argument(
-        "--epochs", type=int, default=1, help="训练轮数（覆盖配置文件设置）"
+        "--epochs", type=int, default=100, help="训练轮数（覆盖配置文件设置）"
     )
     parser.add_argument(
         "--learning_rate", type=float, default=None, help="学习率（覆盖配置文件设置）"

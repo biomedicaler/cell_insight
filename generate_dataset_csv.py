@@ -77,15 +77,15 @@ def match_files(phase_dir, mask_dir, flow_dir, root, metadata, args, exts):
                     entry["mask_path"] = str(candidate.resolve())
                     break
         
-        # 匹配 Flow
+        # 匹配 Flow (命名与 mask 一致，但只匹配 .npy 文件)
         entry["flow_path"] = np.nan
         if flow_dir and flow_dir.exists():
-            for ext in exts:
-                candidate = flow_dir / f"{match_stem}{ext}"
-                if candidate.exists():
-                    # 保存绝对路径
-                    entry["flow_path"] = str(candidate.resolve())
-                    break
+            # flow 使用与 mask 相同的命名规则 (target_stem)
+            target_stem = match_stem + (args.mask_suffix if args.mask_suffix else "")
+            candidate = flow_dir / f"{target_stem}.npy"
+            if candidate.exists():
+                # 保存绝对路径
+                entry["flow_path"] = str(candidate.resolve())
         
         samples.append(entry)
     return samples
@@ -305,12 +305,12 @@ if __name__ == "__main__":
     
     python generate_dataset_csv.py \
     --mode flat \
-    --data_root /mnt/disk2/Dataset/tissuenet_dataset \
-    --output_csv /mnt/disk2/Dataset/csv_dataset/tissuenet.csv \
+    --data_root /mnt/disk2/Dataset/livecell_dataset \
+    --output_csv /mnt/disk2/Dataset/csv_dataset/livecell.csv \
     --phase_folder images \
     --mask_folder masks \
-    --mask_suffix _masks 
+    --flow_folder flows 
+    # --mask_suffix _masks \
     # --phase_suffix _img
-    # --flow_folder flows
 
     """

@@ -31,7 +31,7 @@ class CheckpointManager:
         self.save_last_epoch = config.get("save_last_epoch", True)
         self.max_checkpoints = config.get("max_checkpoints", 5)  # 最多保存多少个检查点
         self.save_best = config.get("save_best", True)
-        self.monitor_metric = config.get("monitor_metric", "loss")
+        self.monitor_metric = config.get("monitor_metric") or config.get("monitor", "loss")
         self.monitor_mode = config.get("monitor_mode", "min")  # 'min' or 'max'
 
         # 内部状态

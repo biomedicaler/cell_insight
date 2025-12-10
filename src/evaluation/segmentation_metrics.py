@@ -364,7 +364,7 @@ class InstanceSegMetricsTorch:
         """
         if average == 'micro':
             return self._calculate_final_metrics(
-                self.total_tp, self.total_fp, self.total_tn, self.total_iou_sum
+                self.total_tp, self.total_fp, self.total_fn, self.total_iou_sum
             )
         elif average == 'macro':
             return {
@@ -409,6 +409,9 @@ class InstanceSegMetricsTorch:
             iou_matrix = torch.zeros((num_gt, num_pred), device=self.device)
 
             # 这是一个 O(N*M) 的操作，对于细胞通常 N,M < 200，是可以接受的
+            # 创建 pred_id 到索引的映射，避免重复查找
+            pred_id_to_idx = {p_id.item(): idx for idx, p_id in enumerate(pred_ids)}
+            
             for i, g_id in enumerate(gt_ids):
                 g_mask = (gt == g_id)
                 g_area = g_mask.sum()
@@ -421,8 +424,15 @@ class InstanceSegMetricsTorch:
                 potential_pred_ids = potential_pred_ids[potential_pred_ids != 0]
 
                 for p_id in potential_pred_ids:
-                    # 找到 pred_ids 列表中 p_id 对应的索引
-                    j = (pred_ids == p_id).nonzero(as_tuple=True)[0].item()
+                    p_id_val = p_id.item()
+                    # 使用映射查找索引，更安全
+                    if p_id_val not in pred_id_to_idx:
+                        continue  # 如果找不到匹配的索引，跳过
+                    j = pred_id_to_idx[p_id_val]
+                    
+                    # 安全检查：确保索引在有效范围内
+                    if j < 0 or j >= num_pred:
+                        continue
 
                     p_mask = (pred == p_id)
                     p_area = p_mask.sum()
