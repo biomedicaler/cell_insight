@@ -8,6 +8,7 @@ import torch.optim as optim
 from abc import ABC, abstractmethod
 from typing import Dict, Any, Optional, Union
 import logging
+import numpy as np
 
 logger = logging.getLogger(__name__)
 
@@ -246,6 +247,103 @@ class LinearWithWarmupScheduler(BaseLRScheduler):
         self.decay_epochs = state_dict.get("decay_epochs", max(1, self.max_epochs - self.warmup_epochs))
 
 
+class CellposeLRScheduler(BaseLRScheduler):
+    """Cellpose官方学习率调度策略：Warmup + 固定学习率 + 后期阶梯衰减
+    
+    策略说明：
+    1. 前10个epoch：线性warmup从0增长到learning_rate
+    2. 中间阶段：保持learning_rate不变
+    3. 最后阶段：
+       - 如果n_epochs > 300：最后100个epoch，每10个epoch学习率减半（共10次）
+       - 如果99 < n_epochs <= 300：最后50个epoch，每5个epoch学习率减半（共10次）
+    """
+
+    def __init__(self, optimizer: torch.optim.Optimizer, config: Dict[str, Any]):
+        self.optimizer = optimizer
+        self.config = config
+        self.scheduler = None
+        
+        self.learning_rate = float(self.optimizer.param_groups[0]["lr"])
+        self.warmup_epochs = int(self.config.get("warmup_epochs", 10))
+        self.max_epochs = int(self.config.get("max_epochs", 150))
+        
+        self.current_epoch = -1
+        self.lr_schedule = self._build_schedule()
+        
+        logger.info(
+            f"创建CellposeLRScheduler调度器: learning_rate={self.learning_rate}, "
+            f"warmup_epochs={self.warmup_epochs}, max_epochs={self.max_epochs}"
+        )
+        logger.info(f"学习率调度表长度: {len(self.lr_schedule)}")
+        
+    def _build_schedule(self):
+        """构建学习率调度表（按照Cellpose官方实现）"""
+        # 1. Warmup阶段：前10个epoch线性增长
+        LR = np.linspace(0, self.learning_rate, self.warmup_epochs)
+        
+        # 2. 稳定阶段：保持learning_rate
+        remaining_epochs = max(0, self.max_epochs - self.warmup_epochs)
+        LR = np.append(LR, self.learning_rate * np.ones(remaining_epochs))
+        
+        # 3. 精细调整阶段
+        if self.max_epochs > 300:
+            # 最后100个epoch，每10个epoch学习率减半（共10次）
+            LR = LR[:-100]
+            for i in range(10):
+                LR = np.append(LR, LR[-1] / 2 * np.ones(10))
+        elif self.max_epochs > 99:
+            # 最后50个epoch，每5个epoch学习率减半（共10次）
+            LR = LR[:-50]
+            for i in range(10):
+                LR = np.append(LR, LR[-1] / 2 * np.ones(5))
+        
+        return LR.tolist()
+    
+    def _create_scheduler(self):
+        """Cellpose调度器不需要PyTorch内置调度器"""
+        pass
+    
+    def step(
+        self, epoch: Optional[int] = None, metrics: Optional[Dict[str, float]] = None
+    ):
+        """更新学习率"""
+        if epoch is not None:
+            self.current_epoch = epoch
+        else:
+            self.current_epoch += 1
+        
+        if self.current_epoch < len(self.lr_schedule):
+            lr = self.lr_schedule[self.current_epoch]
+        else:
+            # 如果超过预设epoch数，使用最后一个学习率
+            lr = self.lr_schedule[-1]
+        
+        for param_group in self.optimizer.param_groups:
+            param_group["lr"] = float(lr)
+    
+    def get_lr(self) -> float:
+        """获取当前学习率"""
+        return self.optimizer.param_groups[0]["lr"]
+    
+    def state_dict(self) -> Dict[str, Any]:
+        """获取调度器状态"""
+        return {
+            "current_epoch": self.current_epoch,
+            "learning_rate": self.learning_rate,
+            "warmup_epochs": self.warmup_epochs,
+            "max_epochs": self.max_epochs,
+            "lr_schedule": self.lr_schedule,
+        }
+    
+    def load_state_dict(self, state_dict: Dict[str, Any]):
+        """加载调度器状态"""
+        self.current_epoch = state_dict.get("current_epoch", -1)
+        self.learning_rate = state_dict.get("learning_rate", self.learning_rate)
+        self.warmup_epochs = state_dict.get("warmup_epochs", self.warmup_epochs)
+        self.max_epochs = state_dict.get("max_epochs", self.max_epochs)
+        self.lr_schedule = state_dict.get("lr_schedule", self.lr_schedule)
+
+
 class LRSchedulerFactory:
     """学习率调度器工厂"""
 
@@ -257,6 +355,7 @@ class LRSchedulerFactory:
         "plateau": ReduceLROnPlateauScheduler,
         "cosine_warm_restarts": CosineAnnealingWarmRestartsScheduler,
         "linear_with_warmup": LinearWithWarmupScheduler,
+        "cellpose": CellposeLRScheduler,
     }
 
     @classmethod

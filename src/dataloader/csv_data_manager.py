@@ -163,7 +163,7 @@ class CSVDataManager(BaseDataManager):
 
             raw_val_loader = create_dataloader(
                 primary_csv_path=self.csv_path,
-                secondary_csv_path=self.secondary_csv,
+                secondary_csv_path=None,
                 mix_ratio=self.mix_ratio,
                 split="val",
                 worker_init_fn=self.worker_init_wrapper if self.seed is not None else None,
@@ -180,7 +180,7 @@ class CSVDataManager(BaseDataManager):
 
             raw_test_loader = create_dataloader(
                 primary_csv_path=self.csv_path,
-                secondary_csv_path=self.secondary_csv,
+                secondary_csv_path=None,
                 mix_ratio=self.mix_ratio,
                 split="test",
                 worker_init_fn=self.worker_init_wrapper if self.seed is not None else None,

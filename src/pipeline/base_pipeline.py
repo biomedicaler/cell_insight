@@ -65,6 +65,7 @@ class BasePipeline(ABC):
         # 全局步数计数器
         self.global_step = 0
         self.epoch = 0
+        self.start_epoch = 0  # 训练起始epoch（用于恢复训练）
 
         # 推理配置
         self.inference_config = self.config.get("inference", {})
@@ -230,7 +231,7 @@ class BasePipeline(ABC):
             )
 
             # 记录加载信息
-            epoch = checkpoint_data.get("epoch", "Unknown")
+            epoch = checkpoint_data.get("epoch", 0)
             metrics = checkpoint_data.get("metrics", {})
             self.logger.info(f"✅ 检查点加载成功: {checkpoint_path}")
             if load_model_weights:
@@ -240,6 +241,14 @@ class BasePipeline(ABC):
             self.logger.info(f"   训练轮数: {epoch}")
             if metrics:
                 self.logger.info(f"   训练指标: {metrics}")
+            
+            # 保存起始epoch，用于恢复训练
+            if isinstance(epoch, int):
+                self.start_epoch = epoch + 1  # 从下一个epoch开始训练
+                self.logger.info(f"   将从epoch {self.start_epoch}继续训练")
+            else:
+                self.logger.warning(f"   检查点中的epoch不是整数类型: {epoch}，将从epoch 0开始训练")
+                self.start_epoch = 0
 
             # 清理待处理状态
             delattr(self, "_pending_checkpoint_load")
@@ -678,7 +687,7 @@ class BasePipeline(ABC):
 
         # 早停配置
         early_stopping_config = config.get("early_stopping", {})
-        use_early_stopping = early_stopping_config.get("enabled", False)  # 默认关闭早停
+        use_early_stopping = early_stopping_config.get("enabled", True)  # 默认关闭早停
         patience = early_stopping_config.get("patience", 20)
         min_delta = early_stopping_config.get("min_delta", 0.001)
         monitor_metric = early_stopping_config.get("monitor", "loss")
@@ -708,9 +717,15 @@ class BasePipeline(ABC):
             else "Unknown"
         )
         total_batches = len(train_loader)
-        self.logger.info(f"开始训练，共 {epochs} 个epoch")
+        
+        # 确定起始epoch（如果加载了检查点，从检查点的epoch+1开始）
+        start_epoch = getattr(self, 'start_epoch', 0)
+        if start_epoch > 0:
+            self.logger.info(f"从检查点恢复训练，从epoch {start_epoch}开始")
+        self.logger.info(f"开始训练，共 {epochs} 个epoch (从epoch {start_epoch}到{epochs-1})")
         self.logger.info(f"批次大小: {batch_size}, 每个epoch批次数: {total_batches}")
-        self.logger.info(f"总训练步数: {epochs * total_batches}")
+        remaining_epochs = max(0, epochs - start_epoch)
+        self.logger.info(f"剩余训练步数: {remaining_epochs * total_batches}")
 
         # 打印早停配置信息
         if use_early_stopping:
@@ -720,7 +735,7 @@ class BasePipeline(ABC):
         else:
             self.logger.info("早停机制已禁用")
 
-        for epoch in range(epochs):
+        for epoch in range(start_epoch, epochs):
             self.epoch = epoch
             # Epoch开始回调
             self.on_epoch_start(epoch)
@@ -775,15 +790,6 @@ class BasePipeline(ABC):
 
             if monitor_metric in val_metrics:
                 current_monitor_metric_val = val_metrics[monitor_metric]
-
-                # 更新内部的 best_metric (这对 HPO 和非 HPO 模式都有用)
-                if monitor_mode == "min":
-                    if current_monitor_metric_val < best_metric - min_delta:
-                        best_metric = current_monitor_metric_val
-                else:
-                    if current_monitor_metric_val > best_metric + min_delta:
-                        best_metric = current_monitor_metric_val
-
                 try:
                     hpo_callback(epoch, current_monitor_metric_val)
 

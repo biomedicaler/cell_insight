@@ -59,13 +59,14 @@ data:
 
 csv:
 
+  # csv_path: "/mnt/disk2/Dataset/csv_dataset/livecell.csv"
   csv_path: "/mnt/disk2/Dataset/csv_dataset/fine_tune.csv"
 
   # 可选的辅数据集路径（用于混合微调模式）
-  secondary_csv: "/mnt/disk2/Dataset/csv_dataset/anchor.csv" 
+  # secondary_csv: "/mnt/disk2/Dataset/csv_dataset/anchor.csv" 
 
   # 混合比例（当指定secondary_csv时生效）
-  mix_ratio: 1.0  # 主数据:辅数据 = 1:mix_ratio，例如0.5表示辅数据采样量是主数据的0.5倍
+  # mix_ratio: 1.0  # 主数据:辅数据 = 1:mix_ratio，例如0.5表示辅数据采样量是主数据的0.5倍
 
   # CSV列名配置
   image_key: "image_path"      # CSV中图像路径的列名
@@ -112,22 +113,28 @@ training:
   device: "cuda"
   optimizer:
     type: "adamw"
-    lr: 0.00001  # 降低学习率
-    weight_decay: 0.1
+    lr: 0.00005  # 降低学习率
+    weight_decay: 0.01
     betas: [0.9, 0.999]
 # 学习率调度器配置
+# lr_scheduler:
+#   type: "linear_with_warmup"  
+#   config:
+#     warmup_epochs: 5        
+#     max_epochs: 150           
+#     target_lr: 0.00001        
+#     min_lr: 0.000001
+
 lr_scheduler:
-  type: "linear_with_warmup"  
+  type: "cellpose"  # 使用Cellpose官方调度策略
   config:
-    warmup_epochs: 10         
-    max_epochs: 150           
-    target_lr: 0.00001        
-    min_lr: 0
+    warmup_epochs: 10    # Warmup轮数（默认10）
+    max_epochs: 150      # 总训练轮数（必须与training.epochs一致）
 
 # 检查点配置
 checkpoint:
   enabled: true
-  save_dir: "/mnt/disk2/Dataset/checkpoint/v1.0" 
+  save_dir: "/mnt/disk2/Dataset/checkpoint/v3.0" 
   save_frequency: 10  # 每N个epoch保存一次checkpoint
   save_best: true  # 是否保存最佳模型 
   iou_threshold: 0.5  # 用于计算pq的IoU阈值
@@ -137,8 +144,8 @@ checkpoint:
 
   # 检查点加载配置（用于恢复训练或微调）
   load_checkpoint:
-    enabled: false              # 是否启用检查点加载
-    path: "./checkpoints/best_model.pth"  # 检查点文件路径
+    enabled: true              # 是否启用检查点加载
+    path: "/mnt/disk2/Dataset/checkpoint/v3.0/best_model.pth"  # 检查点文件路径
     load_model: true            # 是否加载模型权重（默认true）
                                 # - true: 加载checkpoint中的模型权重（恢复训练场景）
                                 # - false: 跳过模型权重加载，只加载优化器和lr_scheduler（微调场景，保留预训练权重）
@@ -160,7 +167,7 @@ postprocessing:
 
 # # Pipeline配置
 pipeline:
-  type: "w_cellpose" # 可选: "cellpose" 或 "wandb_cellpose"
+  type: "cellpose" # 可选: "cellpose" 或 "wandb_cellpose" 或 "w_cellpose"
   config:
     diameter: 30.0
     flow_threshold: 0.4
@@ -184,8 +191,8 @@ wandb:
   tags: ["cellpose"]
 
 inference:
-  output_dir: "/mnt/disk2/Dataset/pred_dataset/livecell_dataset"  # 推理结果输出目录
+  output_dir: "/mnt/disk2/Dataset/pred_dataset/v_3.0/fine_tune_dataset"  # 推理结果输出目录
   datasets: # 指定要对哪些数据集进行推理
-    train: false  # 对训练集进行推理
-    val: false    # 对验证集进行推理
-    test: false   # 对测试集进行推理
+    train: true  # 对训练集进行推理
+    val: true    # 对验证集进行推理
+    test: true   # 对测试集进行推理

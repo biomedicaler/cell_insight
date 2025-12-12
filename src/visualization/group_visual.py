@@ -62,17 +62,168 @@ class SegmentationComparator:
             color_fp: Tuple[float, float, float] = (1, 0, 0),  # Red
             color_fn: Tuple[float, float, float] = (0, 1, 1),  # Cyan
             color_tp: Tuple[float, float, float] = (0, 0.8, 0),  # Green
-            alpha: float = 0.6
+            color_split: Tuple[float, float, float] = (1, 0.5, 0),  # Orange
+            color_merge: Tuple[float, float, float] = (0.8, 0, 0.8),  # Purple
+            alpha: float = 0.6,
+            iou_threshold: float = 0.5  # 用于实例匹配的IoU阈值
     ):
         self.mode = mode
         self.threshold = threshold
         self.figsize_per_model = figsize_per_model
         self.force_grayscale = force_grayscale
         self.gt_color, self.pred_color, self.intersect_color = gt_color, pred_color, intersect_color
-        self.color_fp, self.color_fn, self.color_tp, self.alpha = color_fp, color_fn, color_tp, alpha
+        self.color_fp, self.color_fn, self.color_tp = color_fp, color_fn, color_tp
+        self.color_split, self.color_merge = color_split, color_merge
+        self.alpha = alpha
+        self.iou_threshold = iou_threshold
 
         if not SKIMAGE_AVAILABLE:
             print("警告: scikit-image 未安装。边界对比图和彩色实例图将不可用。")
+
+    def _compute_instance_matching(
+        self, 
+        pred_mask: np.ndarray, 
+        gt_mask: np.ndarray
+    ) -> Dict[str, np.ndarray]:
+        """
+        计算实例级别的匹配和错误类型。
+        
+        Returns:
+            Dict包含以下键值对：
+            - 'tp': True Positive 区域 (正确匹配的实例)
+            - 'fp': False Positive 区域 (误检的实例)
+            - 'fn': False Negative 区域 (漏检的实例)
+            - 'split': Split Error 区域 (一个GT被分割成多个Pred)
+            - 'merge': Merge Error 区域 (多个GT被合并成一个Pred)
+        """
+        # 获取实例ID
+        pred_ids = np.unique(pred_mask)
+        pred_ids = pred_ids[pred_ids != 0]
+        gt_ids = np.unique(gt_mask)
+        gt_ids = gt_ids[gt_ids != 0]
+        
+        # 初始化错误区域
+        h, w = gt_mask.shape
+        tp_mask = np.zeros((h, w), dtype=bool)
+        fp_mask = np.zeros((h, w), dtype=bool)
+        fn_mask = np.zeros((h, w), dtype=bool)
+        split_mask = np.zeros((h, w), dtype=bool)
+        merge_mask = np.zeros((h, w), dtype=bool)
+        
+        if len(gt_ids) == 0 and len(pred_ids) == 0:
+            return {'tp': tp_mask, 'fp': fp_mask, 'fn': fn_mask, 'split': split_mask, 'merge': merge_mask}
+        
+        if len(gt_ids) == 0:
+            # 所有预测都是FP
+            fp_mask = (pred_mask > 0)
+            return {'tp': tp_mask, 'fp': fp_mask, 'fn': fn_mask, 'split': split_mask, 'merge': merge_mask}
+        
+        if len(pred_ids) == 0:
+            # 所有GT都是FN
+            fn_mask = (gt_mask > 0)
+            return {'tp': tp_mask, 'fp': fp_mask, 'fn': fn_mask, 'split': split_mask, 'merge': merge_mask}
+        
+        # 计算IoU矩阵
+        iou_matrix = np.zeros((len(gt_ids), len(pred_ids)))
+        eps = 1e-12
+        
+        for i, gt_id in enumerate(gt_ids):
+            gt_inst = (gt_mask == gt_id)
+            gt_area = gt_inst.sum()
+            
+            for j, pred_id in enumerate(pred_ids):
+                pred_inst = (pred_mask == pred_id)
+                pred_area = pred_inst.sum()
+                
+                intersection = (gt_inst & pred_inst).sum()
+                union = gt_area + pred_area - intersection
+                
+                iou = intersection / (union + eps)
+                iou_matrix[i, j] = iou
+        
+        # 贪婪匹配
+        valid_matrix = iou_matrix.copy()
+        valid_matrix[valid_matrix < self.iou_threshold] = 0
+        
+        matched_gt_indices = set()
+        matched_pred_indices = set()
+        gt_to_preds = {}  # GT索引 -> 匹配的Pred索引列表（用于检测Split）
+        pred_to_gts = {}  # Pred索引 -> 匹配的GT索引列表（用于检测Merge）
+        
+        while True:
+            max_iou = valid_matrix.max()
+            if max_iou == 0:
+                break
+            
+            # 找到最大IoU的位置
+            gt_idx, pred_idx = np.unravel_index(valid_matrix.argmax(), valid_matrix.shape)
+            
+            if valid_matrix[gt_idx, pred_idx] >= self.iou_threshold:
+                matched_gt_indices.add(gt_idx)
+                matched_pred_indices.add(pred_idx)
+                
+                # 记录匹配关系
+                if gt_idx not in gt_to_preds:
+                    gt_to_preds[gt_idx] = []
+                gt_to_preds[gt_idx].append(pred_idx)
+                
+                if pred_idx not in pred_to_gts:
+                    pred_to_gts[pred_idx] = []
+                pred_to_gts[pred_idx].append(gt_idx)
+                
+                # 标记TP区域（匹配的实例重叠部分）
+                gt_id = gt_ids[gt_idx]
+                pred_id = pred_ids[pred_idx]
+                tp_mask |= ((gt_mask == gt_id) & (pred_mask == pred_id))
+            
+            # 移除已匹配的行和列
+            valid_matrix[gt_idx, :] = 0
+            valid_matrix[:, pred_idx] = 0
+        
+        # 检测Split和Merge错误
+        # 使用较低的阈值来检测Split/Merge（即使IoU不够高，只要有显著重叠就认为可能有问题）
+        split_merge_threshold = 0.1  # 用于检测Split/Merge的较低阈值
+        
+        # 检测Split错误：一个GT被分割成多个Pred
+        for gt_idx, gt_id in enumerate(gt_ids):
+            # 检查有多少个Pred与这个GT有显著重叠
+            overlaps = iou_matrix[gt_idx, :] > split_merge_threshold
+            num_overlaps = overlaps.sum()
+            
+            if num_overlaps > 1:
+                # Split错误：一个GT被分割成多个Pred
+                # 标记整个GT实例（除了TP部分）
+                gt_inst = (gt_mask == gt_id)
+                split_mask |= (gt_inst & ~tp_mask)
+            elif gt_idx not in matched_gt_indices:
+                # 未匹配的GT是FN
+                fn_mask |= (gt_mask == gt_id)
+        
+        # 检测Merge错误：多个GT被合并成一个Pred
+        for pred_idx, pred_id in enumerate(pred_ids):
+            # 检查有多少个GT与这个Pred有显著重叠
+            overlaps = iou_matrix[:, pred_idx] > split_merge_threshold
+            num_overlaps = overlaps.sum()
+            
+            if num_overlaps > 1:
+                # Merge错误：多个GT被合并成一个Pred
+                # 标记整个Pred实例（除了TP部分）
+                pred_inst = (pred_mask == pred_id)
+                merge_mask |= (pred_inst & ~tp_mask)
+            elif pred_idx not in matched_pred_indices:
+                # 未匹配的Pred是FP
+                fp_mask |= (pred_mask == pred_id)
+        
+        # 从TP中排除Split和Merge区域（避免重复标记）
+        tp_mask = tp_mask & ~split_mask & ~merge_mask
+        
+        return {
+            'tp': tp_mask,
+            'fp': fp_mask,
+            'fn': fn_mask,
+            'split': split_mask,
+            'merge': merge_mask
+        }
 
     def _format_metric(self, value: Any) -> str:
         if value is None or (isinstance(value, float) and not np.isfinite(value)):
@@ -292,42 +443,82 @@ class SegmentationComparator:
                 ax_pred_boundary.imshow(pred_boundary_overlay)
                 ax_pred_boundary.set_title(f'Pred Boundary Only')
 
-                # --- 列4: Error Map (Binary Foreground Error) ---
-                # 注意：为了直观展示漏检/误检，我们将 Instance Mask 转为 Binary (前景/背景)
-                gt_binary = (gt_mask > 0)
-                pred_binary = (pred_raw > 0)
+                # --- 列4: Error Map ---
+                if self.mode == 'instance':
+                    # 实例分割模式：计算实例级别的错误
+                    error_masks = self._compute_instance_matching(pred_raw, gt_mask)
+                    
+                    mixed_image = input_rgb.copy()
+                    overlay = np.zeros_like(mixed_image)
+                    
+                    # 按优先级顺序绘制（后面的会覆盖前面的）
+                    overlay[error_masks['tp']] = self.color_tp  # Green - 正确匹配
+                    overlay[error_masks['fn']] = self.color_fn  # Cyan - 漏检
+                    overlay[error_masks['fp']] = self.color_fp  # Red - 误检
+                    overlay[error_masks['split']] = self.color_split  # Orange - Split错误
+                    overlay[error_masks['merge']] = self.color_merge  # Purple - Merge错误
+                    
+                    # 混合
+                    mix_mask = (error_masks['tp'] | error_masks['fp'] | error_masks['fn'] | 
+                               error_masks['split'] | error_masks['merge'])
+                    if mix_mask.any():
+                        mixed_image[mix_mask] = (1 - self.alpha) * mixed_image[mix_mask] + self.alpha * overlay[mix_mask]
+                    
+                    ax_err_map.imshow(mixed_image)
+                    
+                    # 计算各错误类型的像素比例
+                    total_pixels = np.sum(mix_mask) + 1e-6
+                    tp_pct = np.sum(error_masks['tp']) / total_pixels
+                    fp_pct = np.sum(error_masks['fp']) / total_pixels
+                    fn_pct = np.sum(error_masks['fn']) / total_pixels
+                    split_pct = np.sum(error_masks['split']) / total_pixels
+                    merge_pct = np.sum(error_masks['merge']) / total_pixels
+                    
+                    legend_elements = [
+                        Patch(facecolor=self.color_tp, label=f'TP ({tp_pct:.1%})'),
+                        Patch(facecolor=self.color_fp, label=f'FP ({fp_pct:.1%})'),
+                        Patch(facecolor=self.color_fn, label=f'FN ({fn_pct:.1%})'),
+                        Patch(facecolor=self.color_split, label=f'Split ({split_pct:.1%})'),
+                        Patch(facecolor=self.color_merge, label=f'Merge ({merge_pct:.1%})'),
+                    ]
+                    ax_err_map.legend(handles=legend_elements, loc='lower right', fontsize='x-small')
+                    ax_err_map.set_title(f'Instance Error Map')
+                else:
+                    # 二值分割模式：使用原来的逻辑
+                    gt_binary = (gt_mask > 0)
+                    pred_binary = (pred_raw > 0)
 
-                false_positive = pred_binary & ~gt_binary  # 背景被预测为细胞
-                false_negative = ~pred_binary & gt_binary  # 细胞没被预测出来
-                true_positive = pred_binary & gt_binary  # 重叠部分 (忽略ID错误)
+                    false_positive = pred_binary & ~gt_binary  # 背景被预测为前景
+                    false_negative = ~pred_binary & gt_binary  # 前景没被预测出来
+                    true_positive = pred_binary & gt_binary  # 重叠部分
 
-                mixed_image = input_rgb.copy()
-                # 创建彩色遮罩层
-                overlay = np.zeros_like(mixed_image)
-                overlay[false_positive] = self.color_fp  # Red
-                overlay[false_negative] = self.color_fn  # Cyan/Blue
-                overlay[true_positive] = self.color_tp  # Green
+                    mixed_image = input_rgb.copy()
+                    # 创建彩色遮罩层
+                    overlay = np.zeros_like(mixed_image)
+                    overlay[false_positive] = self.color_fp  # Red
+                    overlay[false_negative] = self.color_fn  # Cyan/Blue
+                    overlay[true_positive] = self.color_tp  # Green
 
-                # 混合
-                mix_mask = (false_positive | false_negative | true_positive)
-                if mix_mask.any():
-                    mixed_image[mix_mask] = (1 - self.alpha) * mixed_image[mix_mask] + self.alpha * overlay[mix_mask]
+                    # 混合
+                    mix_mask = (false_positive | false_negative | true_positive)
+                    if mix_mask.any():
+                        mixed_image[mix_mask] = (1 - self.alpha) * mixed_image[mix_mask] + self.alpha * overlay[mix_mask]
 
-                ax_err_map.imshow(mixed_image)
+                    ax_err_map.imshow(mixed_image)
 
-                # 计算前景像素比例
-                total_pixels = np.sum(mix_mask) + 1e-6
-                tp_pct = np.sum(true_positive) / total_pixels
-                fp_pct = np.sum(false_positive) / total_pixels
-                fn_pct = np.sum(false_negative) / total_pixels
+                    # 计算前景像素比例
+                    total_pixels = np.sum(mix_mask) + 1e-6
+                    tp_pct = np.sum(true_positive) / total_pixels
+                    fp_pct = np.sum(false_positive) / total_pixels
+                    fn_pct = np.sum(false_negative) / total_pixels
 
-                legend_elements = [
-                    Patch(facecolor=self.color_tp, label=f'FG Match ({tp_pct:.1%})'),
-                    Patch(facecolor=self.color_fp, label=f'False Pos ({fp_pct:.1%})'),
-                    Patch(facecolor=self.color_fn, label=f'False Neg ({fn_pct:.1%})'),
-                ]
-                ax_err_map.legend(handles=legend_elements, loc='lower right', fontsize='x-small')
-                ax_err_map.set_title(f'Foreground Error Map')
+                    legend_elements = [
+                        Patch(facecolor=self.color_tp, label=f'FG Match ({tp_pct:.1%})'),
+                        Patch(facecolor=self.color_fp, label=f'False Pos ({fp_pct:.1%})'),
+                        Patch(facecolor=self.color_fn, label=f'False Neg ({fn_pct:.1%})'),
+                    ]
+                    ax_err_map.legend(handles=legend_elements, loc='lower right', fontsize='x-small')
+                    ax_err_map.set_title(f'Foreground Error Map')
 
                 wandb_caption += f" {model_name}: M1={dice_str}, M2={iou_str};"
 
@@ -357,7 +548,8 @@ class SegmentationComparator:
 
 def plot_model_summary(results_dict: Dict[str, Dict[str, Union[List[float], float]]],
                        title: str = "Model Performance Comparison",
-                       special_ranges: Optional[Dict[str, Tuple[float, float]]] = None
+                       special_ranges: Optional[Dict[str, Tuple[float, float]]] = None,
+                       axis_labels: Optional[List[str]] = None
                        ):
     """
     一体化函数：直接从模型结果字典创建并绘制分组柱状图。
@@ -405,6 +597,12 @@ def plot_model_summary(results_dict: Dict[str, Dict[str, Union[List[float], floa
     if not model_names:
         print("未在 results_dict 中找到任何模型，无法绘图。")
         return None
+    
+    # 使用自定义标签或默认使用模型名
+    display_labels = axis_labels if axis_labels is not None else model_names
+    if len(display_labels) != len(model_names):
+        print(f"警告: axis_labels 数量 ({len(display_labels)}) 与模型数量 ({len(model_names)}) 不匹配，使用默认模型名。")
+        display_labels = model_names
 
     all_metrics = sorted(list(set(
         metric for model_data in results_dict.values() for metric in model_data.keys()
@@ -450,7 +648,7 @@ def plot_model_summary(results_dict: Dict[str, Dict[str, Union[List[float], floa
                    label=model if idx == 0 else "")
         ax.set_title(metric.capitalize(), fontsize=14, weight='bold')
         ax.set_xticks(x)
-        ax.set_xticklabels(model_names, rotation=25, ha='right', fontsize=10)
+        ax.set_xticklabels(display_labels, rotation=25, ha='right', fontsize=10)
         ax.set_ylabel("Score", fontsize=11)
         ax.grid(axis='y', linestyle='--', alpha=0.7)
 
@@ -502,7 +700,8 @@ def plot_model_summary(results_dict: Dict[str, Dict[str, Union[List[float], floa
 
 def plot_score_distribution(
     results_dict: Dict[str, Dict[str, List[float]]],
-    bins: Union[Tuple[float, float], Dict[str, Tuple[float, float]]] = (0.6, 0.8)
+    bins: Union[Tuple[float, float], Dict[str, Tuple[float, float]]] = (0.6, 0.8),
+    axis_labels: Optional[List[str]] = None
 ):
     """
     为多个模型在多个指标上的得分分布进行可视化。
@@ -515,6 +714,10 @@ def plot_score_distribution(
             - tuple: e.g., (0.6, 0.8)。所有指标统一使用此设置。
             - dict: e.g., {'dice': (0.7, 0.9), 'hausdorff': (20, 50)}。
               为指定的指标设置专属区间，字典中未包含的指标将被跳过。
+        
+        axis_labels (list, optional): 自定义横坐标标签列表。如果提供，将使用这些标签
+            替代模型名称作为横坐标显示。数量必须与 results_dict 中的模型数量一致。
+            如果不提供，则使用模型名称作为横坐标标签。
 
     Returns:
         dict: 一个字典，键是指标名 (str)，值是对应的 wandb.Image对象。
@@ -527,6 +730,12 @@ def plot_score_distribution(
     if not model_names:
         print("未在 results_dict 中找到任何模型。")
         return {}
+    
+    # 使用自定义标签或默认使用模型名
+    display_labels = axis_labels if axis_labels is not None else model_names
+    if len(display_labels) != len(model_names):
+        print(f"警告: axis_labels 数量 ({len(display_labels)}) 与模型数量 ({len(model_names)}) 不匹配，使用默认模型名。")
+        display_labels = model_names
     
     metric_names = list(results_dict[model_names[0]].keys())
     generated_objects = {}
@@ -584,7 +793,7 @@ def plot_score_distribution(
         ax.set_ylabel('Number of Images', fontsize=14)
         ax.set_title(f'Model Score Distribution for the {metric.title()} Metric (Bin: {current_bins})', fontsize=16)
         ax.set_xticks(x)
-        ax.set_xticklabels(model_names, rotation=25, ha="right", fontsize=11)
+        ax.set_xticklabels(display_labels, rotation=25, ha="right", fontsize=11)
         ax.legend(title="Score Range")
         fig.tight_layout()
         generated_objects[metric] = wandb.Image(fig)
