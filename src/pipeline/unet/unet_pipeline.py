@@ -36,7 +36,6 @@ class UnetPipeline(BasePipeline):
             label_type[0] if isinstance(label_type, (list, tuple)) else label_type
         )
         if label_type_str == "flow_labels":
-            # flow_labels格式: [cell_prob, flow_y, flow_x]
             mask = label[:, 0:1]  # [B, 1, H, W] - 细胞概率
             flow = label[:, 1:3]  # [B, 2, H, W] - 流场数据
         else:  
@@ -44,8 +43,6 @@ class UnetPipeline(BasePipeline):
             flow = data.get("flow", None)  # [B, 2, H, W] - 预生成的流场数据
 
         if isinstance(image, torch.Tensor):
-            # 数据已经是tensor格式，直接使用
-            # 确保数据类型正确
             image = image.float()
             mask = mask.float()
             if flow is not None:
@@ -60,6 +57,7 @@ class UnetPipeline(BasePipeline):
             raise ValueError(f"不支持的数据类型: {type(image)}")
 
         image = image.to(self.device)
+        mask = (mask > 0).float()
         mask = mask.to(self.device)
         if flow is not None:
             flow = flow.to(self.device)
@@ -68,15 +66,12 @@ class UnetPipeline(BasePipeline):
             # 使用Cellpose的标准化方法
             image = self._normalize_image(image)
 
-        targets = {"mask": mask/torch.max(mask)}
+        targets = {"mask": mask}
 
         return {"input": image, "targets": targets}
     
     def _normalize_image(self, image: torch.Tensor) -> torch.Tensor:
-        image_np = image.detach().cpu().numpy()
-        normalized_np = normalize_img(image_np, normalize=True, axis=0)
-
-        return torch.from_numpy(normalized_np).to(image.device)
+        return image
     
     def _dice_loss(self, inputs, targets, smooth=1):
         """
@@ -87,9 +82,9 @@ class UnetPipeline(BasePipeline):
         inputs = torch.sigmoid(inputs)
         inputs = inputs.view(inputs.size(0), -1)
         targets = targets.view(targets.size(0), -1)
-        intersection = (inputs * targets).sum()
-        dice = (2. * intersection + smooth) / (inputs.sum() + targets.sum() + smooth)
-        return 1 - dice
+        intersection = (inputs * targets).sum(dim=1)
+        dice = (2. * intersection + smooth) / (inputs.sum(dim=1) + targets.sum(dim=1) + smooth)
+        return 1 - dice.mean()
 
     def _loss_fn_seg(self, inputs, targets):
         """
@@ -112,7 +107,6 @@ class UnetPipeline(BasePipeline):
         mask_target = targets["mask"]
         flow_target = targets.get("flow", None)
         loss = self._loss_fn_seg(outputs, mask_target)
-        # print(loss)
         return loss
     
     def postprocess_predictions(self, outputs: torch.Tensor) -> torch.Tensor:

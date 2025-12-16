@@ -14,7 +14,7 @@ from .instance_metrics_pipeline import InstanceMetricPipeline
 logger = logging.getLogger(__name__)
 
 
-class VisualizationPipeline(InstanceMetricPipeline, ABC):
+class VisualizationPipeline(MetricPipeline, ABC):
     """通用可视化Pipeline基类"""
 
     def __init__(self, config: Dict[str, Any]):

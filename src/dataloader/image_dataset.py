@@ -53,10 +53,8 @@ class ImageDataset(Dataset):
         self.is_training = is_training
         self.seed = seed
 
-        # 当前epoch，用于生成可复现种子
         self.current_epoch = 0
 
-        # 获取所有图像文件
         self.image_files = self._get_image_files()
 
         logger.info(
@@ -67,19 +65,16 @@ class ImageDataset(Dataset):
         """获取所有图像文件"""
         image_files = []
 
-        # 首先尝试在 images 子目录中查找
         images_dir = self.data_dir / "images"
         if images_dir.exists():
             for ext in self.image_extensions:
                 pattern = f"*{ext}"
                 image_files.extend(images_dir.glob(pattern))
         else:
-            # 如果 images 目录不存在，则在当前目录中查找（排除子目录）
             for ext in self.image_extensions:
                 pattern = f"*{ext}"
                 image_files.extend(self.data_dir.glob(pattern))
 
-        # 去重并排序
         image_files = sorted(list(set(image_files)))
 
         logger.info(f"找到 {len(image_files)} 个图像文件")
@@ -140,7 +135,7 @@ class ImageDataset(Dataset):
                 if len(mask.shape) == 3:
                     mask = mask[:, :, 0]  # 取第一个通道
 
-                return mask.astype(np.uint8)
+                return mask.astype(np.int32)
 
             else:  # flow_labels
                 # 加载流场标签 [cell_prob, flow_y, flow_x]
@@ -278,9 +273,6 @@ class ImageDataset(Dataset):
         else:
             image = np.array(Image.open(image_path))
 
-        # 统一处理图像通道：确保所有图像都是3通道
-        # 如果通道数 < 3：补零到3通道
-        # 如果通道数 > 3：截断到3通道
         if len(image.shape) == 2:
             # 单通道图像：先扩展为3D，然后补零
             image = np.stack([image, np.zeros_like(image), np.zeros_like(image)], axis=-1)
@@ -312,7 +304,6 @@ class ImageDataset(Dataset):
 
         # 统一处理标签tensor转换
         if len(label.shape) == 2:
-            # 掩码：[H, W] -> [1, H, W]
             label = torch.from_numpy(label).unsqueeze(0)
         else:
             # 流场标签：[C, H, W] -> [C, H, W]

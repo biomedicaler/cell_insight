@@ -18,6 +18,7 @@ model:
 
 # 数据路径配置
 data:
+  type: "csv"
   # 基础数据目录
   data_dir: "/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1"                         # 基础数据目录，包含train、val、test子目录
   
@@ -66,6 +67,20 @@ data:
   # val_dir: "/home/user/dataset/val"         # 绝对路径示例
   # test_dir: "/home/user/dataset/test"       # 绝对路径示例
 
+csv:
+
+  # csv_path: "/mnt/disk2/Dataset/csv_dataset/livecell.csv"
+  csv_path: "/mnt/disk2/Dataset/csv_dataset/anchor.csv"
+
+  image_key: "image_path"      # CSV中图像路径的列名
+  target_key: "mask_path"      # CSV中标签路径的列名
+  weight_key: "sample_weight"  # CSV中样本权重的列名（可选，如果不存在则使用统一权重）
+
+  data_root: ""
+  label_type: "mask"  # 可选值: "mask"（掩码）或 "flow_labels/flow"
+  imread_flag: -1  # cv2.IMREAD_GRAYSCALE=0, cv2.IMREAD_COLOR=1, cv2.IMREAD_UNCHANGED=-1
+
+
 # 数据预处理
 preprocessing:
   normalize: true
@@ -93,6 +108,7 @@ training:
     lr: 0.0001  # 降低学习率
     weight_decay: 0.0001
     betas: [0.9, 0.999]
+    
 # 学习率调度器配置
 # lr_scheduler:
 #   type: "cosine"
@@ -112,12 +128,26 @@ lr_scheduler:
     min_lr: 0.000001
 
 # 检查点配置
+# 检查点配置
 checkpoint:
   enabled: true
-  save_frequency: 10
-  save_best: true
-  monitor: "val_loss"
-  save_dir: "checkpoints/unet"
+  save_dir: "/mnt/disk2/Dataset/checkpoint/unet" 
+  save_frequency: 10  # 每N个epoch保存一次checkpoint
+  save_best: true  # 是否保存最佳模型 
+  iou_threshold: 0.5  # 用于计算pq的IoU阈值
+
+  monitor: "loss"   
+  monitor_mode: "min" 
+
+  # 检查点加载配置（用于恢复训练或微调）
+  load_checkpoint:
+    enabled: false             # 是否启用检查点加载
+    path: "/mnt/disk2/Dataset/checkpoint/v3.0/best_model.pth"  # 检查点文件路径
+    load_model: true            # 是否加载模型权重（默认true）
+                                # - true: 加载checkpoint中的模型权重（恢复训练场景）
+                                # - false: 跳过模型权重加载，只加载优化器和lr_scheduler（微调场景，保留预训练权重）
+    load_optimizer: true        # 是否加载优化器状态
+    load_lr_scheduler: true     # 是否加载学习率调度器状态
   
 # # 损失函数配置
 # loss:
@@ -142,6 +172,7 @@ pipeline:
     mean: [0.485, 0.456, 0.406]
     std: [0.229, 0.224, 0.225]
 
+# 可视化配置（可选）
 visualization:
   enabled: true
   type: "wandb"
@@ -151,17 +182,15 @@ visualization:
   max_images: 8
 
 # WandB配置（当启用可视化时使用）
-# 使用变量替换，experiment_name 从全局配置加载
 wandb:
-  project: "${project}"
-  name: "unet-${experiment_name}-10-21"
-  entity: "${entity}"
-  tags: ["unet", "cellinsight"]
+  project: "semseg-unet"
+  name: "cellpose_experiment_1215"
+  entity: "crxc"
+  tags: ["unet"]
 
-# 推理配置
 inference:
-  output_dir: "/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1/inference_results/unet"  # 推理结果输出目录
-  datasets:  # 指定要对哪些数据集进行推理
-    train: true   # 对训练集进行推理
-    val: true     # 对验证集进行推理
-    test: true    # 对测试集进行推理
+  output_dir: "/mnt/disk2/Dataset/pred_dataset/v_3.0/fine_tune_dataset"  # 推理结果输出目录
+  datasets: # 指定要对哪些数据集进行推理
+    train: false  # 对训练集进行推理
+    val: false    # 对验证集进行推理
+    test: false   # 对测试集进行推理

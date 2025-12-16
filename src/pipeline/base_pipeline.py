@@ -50,22 +50,35 @@ class BasePipeline(ABC):
             "device", torch.device("cuda" if torch.cuda.is_available() else "cpu")
         )
 
+        self.training_config = config.get("training", {})
+        self.use_amp = self.training_config.get("use_amp", False)
+        self.scaler = torch.cuda.amp.GradScaler(enabled=self.use_amp)
+        self.accumulation_steps = self.training_config.get("accumulation_steps", 1)
+        self.max_grad_norm = self.training_config.get("max_grad_norm", None)
+
         # 创建logger，使用具体的子类名
         self.logger = logging.getLogger(
             self.__class__.__module__ + "." + self.__class__.__name__
         )
 
+        if self.use_amp:
+            self.logger.info("已启用自动混合精度训练 (AMP)")
+        if self.accumulation_steps > 1:
+            self.logger.info(f"已启用梯度累积: 每 {self.accumulation_steps} 步更新一次参数")
+        if self.max_grad_norm:
+            self.logger.info(f"已启用梯度裁剪: max_norm={self.max_grad_norm}")
+
         # 设置全局随机种子（如果配置中指定了）
         self._set_global_seed()
 
         # 回调配置（简化版）
-        self.step_callback_frequency = 100  # 每100步调用一次
-        self.epoch_callback_frequency = 1  # 每个epoch调用一次
+        self.step_callback_frequency = 100  
+        self.epoch_callback_frequency = 1  
 
         # 全局步数计数器
         self.global_step = 0
         self.epoch = 0
-        self.start_epoch = 0  # 训练起始epoch（用于恢复训练）
+        self.start_epoch = 0  
 
         # 推理配置
         self.inference_config = self.config.get("inference", {})
@@ -92,44 +105,17 @@ class BasePipeline(ABC):
         """设置全局随机种子以确保可复现性"""
         seed = self.config.get("seed")
         if seed is not None:
-            # 设置Python随机种子
             random.seed(seed)
-
-            # 设置NumPy随机种子
             np.random.seed(seed)
-
-            # 设置PyTorch随机种子
             torch.manual_seed(seed)
-
-            # 如果使用CUDA，也设置CUDA的随机种子
             if torch.cuda.is_available():
                 torch.cuda.manual_seed(seed)
                 torch.cuda.manual_seed_all(seed)
-
-                # 确保CUDA操作的确定性
                 torch.backends.cudnn.deterministic = True
                 torch.backends.cudnn.benchmark = False
-
-                # 设置CUBLAS工作空间配置以支持确定性算法
-                import os
-
                 if "CUBLAS_WORKSPACE_CONFIG" not in os.environ:
                     os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"
                     self.logger.info("已自动设置CUBLAS_WORKSPACE_CONFIG=:4096:8")
-
-                # try:
-                #     torch.use_deterministic_algorithms(True, warn_only=True)
-                #     self.logger.info("已启用PyTorch确定性算法")
-                # except RuntimeError as e:
-                #     # 如果启用确定性算法失败，给出详细的解决方案
-                #     self.logger.warning(f"无法启用确定性算法: {e}")
-                #     self.logger.warning(
-                #         "建议在运行脚本前设置环境变量: export CUBLAS_WORKSPACE_CONFIG=:4096:8"
-                #     )
-                #     self.logger.warning(
-                #         "或者在Python脚本中添加: import os; os.environ['CUBLAS_WORKSPACE_CONFIG'] = ':4096:8'"
-                #     )
-                #     # 不抛出异常，继续执行但记录警告
 
             self.logger.info(f"全局随机种子已设置: {seed}")
             self.logger.info("已启用确定性模式以确保可复现性")
@@ -164,8 +150,6 @@ class BasePipeline(ABC):
         scheduler_type = lr_config.get("type", "step")
         scheduler_config = lr_config.get("config", {})
 
-        # 注意：这里需要先设置optimizer才能创建scheduler
-        # 实际的scheduler创建会在set_optimizer方法中完成
         self.lr_scheduler_config = {"type": scheduler_type, "config": scheduler_config}
 
         self.logger.info(f"学习率调度器配置: {scheduler_type}")
@@ -218,7 +202,6 @@ class BasePipeline(ABC):
 
         load_config = self._pending_checkpoint_load
         checkpoint_path = load_config.get("path")
-        # 从配置中读取 load_model，默认为 True（直接载入checkpoint）
         load_model_weights = load_config.get("load_model", True)
 
         try:
@@ -233,21 +216,21 @@ class BasePipeline(ABC):
             # 记录加载信息
             epoch = checkpoint_data.get("epoch", 0)
             metrics = checkpoint_data.get("metrics", {})
-            self.logger.info(f"✅ 检查点加载成功: {checkpoint_path}")
+            self.logger.info(f"检查点加载成功: {checkpoint_path}")
             if load_model_weights:
-                self.logger.info(f"   模型权重: 已加载")
+                self.logger.info(f"模型权重: 已加载")
             else:
-                self.logger.info(f"   模型权重: 已跳过（保留预训练权重）")
-            self.logger.info(f"   训练轮数: {epoch}")
+                self.logger.info(f"模型权重: 已跳过（保留预训练权重）")
+            self.logger.info(f"训练轮数: {epoch}")
             if metrics:
-                self.logger.info(f"   训练指标: {metrics}")
+                self.logger.info(f"训练指标: {metrics}")
             
             # 保存起始epoch，用于恢复训练
             if isinstance(epoch, int):
                 self.start_epoch = epoch + 1  # 从下一个epoch开始训练
-                self.logger.info(f"   将从epoch {self.start_epoch}继续训练")
+                self.logger.info(f"将从epoch {self.start_epoch}继续训练")
             else:
-                self.logger.warning(f"   检查点中的epoch不是整数类型: {epoch}，将从epoch 0开始训练")
+                self.logger.warning(f"检查点中的epoch不是整数类型: {epoch}，将从epoch 0开始训练")
                 self.start_epoch = 0
 
             # 清理待处理状态
@@ -477,23 +460,32 @@ class BasePipeline(ABC):
         """
         pass
 
-    @abstractmethod
     def validate_epoch(self, val_loader) -> Dict[str, float]:
-        """验证一个epoch，由子类实现具体的验证逻辑
-
+        """验证一个epoch
         Args:
             val_loader: 验证数据加载器
 
         Returns:
-            Dict[str, float]: 验证指标字典，包含以下字段：
-                - val_loss: float - 验证损失
-                - val_accuracy: float - 验证准确率（如果是分类任务）
-                - val_precision: float - 验证精确率（如果是分类任务）
-                - val_recall: float - 验证召回率（如果是分类任务）
-                - val_f1: float - 验证F1分数（如果是分类任务）
-                - 其他任务特定的验证指标
+            Dict[str, float]:loss
         """
-        pass
+        self.model.eval()
+        total_loss = 0.0
+        num_batches_val = 0
+    
+        with torch.no_grad():
+            for batch in val_loader:
+                processed = self.prepare_data(batch)
+                inputs = processed["input"].to(self.device)
+                targets = processed["targets"]
+                
+                with torch.cuda.amp.autocast(enabled=self.use_amp):
+                    predictions = self.model(inputs)
+                    loss = self.compute_loss(predictions, targets)
+                
+                total_loss += loss.item()
+                num_batches_val += 1
+        avg_loss = total_loss / num_batches_val if num_batches_val > 0 else 0.0
+        return {"loss": avg_loss}
 
     # 回调方法（子类可以重写）
     def on_step_callback(
@@ -629,28 +621,21 @@ class BasePipeline(ABC):
         Returns:
             Dict[str, float]: 训练指标，包含以下字段：
                 - loss: float - 当前步的损失值
-                - predictions: Dict[str, Any] - 预测结果字典（通过postprocess_predictions处理）
+                - predictions: Dict[str, Any] 
         """
         # 准备数据
         processed_data = self.prepare_data(batch_data)
-        # 前向传播
-        predictions = self.model(processed_data["input"])
 
-        # 计算损失
-        loss = self.compute_loss(predictions, processed_data["targets"])
+        with torch.cuda.amp.autocast(enabled=self.use_amp):
+            # 前向传播
+            predictions = self.model(processed_data["input"])
+            # 计算损失
+            loss = self.compute_loss(predictions, processed_data["targets"])
 
-        # 反向传播
-        self.optimizer.zero_grad()
-        loss.backward()
-        self.optimizer.step()
+        # results = self.postprocess_predictions(predictions)
 
-        # 后处理（用于计算指标）
-        results = self.postprocess_predictions(predictions)
+        return {"loss_tensor": loss, "predictions": predictions}
 
-        # 更新全局步数
-        self.global_step += 1
-
-        return {"loss": loss.item(), "predictions": results}
 
     def train(self, config: Dict[str, Any], hpo_callback: Optional[Callable] = None,) -> Dict[str, Any]:
         """完整的训练流程
@@ -681,9 +666,12 @@ class BasePipeline(ABC):
         train_loader, val_loader, test_loader = self.get_data_loaders()
         self.data_manager.set_training_mode(True)
         # 训练配置
-        training_config = config.get("training", {})
-        epochs = training_config.get("epochs", 100)
-        validation_frequency = config.get("validation", {}).get("frequency", 1)
+        epochs = self.training_config.get("epochs", 100)
+        validation_config = config.get("validation", {})
+        validation_frequency = validation_config.get("frequency", 1)
+        # 验证配置
+        validate_train = validation_config.get("validate_train", False) # 默认关闭训练集验证！
+        validate_val = validation_config.get("validate_val", True)
 
         # 早停配置
         early_stopping_config = config.get("early_stopping", {})
@@ -704,12 +692,11 @@ class BasePipeline(ABC):
         # 重置全局步数计数器
         self.reset_global_step()
 
-        # 训练开始前回调
+        # 训练开始前回调(未定义)
         self.on_training_start(config)
 
         # 重新设置随机种子以确保训练过程的可复现性
         self._set_global_seed()
-
         # 打印训练信息
         batch_size = (
             train_loader.batch_size
@@ -717,8 +704,6 @@ class BasePipeline(ABC):
             else "Unknown"
         )
         total_batches = len(train_loader)
-        
-        # 确定起始epoch（如果加载了检查点，从检查点的epoch+1开始）
         start_epoch = getattr(self, 'start_epoch', 0)
         if start_epoch > 0:
             self.logger.info(f"从检查点恢复训练，从epoch {start_epoch}开始")
@@ -734,10 +719,12 @@ class BasePipeline(ABC):
             )
         else:
             self.logger.info("早停机制已禁用")
+        # 清空优化器梯度
+        if self.optimizer is not None:
+            self.optimizer.zero_grad()
 
         for epoch in range(start_epoch, epochs):
             self.epoch = epoch
-            # Epoch开始回调
             self.on_epoch_start(epoch)
 
             # 设置数据管理器的当前epoch，用于生成可复现的随机种子
@@ -749,22 +736,63 @@ class BasePipeline(ABC):
             # 训练阶段
             self.model.train()
             num_batches = 0
-
+            epoch_loss_accumulator = 0.0
             for batch_idx, batch in enumerate(train_loader):
-                # 训练步骤
-                step_results = self.train_step(batch)
-                num_batches += 1
+                # 1.训练
+                step_output = self.train_step(batch)
+                loss = step_output["loss_tensor"]
+                current_loss_val = loss.item()
+                epoch_loss_accumulator += current_loss_val
 
-                # 步数回调
-                if self.global_step % self.step_callback_frequency == 0:
-                    self.on_step_callback(self.global_step, batch, step_results)
+                # 2. 梯度累积：Loss 归一化
+                loss = loss / self.accumulation_steps
+
+                # 3. 反向传播 (使用 Scaler)
+                self.scaler.scale(loss).backward()
+
+                # 4. 参数更新判断 
+                if (batch_idx + 1) % self.accumulation_steps == 0 or (batch_idx + 1) == len(train_loader):
+                    
+                    # 4.1 梯度裁剪
+                    if self.max_grad_norm is not None:
+                        self.scaler.unscale_(self.optimizer)
+                        torch.nn.utils.clip_grad_norm_(
+                            self.model.parameters(), self.max_grad_norm
+                        )
+                    
+                    # 4.2 优化器步进
+                    self.scaler.step(self.optimizer)
+                    
+                    # 4.3 更新 Scaler 比例
+                    self.scaler.update()
+                    
+                    # 4.4 清空梯度
+                    self.optimizer.zero_grad()
+                    
+                    # 更新全局步数
+                    self.global_step += 1
+
+                    # 步数回调
+                    if self.global_step % self.step_callback_frequency == 0:
+                        step_metrics = {
+                            "loss": current_loss_val, 
+                            "predictions": step_output["predictions"]
+                        }
+                        self.on_step_callback(self.global_step, batch, step_metrics)
+                
+                num_batches += 1
 
             # 验证阶段
             val_metrics = {}
+            train_metrics = {}
             if (epoch + 1) % validation_frequency == 0:
                 self.model.eval()
-                train_metrics = self.validate_epoch(train_loader)
-                val_metrics = self.validate_epoch(val_loader)
+                if validate_train:
+                    train_metrics = self.validate_epoch(train_loader) 
+                else:
+                    train_metrics = {"loss": epoch_loss_accumulator / num_batches}
+                if validate_val:
+                    val_metrics = self.validate_epoch(val_loader)
                 if "loss" in val_metrics:
                     val_loss_history.append(val_metrics["loss"])
                 if "loss" in train_metrics:
@@ -772,7 +800,6 @@ class BasePipeline(ABC):
 
             # 更新学习率
             if self.lr_scheduler is not None:
-                # 使用val_metrics指标更新学习率，确保每个epoch都更新
                 val_metrics_for_lr = val_metrics if val_metrics else {"loss": 0.0}
                 self.lr_scheduler.step(epoch, val_metrics_for_lr)
 
@@ -878,7 +905,7 @@ class BasePipeline(ABC):
             "final_metrics": {
                 "best_val_loss": min(val_loss_history) if val_loss_history else 0.0,
             },
-            "epochs_trained": len(train_loss_history),
+            "epochs_trained": epoch+1,
             "early_stopping": {
                 "enabled": use_early_stopping,
                 "monitor_metric": monitor_metric,
@@ -891,6 +918,7 @@ class BasePipeline(ABC):
                 ),
             },
         }
+        # 训练完成回调(未定义)
         self.on_training_completion(final_results)
         # 训练完成后运行推理
         self.data_manager.set_training_mode(False)
@@ -909,8 +937,7 @@ class BasePipeline(ABC):
         self.model = model.to(self.device)
 
         # 创建优化器
-        training_config = self.config.get("training", {})
-        opt_config = training_config.get("optimizer", {})
+        opt_config = self.training_config.get("optimizer", {})
         opt_type = opt_config.get("type", "adam")
         lr = opt_config.get("lr", 0.001)
         weight_decay = opt_config.get("weight_decay", 0.0001)

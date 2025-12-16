@@ -7,6 +7,7 @@ from typing import Dict, Any, List, Optional, Union, Callable, Tuple
 from torch.utils.data import Dataset, DataLoader, ConcatDataset, WeightedRandomSampler
 from PIL import Image
 import logging
+import tifffile
 
 from ..utils.transforms import random_rotate_and_resize, normalize_img
 
@@ -55,8 +56,6 @@ class CSVDataset(Dataset):
         self.data_root = Path(data_root) if data_root else None
         self.image_key = image_key
         self.target_key = target_key
-
-        # 统一处理 label_type
         if label_type == 'flow':
             self.label_type = 'flow_labels'
         else:
@@ -81,6 +80,13 @@ class CSVDataset(Dataset):
         )
 
     def _load_image(self, rel_path: Union[str, Path, float]) -> np.ndarray:
+        """
+        加载图像并统一返回 RGB 格式的 numpy array
+        
+        - TIF/TIFF 格式：使用 tifffile 库读取
+        - 其他格式：使用 cv2 读取
+        - 统一返回形状为 (H, W, 3) 的 RGB 格式 numpy array
+        """
         if pd.isna(rel_path):
             raise ValueError(f"Image path is NaN")
 
@@ -94,29 +100,38 @@ class CSVDataset(Dataset):
         if not full_path.exists():
             raise FileNotFoundError(f"Image not found: {full_path}")
 
-        # 加载图像
-        if full_path.suffix.lower() in [".tif", ".tiff"]:
+        suffix = full_path.suffix.lower()
+        
+        if suffix in [".tif", ".tiff"]:
+            try:
+                image = tifffile.imread(str(full_path))
+            except Exception as e:
+                raise IOError(f"tifffile 无法加载图像: {full_path}, 错误: {e}")
+        else:
             image = cv2.imread(str(full_path), cv2.IMREAD_UNCHANGED)
             if image is None:
                 raise IOError(f"cv2.imread 无法加载图像: {full_path}")
-
+            
             if len(image.shape) == 3:
                 if image.shape[2] == 3:
                     image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
                 elif image.shape[2] == 4:
                     image = cv2.cvtColor(image, cv2.COLOR_BGRA2RGBA)
-        else:
-            image = np.array(Image.open(full_path))
 
         if len(image.shape) == 2:
+            # 单通道图像：先扩展为3D，然后补零
             image = np.stack([image, np.zeros_like(image), np.zeros_like(image)], axis=-1)
         elif len(image.shape) == 3:
             num_channels = image.shape[2]
             if num_channels < 3:
+                # 补零到3通道
                 zeros = np.zeros((image.shape[0], image.shape[1], 3 - num_channels), dtype=image.dtype)
                 image = np.concatenate([image, zeros], axis=-1)
             elif num_channels > 3:
+                # 截断到3通道
                 image = image[:, :, :3]
+        else:
+            raise ValueError(f"不支持的图像维度: {image.shape}")
 
         return image
 
@@ -137,14 +152,19 @@ class CSVDataset(Dataset):
         try:
             if self.label_type == 'mask':
                 if full_path.suffix.lower() in [".tif", ".tiff"]:
-                    mask = cv2.imread(str(full_path), cv2.IMREAD_UNCHANGED)
+                    try:
+                        mask = tifffile.imread(str(full_path))
+                    except Exception as e:
+                        raise IOError(f"tifffile 无法加载mask: {full_path}, 错误: {e}")
                 else:
-                    mask = np.array(Image.open(full_path))
+                    mask = cv2.imread(str(full_path), cv2.IMREAD_UNCHANGED)
+                    if mask is None:
+                        raise IOError(f"cv2.imread 无法加载mask: {full_path}")
 
                 if len(mask.shape) == 3:
                     mask = mask[:, :, 0]
 
-                return mask.astype(np.uint8)
+                return mask.astype(np.uint16)
 
             else:  # flow_labels / flow
                 # 加载流场标签 [cell_prob, flow_y, flow_x]
@@ -177,8 +197,6 @@ class CSVDataset(Dataset):
 
         enable_augmentation = self.transform_config.get("enable_augmentation", True)
 
-        # 无论是否训练，都需要 resize/crop 到 target_size
-        # is_training 只控制是否做数据增强（旋转、翻转、随机缩放）
         if enable_augmentation:
             if self.is_training:
                 # 训练模式：应用数据增强
@@ -187,9 +205,9 @@ class CSVDataset(Dataset):
                 rotate = self.transform_config.get("rotate", True)
             else:
                 # 验证/测试模式：不做数据增强，只 resize/crop
-                scale_range = 0.0  # 不随机缩放
-                do_flip = False    # 不翻转
-                rotate = False     # 不旋转
+                scale_range = 0.0  
+                do_flip = False    
+                rotate = False     
         else:
             # 如果完全禁用增强，也不做 resize/crop
             return image, label
@@ -199,7 +217,6 @@ class CSVDataset(Dataset):
         else:
             image_transposed = image[np.newaxis, :, :]
 
-        # 统一处理标签：确保标签为 [C, H, W] 格式
         if len(label.shape) == 2:
             # 掩码：[H, W] -> [1, H, W]
             label_transposed = label[np.newaxis, :, :]
@@ -288,7 +305,7 @@ class CSVDataset(Dataset):
         # 统一处理标签tensor转换
         if len(label.shape) == 2:
             # 掩码：[H, W] -> [1, H, W]
-            label = torch.from_numpy(label).unsqueeze(0)
+            label = torch.from_numpy(label.astype(np.int32)).unsqueeze(0)
         else:
             # 流场标签：[C, H, W] -> [C, H, W]
             label = torch.from_numpy(label)

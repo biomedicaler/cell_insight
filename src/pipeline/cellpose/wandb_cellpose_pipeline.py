@@ -1,6 +1,6 @@
 """
 WandB可视化的Cellpose Pipeline
-直接继承自WandBPipeline和CellposePipeline，实现WandB+Cellpose功能
+直接继承自InstanceWandBPipeline和CellposePipeline，实现WandB+Cellpose功能
 """
 
 import torch
@@ -12,7 +12,7 @@ from typing import Dict, Any, Optional
 
 import wandb
 
-from src.pipeline.wandb_pipeline import WandBPipeline
+from src.pipeline.instance_wandb_pipeline import InstanceWandBPipeline
 from src.visualization.visualization import _generate_sample_visualizations, _generate_sample_visualizations_instance
 from .cellpose_pipeline import CellposePipeline
 from ...models.registry import register_pipeline
@@ -21,12 +21,12 @@ logger = logging.getLogger(__name__)
 
 
 @register_pipeline("wandb_cellpose")
-class WandBCellposePipeline(WandBPipeline, CellposePipeline):
+class WandBCellposePipeline(InstanceWandBPipeline, CellposePipeline):
     """带WandB可视化的Cellpose Pipeline"""
 
     def __init__(self, config: Dict[str, Any]):
-        # 先初始化VisualizationPipeline
-        WandBPipeline.__init__(self, config)
+        # 先初始化InstanceWandBPipeline
+        InstanceWandBPipeline.__init__(self, config)
         # 然后初始化CellposePipeline
         CellposePipeline.__init__(self, config)
 

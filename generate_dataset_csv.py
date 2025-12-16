@@ -29,6 +29,8 @@ def get_args():
     # --- 文件名后缀清理 ---
     parser.add_argument("--phase_suffix", type=str, default=None, help="Phase文件名需移除的后缀")
     parser.add_argument("--mask_suffix", type=str, default=None, help="Mask文件名隐含的后缀")
+    parser.add_argument("--replace_mode", action="store_true", 
+                        help="启用替换模式：将phase文件名中的phase_suffix替换为mask_suffix（而不是追加）")
 
     # --- 划分与权重 ---
     parser.add_argument("--no_split", action="store_true", 
@@ -60,7 +62,7 @@ def match_files(phase_dir, mask_dir, flow_dir, root, metadata, args, exts):
         phase_files.extend(phase_dir.glob(f"*{ext}"))
         
     for p_path in phase_files:
-        match_stem = get_stem(p_path.name, args.phase_suffix)
+        phase_stem = Path(p_path.name).stem
         entry = metadata.copy()
         
         # 保存绝对路径
@@ -69,7 +71,21 @@ def match_files(phase_dir, mask_dir, flow_dir, root, metadata, args, exts):
         # 匹配 Mask
         entry["mask_path"] = np.nan
         if mask_dir and mask_dir.exists():
-            target_stem = match_stem + (args.mask_suffix if args.mask_suffix else "")
+            # 根据模式选择匹配策略
+            if args.replace_mode and args.phase_suffix and args.mask_suffix:
+                # 替换模式：将phase文件名中的phase_suffix替换为mask_suffix
+                # 例如: B2-1_Ph_T001 -> B2-1_Mask_T001
+                if args.phase_suffix in phase_stem:
+                    target_stem = phase_stem.replace(args.phase_suffix, args.mask_suffix)
+                else:
+                    # 如果找不到phase_suffix，尝试追加模式
+                    match_stem = get_stem(p_path.name, args.phase_suffix)
+                    target_stem = match_stem + args.mask_suffix
+            else:
+                # 追加模式：去除phase_suffix后追加mask_suffix
+                match_stem = get_stem(p_path.name, args.phase_suffix)
+                target_stem = match_stem + (args.mask_suffix if args.mask_suffix else "")
+            
             for ext in exts:
                 candidate = mask_dir / f"{target_stem}{ext}"
                 if candidate.exists():
@@ -80,8 +96,17 @@ def match_files(phase_dir, mask_dir, flow_dir, root, metadata, args, exts):
         # 匹配 Flow (命名与 mask 一致，但只匹配 .npy 文件)
         entry["flow_path"] = np.nan
         if flow_dir and flow_dir.exists():
-            # flow 使用与 mask 相同的命名规则 (target_stem)
-            target_stem = match_stem + (args.mask_suffix if args.mask_suffix else "")
+            # flow 使用与 mask 相同的命名规则
+            if args.replace_mode and args.phase_suffix and args.mask_suffix:
+                if args.phase_suffix in phase_stem:
+                    target_stem = phase_stem.replace(args.phase_suffix, args.mask_suffix)
+                else:
+                    match_stem = get_stem(p_path.name, args.phase_suffix)
+                    target_stem = match_stem + args.mask_suffix
+            else:
+                match_stem = get_stem(p_path.name, args.phase_suffix)
+                target_stem = match_stem + (args.mask_suffix if args.mask_suffix else "")
+            
             candidate = flow_dir / f"{target_stem}.npy"
             if candidate.exists():
                 # 保存绝对路径
@@ -312,5 +337,15 @@ if __name__ == "__main__":
     --flow_folder flows 
     # --mask_suffix _masks \
     # --phase_suffix _img
+
+    python generate_dataset_csv.py \
+    --mode hierarchical \
+    --data_root /mnt/disk2/Dataset/Incucyte/mEC-25 \
+    --output_csv /mnt/disk2/Dataset/csv_dataset/mEC-25.csv \
+    --phase_folder Ph \
+    --mask_folder Ph_Incucyte_Basic_Mask \
+    --phase_suffix _Ph \
+    --mask_suffix _Mask \
+    --replace_mode
 
     """

@@ -112,9 +112,14 @@ class CSVDataManager(BaseDataManager):
             self.target_key = csv_config.get("target_key", data_config.get("target_key", "mask_path"))
 
         self.weight_key = csv_config.get("weight_key", data_config.get("weight_key", "sample_weight"))
-        self.data_root = csv_config.get("data_root", data_config.get("data_root", None))
-        if self.data_root:
-            self.data_root = Path(self.data_root)
+        # 处理data_root：空字符串应该被视为None（表示使用绝对路径）
+        data_root_value = csv_config.get("data_root", data_config.get("data_root", None))
+        if data_root_value == "" or data_root_value is None:
+            self.data_root = None
+            logger.info("data_root设置为None，将使用CSV中的绝对路径")
+        else:
+            self.data_root = Path(data_root_value)
+            logger.info(f"data_root设置为: {self.data_root}，CSV中的路径将相对于此目录")
 
         self.filter_config = csv_config.get("filter_config", data_config.get("filter_config", None))
 

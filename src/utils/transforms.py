@@ -869,7 +869,10 @@ def random_rotate_and_resize(
 
         if Y is not None:
             for k in range(nt):
-                flag = cv2.INTER_NEAREST if k < nt - 2 else cv2.INTER_LINEAR
+                if nt == 1:
+                    flag = cv2.INTER_NEAREST
+                else:
+                    flag = cv2.INTER_NEAREST if k < nt - 2 else cv2.INTER_LINEAR
                 if do_3D:
                     lbl0 = np.zeros((lz, xy[0], xy[1]), "float32")
                     for z in range(lz):
