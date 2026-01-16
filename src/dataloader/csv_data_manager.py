@@ -123,11 +123,18 @@ class CSVDataManager(BaseDataManager):
 
         self.filter_config = csv_config.get("filter_config", data_config.get("filter_config", None))
 
+        self.repeat = csv_config.get("repeat", 1)
+
         self.loader_config = config.get("training", config.get("loader", {}))
         self.batch_size = self.loader_config.get("batch_size", 4)
         self.num_workers = self.loader_config.get("num_workers", 4)
 
+        # 数据变换配置
         self.transform_config = config.get("transform", {})
+        # 将 preprocessing 配置添加到 transform_config 中，以便数据集可以访问
+        preprocessing_config = config.get("preprocessing", {})
+        if preprocessing_config:
+            self.transform_config["preprocessing"] = preprocessing_config
 
         self._init_dataloaders()
 
@@ -135,6 +142,8 @@ class CSVDataManager(BaseDataManager):
         try:
             logger.info(f"使用CSV数据文件: {self.csv_path}")
             logger.info(f"标签类型: {self.label_type}")
+            logger.info(f"训练集每个样本重复次数 (repeat): {self.repeat}")
+            logger.info(f"验证集和测试集 repeat: 1 (每个样本只评估一次)")
 
             dataloader_kwargs = {
                 "batch_size": self.batch_size,
@@ -148,6 +157,7 @@ class CSVDataManager(BaseDataManager):
                 "filter_config": self.filter_config,
                 "is_training": True,
                 "seed": self.seed,
+                "repeat": self.repeat,
             }
 
             # 创建原始 Loader
@@ -165,6 +175,7 @@ class CSVDataManager(BaseDataManager):
 
             val_dataloader_kwargs = dataloader_kwargs.copy()
             val_dataloader_kwargs["is_training"] = False
+            val_dataloader_kwargs["repeat"] = 1
 
             raw_val_loader = create_dataloader(
                 primary_csv_path=self.csv_path,
@@ -182,6 +193,7 @@ class CSVDataManager(BaseDataManager):
 
             test_dataloader_kwargs = dataloader_kwargs.copy()
             test_dataloader_kwargs["is_training"] = False
+            test_dataloader_kwargs["repeat"] = 1 
 
             raw_test_loader = create_dataloader(
                 primary_csv_path=self.csv_path,

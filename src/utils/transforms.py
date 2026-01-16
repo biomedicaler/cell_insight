@@ -43,23 +43,31 @@ def unaugment_tiles(y):
 
     Args:
         y (float32): Array of shape (ntiles_y, ntiles_x, chan, Ly, Lx) where chan = (flowsY, flowsX, cell prob).
+            For models with only 1 channel (e.g., Unet, Cellprob), chan = (cell prob).
 
     Returns:
         float32: Array of shape (ntiles_y, ntiles_x, chan, Ly, Lx).
 
     """
+    nchan = y.shape[2]
     for j in range(y.shape[0]):
         for i in range(y.shape[1]):
             if j % 2 == 0 and i % 2 == 1:
                 y[j, i] = y[j, i, :, ::-1, :]
-                y[j, i, 0] *= -1
+                # 只有流场通道才需要取反（nchan >= 2）
+                if nchan >= 2:
+                    y[j, i, 0] *= -1  # flowsY
             elif j % 2 == 1 and i % 2 == 0:
                 y[j, i] = y[j, i, :, :, ::-1]
-                y[j, i, 1] *= -1
+                # 只有流场通道才需要取反（nchan >= 2）
+                if nchan >= 2:
+                    y[j, i, 1] *= -1  # flowsX
             elif j % 2 == 1 and i % 2 == 1:
                 y[j, i] = y[j, i, :, ::-1, ::-1]
-                y[j, i, 0] *= -1
-                y[j, i, 1] *= -1
+                # 只有流场通道才需要取反（nchan >= 2）
+                if nchan >= 2:
+                    y[j, i, 0] *= -1  # flowsY
+                    y[j, i, 1] *= -1  # flowsX
     return y
 
 
@@ -729,6 +737,7 @@ def random_rotate_and_resize(
     unet=False,
     random_per_image=True,
     seed=None,
+    invert=False,
 ):
     """Augmentation by random rotation and resizing.
 
@@ -787,6 +796,7 @@ def random_rotate_and_resize(
             Ly, Lx = X[n].shape[-2:]
             # generate random augmentation parameters
             flip = np.random.rand() > 0.5
+            should_invert = invert and (np.random.rand() > 0.5)
             theta = np.random.rand() * np.pi * 2 if rotate else 0.0
             if scale_range is None:
                 scale[n] = 2 ** (4 * np.random.rand() - 2)
@@ -820,6 +830,8 @@ def random_rotate_and_resize(
             M = cv2.getAffineTransform(pts1, pts2)
 
         img = X[n].copy()
+        if should_invert:
+            img = 1.0 - img
         if Y is not None:
             labels = Y[n].copy()
             if labels.ndim < 3:

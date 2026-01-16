@@ -50,6 +50,8 @@ class ImageDataset(Dataset):
         self.label_suffix = label_suffix
         self.label_type = label_type
         self.transform_config = transform_config or {}
+        # 从 transform_config 中读取 preprocessing 配置，如果没有则使用默认值
+        self.preprocessing_config = self.transform_config.get("preprocessing", {})
         self.is_training = is_training
         self.seed = seed
 
@@ -206,6 +208,8 @@ class ImageDataset(Dataset):
         else:
             combined_seed = None
 
+        # 从 preprocessing_config 中读取 rescale 参数
+        rescale = self.preprocessing_config.get("rescale", None)
         imgi, lbl, scale = random_rotate_and_resize(
             X=[image_transposed],
             Y=[label_transposed],
@@ -213,6 +217,7 @@ class ImageDataset(Dataset):
             xy=target_size,
             do_flip=do_flip,
             rotate=rotate,
+            rescale=rescale,
             random_per_image=True,
             seed=combined_seed,
         )
@@ -287,7 +292,13 @@ class ImageDataset(Dataset):
                 image = image[:, :, :3]
 
         image = image.astype(np.float32)
-        image = normalize_img(image, axis=-1)
+        # 从 preprocessing_config 中读取参数，使用 .get() 提供默认值
+        image = normalize_img(
+            image,
+            normalize=self.preprocessing_config.get("normalize", True),
+            invert=self.preprocessing_config.get("invert", False),
+            axis=-1,
+        )
         # 加载标签
         label_path = self._get_label_path(image_path)
         if label_path is None:

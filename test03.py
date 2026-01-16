@@ -397,5 +397,5 @@ def create_dataset(
 
 
 if __name__ == "__main__":
-    csv_path = "/mnt/disk2/Dataset/csv_dataset/semseg_unet.csv"
+    csv_path = ""/mnt/disk2/Dataset/csv_dataset/livecell.csv""
     dataset = create_dataset(csv_path, split='train')

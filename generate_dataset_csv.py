@@ -29,6 +29,8 @@ def get_args():
     # --- 文件名后缀清理 ---
     parser.add_argument("--phase_suffix", type=str, default=None, help="Phase文件名需移除的后缀")
     parser.add_argument("--mask_suffix", type=str, default=None, help="Mask文件名隐含的后缀")
+    parser.add_argument("--flow_suffix", type=str, default=None, 
+                        help="Flow文件名后缀 (如果指定，flow将基于phase文件名独立匹配，不依赖mask命名规则)")
     parser.add_argument("--replace_mode", action="store_true", 
                         help="启用替换模式：将phase文件名中的phase_suffix替换为mask_suffix（而不是追加）")
 
@@ -93,19 +95,24 @@ def match_files(phase_dir, mask_dir, flow_dir, root, metadata, args, exts):
                     entry["mask_path"] = str(candidate.resolve())
                     break
         
-        # 匹配 Flow (命名与 mask 一致，但只匹配 .npy 文件)
+        # 匹配 Flow (命名规则：如果指定了flow_suffix则独立匹配，否则使用mask命名规则)
         entry["flow_path"] = np.nan
         if flow_dir and flow_dir.exists():
-            # flow 使用与 mask 相同的命名规则
-            if args.replace_mode and args.phase_suffix and args.mask_suffix:
-                if args.phase_suffix in phase_stem:
-                    target_stem = phase_stem.replace(args.phase_suffix, args.mask_suffix)
+            # 如果指定了 flow_suffix，使用独立的命名规则（基于 phase 文件名）
+            if args.flow_suffix is not None:
+                match_stem = get_stem(p_path.name, args.phase_suffix)
+                target_stem = match_stem + args.flow_suffix
+            else:
+                # 否则使用与 mask 相同的命名规则（向后兼容）
+                if args.replace_mode and args.phase_suffix and args.mask_suffix:
+                    if args.phase_suffix in phase_stem:
+                        target_stem = phase_stem.replace(args.phase_suffix, args.mask_suffix)
+                    else:
+                        match_stem = get_stem(p_path.name, args.phase_suffix)
+                        target_stem = match_stem + args.mask_suffix
                 else:
                     match_stem = get_stem(p_path.name, args.phase_suffix)
-                    target_stem = match_stem + args.mask_suffix
-            else:
-                match_stem = get_stem(p_path.name, args.phase_suffix)
-                target_stem = match_stem + (args.mask_suffix if args.mask_suffix else "")
+                    target_stem = match_stem + (args.mask_suffix if args.mask_suffix else "")
             
             candidate = flow_dir / f"{target_stem}.npy"
             if candidate.exists():
@@ -330,22 +337,34 @@ if __name__ == "__main__":
     
     python generate_dataset_csv.py \
     --mode flat \
-    --data_root /mnt/disk2/Dataset/livecell_dataset \
-    --output_csv /mnt/disk2/Dataset/csv_dataset/livecell.csv \
+    --data_root /mnt/disk2/labeled_dataset/20251229/crop_data \
+    --output_csv /mnt/disk2/labeled_dataset/20251229/crop_data.csv \
     --phase_folder images \
     --mask_folder masks \
-    --flow_folder flows 
-    # --mask_suffix _masks \
-    # --phase_suffix _img
+    --flow_folder flows \
+    --mask_suffix '' \
+    --flow_suffix '' 
 
     python generate_dataset_csv.py \
     --mode hierarchical \
-    --data_root /mnt/disk2/Dataset/Incucyte/mEC-25 \
-    --output_csv /mnt/disk2/Dataset/csv_dataset/mEC-25.csv \
-    --phase_folder Ph \
-    --mask_folder Ph_Incucyte_Basic_Mask \
-    --phase_suffix _Ph \
-    --mask_suffix _Mask \
-    --replace_mode
+    --data_root  /mnt/disk2/labeled_dataset/20251229\
+    --output_csv /mnt/disk2/labeled_dataset/20251229/fine_tune_v1229.csv \
+    --phase_folder image \
+    --mask_folder masks \
+    # --phase_suffix _Ph 
+    --mask_suffix _seg.npy \
+    --replace_mode \
+    --no-split
+
+    # 示例：只有 flow 文件，没有 mask 文件
+    python generate_dataset_csv.py \
+    --mode flat \
+    --data_root /path/to/data \
+    --output_csv output.csv \
+    --phase_folder images \
+    --flow_folder flows \
+    --flow_suffix _seg \
+    --no_split
+    
 
     """

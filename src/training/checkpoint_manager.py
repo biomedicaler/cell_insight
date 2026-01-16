@@ -12,6 +12,14 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+# 尝试导入peft相关模块
+try:
+    from peft import PeftModel
+    PEFT_AVAILABLE = True
+except ImportError:
+    PEFT_AVAILABLE = False
+    logger.warning("peft库未安装，LoRA功能将不可用")
+
 
 class CheckpointManager:
     """检查点管理器"""
@@ -27,7 +35,8 @@ class CheckpointManager:
         self.save_dir.mkdir(parents=True, exist_ok=True)
 
         # 保存配置
-        self.save_every_n_epochs = config.get("save_every_n_epochs", 10)
+        # 支持 save_frequency 和 save_every_n_epochs 两种参数名
+        self.save_every_n_epochs = config.get("save_every_n_epochs") or config.get("save_frequency", 10)
         self.save_last_epoch = config.get("save_last_epoch", True)
         self.max_checkpoints = config.get("max_checkpoints", 5)  # 最多保存多少个检查点
         self.save_best = config.get("save_best", True)
@@ -85,14 +94,47 @@ class CheckpointManager:
         Returns:
             str: 保存的文件路径
         """
+        # 检查是否为PeftModel
+        is_peft = False
+        if PEFT_AVAILABLE:
+            is_peft = isinstance(model, PeftModel) or hasattr(model, "save_pretrained")
+        
+        # 确定文件名和LoRA目录名
+        if is_best:
+            filename = "best_model.pth"
+            lora_dirname = "best_model_lora"
+        else:
+            filename = f"checkpoint_epoch_{epoch:04d}.pth"
+            lora_dirname = f"checkpoint_epoch_{epoch:04d}_lora"
+
+        filepath = self.save_dir / filename
+        lora_dir = self.save_dir / lora_dirname
+
         # 准备检查点数据
         checkpoint = {
             "epoch": epoch,
-            "model_state_dict": model.state_dict(),
             "optimizer_state_dict": optimizer.state_dict(),
             "metrics": metrics,
             "config": self.config,
+            "use_lora": is_peft,  # 标记是否使用LoRA
         }
+
+        # 如果使用LoRA，使用peft的保存方式
+        if is_peft:
+            # 保存LoRA权重
+            try:
+                model.save_pretrained(str(lora_dir))
+                checkpoint["lora_dir"] = str(lora_dirname)  # 保存相对路径
+                logger.info(f"LoRA权重已保存: {lora_dir}")
+            except Exception as e:
+                logger.error(f"保存LoRA权重失败: {e}")
+                # 如果peft保存失败，回退到标准保存方式
+                checkpoint["model_state_dict"] = model.state_dict()
+                checkpoint["use_lora"] = False
+                logger.warning("回退到标准模型保存方式")
+        else:
+            # 标准保存方式
+            checkpoint["model_state_dict"] = model.state_dict()
 
         # 添加学习率调度器状态
         if lr_scheduler is not None:
@@ -101,14 +143,6 @@ class CheckpointManager:
         # 添加额外信息
         if additional_info is not None:
             checkpoint["additional_info"] = additional_info
-
-        # 确定文件名
-        if is_best:
-            filename = "best_model.pth"
-        else:
-            filename = f"checkpoint_epoch_{epoch:04d}.pth"
-
-        filepath = self.save_dir / filename
 
         # 保存检查点
         torch.save(checkpoint, filepath)
@@ -121,6 +155,7 @@ class CheckpointManager:
                 "filepath": str(filepath),
                 "metrics": metrics,
                 "is_best": is_best,
+                "use_lora": is_peft,
             }
         )
 
@@ -155,10 +190,83 @@ class CheckpointManager:
 
         checkpoint = torch.load(filepath, map_location="cpu")
 
+        # 检查是否使用LoRA
+        use_lora = checkpoint.get("use_lora", False)
+        lora_dir = checkpoint.get("lora_dir", None)
+
         # 加载模型状态
         if load_model:
-            model.load_state_dict(checkpoint["model_state_dict"])
-            logger.info(f"模型权重已从检查点加载: {filepath}")
+            if use_lora and lora_dir and PEFT_AVAILABLE:
+                # 使用peft方式加载LoRA权重
+                try:
+                    lora_path = filepath.parent / lora_dir
+                    if lora_path.exists():
+                        # 检查模型是否为PeftModel
+                        if isinstance(model, PeftModel):
+                            # 模型已经是PeftModel，直接加载adapter
+                            model.load_adapter(str(lora_path), adapter_name="default")
+                            logger.info(f"LoRA权重已从检查点加载: {lora_path}")
+                        elif hasattr(model, "load_adapter"):
+                            # 模型有load_adapter方法但不是PeftModel实例（可能是包装的模型）
+                            model.load_adapter(str(lora_path), adapter_name="default")
+                            logger.info(f"LoRA权重已从检查点加载: {lora_path}")
+                        else:
+                            # 模型不是PeftModel，这种情况不应该发生
+                            # 因为如果启用了LoRA，模型应该在setup_model时就已经是PeftModel了
+                            error_msg = (
+                                f"检查点标记为使用LoRA，但当前模型不是PeftModel。"
+                                f"请确保在配置中启用了LoRA（training.lora.enabled=true）。"
+                            )
+                            # LoRA checkpoint没有model_state_dict，无法回退
+                            if "model_state_dict" not in checkpoint:
+                                logger.error(error_msg)
+                                raise RuntimeError(
+                                    f"{error_msg}\n"
+                                    f"LoRA checkpoint无法使用标准方式加载（缺少model_state_dict）。"
+                                    f"请确保在setup_model时已应用LoRA配置。"
+                                )
+                            else:
+                                logger.warning(f"{error_msg}尝试使用标准方式加载...")
+                                model.load_state_dict(checkpoint["model_state_dict"], strict=False)
+                                logger.info(f"模型权重已从检查点加载（标准方式）: {filepath}")
+                    else:
+                        error_msg = f"LoRA目录不存在: {lora_path}"
+                        logger.error(error_msg)
+                        # LoRA checkpoint没有model_state_dict，无法回退
+                        if "model_state_dict" not in checkpoint:
+                            raise FileNotFoundError(
+                                f"{error_msg}\n"
+                                f"LoRA checkpoint无法使用标准方式加载（缺少model_state_dict）。"
+                                f"请检查LoRA目录是否存在，或checkpoint文件是否完整。"
+                            )
+                        else:
+                            logger.warning(f"{error_msg}，尝试使用标准方式加载")
+                            model.load_state_dict(checkpoint["model_state_dict"], strict=False)
+                            logger.info(f"模型权重已从检查点加载（标准方式）: {filepath}")
+                except Exception as e:
+                    # 如果异常是RuntimeError或FileNotFoundError（我们刚抛出的），直接抛出
+                    if isinstance(e, (RuntimeError, FileNotFoundError)):
+                        raise
+                    # 其他异常，尝试回退
+                    error_msg = f"加载LoRA权重失败: {e}"
+                    logger.error(error_msg)
+                    if "model_state_dict" not in checkpoint:
+                        raise RuntimeError(
+                            f"{error_msg}\n"
+                            f"LoRA checkpoint无法使用标准方式加载（缺少model_state_dict）。"
+                            f"请检查LoRA配置是否正确，或checkpoint文件是否完整。"
+                        ) from e
+                    else:
+                        logger.warning(f"{error_msg}，尝试使用标准方式加载")
+                        model.load_state_dict(checkpoint["model_state_dict"], strict=False)
+                        logger.info(f"模型权重已从检查点加载（标准方式）: {filepath}")
+            else:
+                # 标准加载方式
+                if "model_state_dict" in checkpoint:
+                    model.load_state_dict(checkpoint["model_state_dict"])
+                    logger.info(f"模型权重已从检查点加载: {filepath}")
+                else:
+                    logger.warning("检查点中未找到model_state_dict")
         else:
             logger.info(f"跳过模型权重加载（保留预训练权重）: {filepath}")
 
@@ -246,6 +354,13 @@ class CheckpointManager:
         for file_path in files_to_delete:
             file_path.unlink()
             logger.info(f"删除旧检查点: {file_path}")
+            
+            # 同时删除对应的LoRA目录（如果存在）
+            lora_dir = file_path.parent / f"{file_path.stem}_lora"
+            if lora_dir.exists() and lora_dir.is_dir():
+                import shutil
+                shutil.rmtree(lora_dir)
+                logger.info(f"删除旧LoRA目录: {lora_dir}")
 
     def get_checkpoint_info(self) -> Dict[str, Any]:
         """获取检查点信息

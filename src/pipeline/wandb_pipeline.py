@@ -59,18 +59,28 @@ class WandBPipeline(VisualizationPipeline):
         if self.enable_visualization:
             self._init_wandb()
 
-    def _init_wandb(self):
-        """初始化wandb"""
+    def _init_wandb(self, mode: str = "train"):
+        """初始化wandb
+        
+        Args:
+            mode: 模式，"train" 或 "inference"，用于区分训练和推理的project name
+        """
         try:
+            # 根据模式调整project name
+            if mode == "inference":
+                project_name = f"{self.project_name}-inference"
+            else:
+                project_name = self.project_name
+            
             self.wandb_run = wandb.init(
-                project=self.project_name,
+                project=project_name,
                 name=self.experiment_name,
                 tags=self.tags,
                 config=self.config,
                 entity=self.entity,
                 reinit=True,
             )
-            logger.info(f"✅ wandb初始化成功: {self.project_name}")
+            logger.info(f"✅ wandb初始化成功: {project_name} (mode: {mode})")
             self.log_model_info(self.model)
         except Exception as e:
             logger.warning(f"❌ wandb初始化失败: {e}")

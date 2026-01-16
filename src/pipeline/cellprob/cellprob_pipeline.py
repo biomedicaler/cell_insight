@@ -23,10 +23,13 @@ class CellprobPipeline(BasePipeline):
 
     def __init__(self, config: Dict[str, Any]):
         super().__init__(config)
-        self.diameter = config.get("diameter", 30.0)
-        self.flow_threshold = config.get("flow_threshold", 0.4)
-        self.cellprob_threshold = config.get("cellprob_threshold", 0.0)
-        self.normalize = config.get("normalize", True)
+        # 从 pipeline.config 读取参数，如果没有则使用默认值
+        pipeline_config = config.get("pipeline", {}).get("config", {})
+        
+        self.diameter = pipeline_config.get("diameter", 30.0)
+        self.flow_threshold = pipeline_config.get("flow_threshold", 0.4)
+        self.cellprob_threshold = pipeline_config.get("cellprob_threshold", 0.0)
+        self.normalize = pipeline_config.get("normalize", True)
 
     def _loss_fn_cellprob_only(self, lbl, y, device):
         """
@@ -182,7 +185,7 @@ class CellprobPipeline(BasePipeline):
                     self.model,
                     inputs,
                     batch_size=data_loader.batch_size,
-                    augment=False,
+                    augment=True,  # 启用 TTA 测试时增强
                     tile_overlap=0.1,
                     bsize=256,
                 )

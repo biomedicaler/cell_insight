@@ -17,6 +17,14 @@ from ...models.registry import register_pipeline
 from ...evaluation.segmentation_metrics import InstanceSegMetricsTorch
 import logging
 
+# 添加 wandb 导入
+try:
+    import wandb
+    WANDB_AVAILABLE = True
+except ImportError:
+    WANDB_AVAILABLE = False
+    wandb = None
+
 logger = logging.getLogger(__name__)
 
 
@@ -26,15 +34,24 @@ class CellposePipeline(BasePipeline):
 
     def __init__(self, config: Dict[str, Any]):
         super().__init__(config)
-        self.diameter = config.get("diameter", 30.0)
-        self.flow_threshold = config.get("flow_threshold", 0.4)
-        self.cellprob_threshold = config.get("cellprob_threshold", 0.0)
-        self.normalize = config.get("normalize", True)
-        self.min_size = config.get("min_size", 15)
-        self.max_size_fraction = config.get("max_size_fraction", 0.4)
-        self.niter = config.get("niter", 200)
-        self.stitch_threshold = config.get("stitch_threshold", 0.0)
-        self.do_3D = config.get("do_3D", False)
+        # 从 pipeline.config 读取参数，如果没有则使用默认值
+        pipeline_config = config.get("pipeline", {}).get("config", {})
+        
+        self.diameter = pipeline_config.get("diameter", 30.0)
+        self.flow_threshold = pipeline_config.get("flow_threshold", 0.4)
+        self.cellprob_threshold = pipeline_config.get("cellprob_threshold", 0.0)
+        self.normalize = pipeline_config.get("normalize", True)
+        self.min_size = pipeline_config.get("min_size", 15)
+        self.max_size_fraction = pipeline_config.get("max_size_fraction", 0.4)
+        self.niter = pipeline_config.get("niter", 200)
+        self.stitch_threshold = pipeline_config.get("stitch_threshold", 0.0)
+        self.do_3D = pipeline_config.get("do_3D", False)
+
+        # WandB配置（简单版本，只记录loss）
+        self.wandb_config = config.get("wandb", {})
+        self.enable_wandb_logging = self.wandb_config.get("enabled", True) and WANDB_AVAILABLE
+        self.wandb_run = None
+        self.epoch_start_time = None
 
     def _loss_fn_seg(
         self, lbl: torch.Tensor, y: torch.Tensor, device: torch.device
@@ -43,8 +60,8 @@ class CellposePipeline(BasePipeline):
         Calculates the loss function between true labels lbl and prediction y.
 
         Args:
-            lbl (torch.Tensor): True labels (cellprob, flowsY, flowsX).
-            y (torch.Tensor): Predicted values (flowsY, flowsX, cellprob).
+            lbl (torch.Tensor): True labels (cellprob, flowsY, flowsX) [B, 3, H, W].
+            y (torch.Tensor): Predicted values (flowsY, flowsX, cellprob) [B, 3, H, W].
             device (torch.device): Device on which the tensors are located.
 
         Returns:
@@ -52,11 +69,15 @@ class CellposePipeline(BasePipeline):
         """
         criterion = nn.MSELoss(reduction="mean")
         criterion2 = nn.BCEWithLogitsLoss(reduction="mean")
-        veci = 5.0 * lbl[:, -2:]
-        loss = criterion(y[:, -3:-1], veci)
-        loss /= 2.0
-        loss2 = criterion2(y[:, -1], (lbl[:, -3] > 0.5).to(y.dtype))
-        loss = loss + loss2
+        
+        veci = 5.0 * lbl[:, -2:]  
+        loss_mse = criterion(y[:, -3:-1], veci)  
+        loss_mse /= 2.0
+        
+        loss_bce = criterion2(y[:, -1], (lbl[:, -3] > 0.5).to(y.dtype))
+        
+        loss = loss_mse + loss_bce
+        
         return loss
 
     def prepare_data(self, data: Dict[str, Any]) -> Dict[str, Any]:
@@ -159,11 +180,7 @@ class CellposePipeline(BasePipeline):
             )  # [B, 3, H, W]
 
             # 使用Cellpose的原始损失函数
-            loss = self._loss_fn_seg(lbl, predictions, self.device)
-        else:
-            # 如果没有流场数据，只计算细胞概率损失
-            criterion = nn.BCEWithLogitsLoss(reduction="mean")
-            loss = criterion(predictions[:, -1:], mask_target)
+            loss = self._loss_fn_seg(lbl, predictions, self.device)   
 
         return loss
 
@@ -191,21 +208,87 @@ class CellposePipeline(BasePipeline):
         """
         self.logger.info(f"推理功能未实现，跳过 {dataset_name} 数据集的推理")
 
-    def validate_epoch(self, val_loader) -> Dict[str, float]:
-        self.model.eval()
-        total_loss = 0.0
-        num_batches = 0
-        with torch.no_grad():
-            for batch in val_loader:
-                processed_data = self.prepare_data(batch)
-                inputs = processed_data["input"] 
-                targets = processed_data["targets"]
-                
-                # 前向传播
-                predictions = self.model(inputs)  # [B, 3, H, W] (flow_y, flow_x, cell_prob)
-                
-                # 计算损失
-                loss = self.compute_loss(predictions, targets)
-                total_loss += loss.item()
-                num_batches += 1
-        return {"loss": total_loss / num_batches}
+    def _init_wandb(self):
+        """初始化wandb"""
+        if not self.enable_wandb_logging:
+            return
+        
+        if self.wandb_run is not None:
+            return
+        
+        try:
+            self.wandb_run = wandb.init(
+                project=self.wandb_config.get("project", "cellinsight"),
+                name=self.wandb_config.get("name", None),
+                tags=self.wandb_config.get("tags", []),
+                config=self.config,
+                entity=self.wandb_config.get("entity", None),
+                reinit=True,
+            )
+            logger.info("✅ wandb初始化成功")
+        except Exception as e:
+            logger.warning(f"❌ wandb初始化失败: {e}")
+            self.enable_wandb_logging = False
+
+    def on_training_start(self, config: Dict[str, Any]):
+        """训练开始回调"""
+        super().on_training_start(config)
+        if self.enable_wandb_logging:
+            self._init_wandb()
+
+    def on_epoch_start(self, epoch: int):
+        """Epoch开始回调"""
+        super().on_epoch_start(epoch)
+        if self.enable_wandb_logging:
+            self.epoch_start_time = time.time()
+
+    def on_epoch_callback(
+        self, epoch: int, train_metrics: Dict[str, float], val_metrics: Dict[str, float]
+    ):
+        """Epoch回调方法 - 记录loss到WandB"""
+        if not self.enable_wandb_logging or self.wandb_run is None:
+            return
+
+        # 计算epoch时间
+        epoch_time = None
+        if self.epoch_start_time is not None:
+            epoch_time = time.time() - self.epoch_start_time
+
+        # 获取当前学习率
+        current_lr = self.get_current_lr()
+
+        # 准备日志数据
+        log_data = {
+            "epoch": epoch,
+            "learning_rate": current_lr,
+        }
+
+        # 添加train loss
+        if "loss" in train_metrics:
+            log_data["train_loss"] = train_metrics["loss"]
+            log_data["train_metrics/loss"] = train_metrics["loss"]
+
+        # 添加val loss
+        if "loss" in val_metrics:
+            log_data["val_loss"] = val_metrics["loss"]
+            log_data["val_metrics/loss"] = val_metrics["loss"]
+
+        # 添加epoch时间
+        if epoch_time is not None:
+            log_data["timing/epoch_time"] = epoch_time
+            log_data["timing/epoch_time_minutes"] = epoch_time / 60.0
+
+        # 记录到wandb
+        wandb.log(log_data, step=self.get_global_step())
+
+    def on_training_completion(self, final_results: Dict[str, Any]):
+        """训练完成回调"""
+        super().on_training_completion(final_results)
+        if self.enable_wandb_logging and self.wandb_run is not None:
+            try:
+                wandb.finish()
+                logger.info("✅ wandb会话已关闭")
+            except Exception as e:
+                logger.warning(f"关闭wandb会话失败: {e}")
+            finally:
+                self.wandb_run = None

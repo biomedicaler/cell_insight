@@ -6,12 +6,14 @@ Pipeline基类
 import torch
 import numpy as np
 import random
+import copy
 from abc import ABC, abstractmethod
 from typing import Dict, Any, Union, Tuple, List, Optional, Callable
 import logging
 from pathlib import Path
 from ..training.lr_scheduler import create_lr_scheduler
 from ..training.checkpoint_manager import CheckpointManager
+from ..training.lora_utils import get_lora_config, apply_lora_to_model, is_peft_model
 from ..dataloader.data_manager_factory import DataManagerFactory
 from optuna.exceptions import TrialPruned
 
@@ -19,8 +21,8 @@ from optuna.exceptions import TrialPruned
 # 配置代理（如果需要）
 import os
 
-os.environ["http_proxy"] = "http://172.168.10.111:1080"
-os.environ["https_proxy"] = "http://172.168.10.111:1080"
+os.environ["http_proxy"] = "http://192.168.1.59:1080"
+os.environ["https_proxy"] = "http://192.168.1.59:1080"
 
 
 def _default_hpo_callback(epoch: int, metric: float):
@@ -51,8 +53,8 @@ class BasePipeline(ABC):
         )
 
         self.training_config = config.get("training", {})
-        self.use_amp = self.training_config.get("use_amp", False)
-        self.scaler = torch.cuda.amp.GradScaler(enabled=self.use_amp)
+        self.use_bfloat16 = self.training_config.get("use_bfloat16", False)
+        # bfloat16 不需要 GradScaler，因为其数值范围更大，不容易溢出
         self.accumulation_steps = self.training_config.get("accumulation_steps", 1)
         self.max_grad_norm = self.training_config.get("max_grad_norm", None)
 
@@ -61,8 +63,8 @@ class BasePipeline(ABC):
             self.__class__.__module__ + "." + self.__class__.__name__
         )
 
-        if self.use_amp:
-            self.logger.info("已启用自动混合精度训练 (AMP)")
+        if self.use_bfloat16:
+            self.logger.info("已启用 bfloat16 混合精度训练")
         if self.accumulation_steps > 1:
             self.logger.info(f"已启用梯度累积: 每 {self.accumulation_steps} 步更新一次参数")
         if self.max_grad_norm:
@@ -72,7 +74,7 @@ class BasePipeline(ABC):
         self._set_global_seed()
 
         # 回调配置（简化版）
-        self.step_callback_frequency = 100  
+        self.step_callback_frequency = 10  
         self.epoch_callback_frequency = 1  
 
         # 全局步数计数器
@@ -88,6 +90,10 @@ class BasePipeline(ABC):
         self.inference_datasets = self.inference_config.get(
             "datasets", {"train": True, "val": True, "test": True}
         )
+        # Ensemble配置
+        ensemble_config = self.inference_config.get("ensemble", {})
+        self.ensemble_enabled = ensemble_config.get("enabled", False)
+        self.model_ensemble = None  # 用于存储复制的模型
 
         # 初始化数据管理器
         self._init_data_manager()
@@ -478,7 +484,7 @@ class BasePipeline(ABC):
                 inputs = processed["input"].to(self.device)
                 targets = processed["targets"]
                 
-                with torch.cuda.amp.autocast(enabled=self.use_amp):
+                with torch.amp.autocast(device_type=self.device.type, enabled=self.use_bfloat16, dtype=torch.bfloat16):
                     predictions = self.model(inputs)
                     loss = self.compute_loss(predictions, targets)
                 
@@ -626,7 +632,7 @@ class BasePipeline(ABC):
         # 准备数据
         processed_data = self.prepare_data(batch_data)
 
-        with torch.cuda.amp.autocast(enabled=self.use_amp):
+        with torch.amp.autocast(device_type=self.device.type, enabled=self.use_bfloat16, dtype=torch.bfloat16):
             # 前向传播
             predictions = self.model(processed_data["input"])
             # 计算损失
@@ -723,6 +729,8 @@ class BasePipeline(ABC):
         if self.optimizer is not None:
             self.optimizer.zero_grad()
 
+        epoch = start_epoch - 1
+        
         for epoch in range(start_epoch, epochs):
             self.epoch = epoch
             self.on_epoch_start(epoch)
@@ -747,26 +755,22 @@ class BasePipeline(ABC):
                 # 2. 梯度累积：Loss 归一化
                 loss = loss / self.accumulation_steps
 
-                # 3. 反向传播 (使用 Scaler)
-                self.scaler.scale(loss).backward()
+                # 3. 反向传播 (bfloat16 不需要 Scaler)
+                loss.backward()
 
                 # 4. 参数更新判断 
                 if (batch_idx + 1) % self.accumulation_steps == 0 or (batch_idx + 1) == len(train_loader):
                     
                     # 4.1 梯度裁剪
                     if self.max_grad_norm is not None:
-                        self.scaler.unscale_(self.optimizer)
                         torch.nn.utils.clip_grad_norm_(
                             self.model.parameters(), self.max_grad_norm
                         )
                     
                     # 4.2 优化器步进
-                    self.scaler.step(self.optimizer)
+                    self.optimizer.step()
                     
-                    # 4.3 更新 Scaler 比例
-                    self.scaler.update()
-                    
-                    # 4.4 清空梯度
+                    # 4.3 清空梯度
                     self.optimizer.zero_grad()
                     
                     # 更新全局步数
@@ -936,6 +940,26 @@ class BasePipeline(ABC):
         """
         self.model = model.to(self.device)
 
+        # 如果启用ensemble，在应用LoRA之前复制预训练模型（保留纯预训练权重）
+        if self.ensemble_enabled:
+            self.logger.info("启用ensemble模式，正在复制预训练模型...")
+            self.model_ensemble = copy.deepcopy(self.model)
+            self.model_ensemble.eval()
+            self.logger.info("预训练模型复制完成（将在ensemble推理时使用）")
+
+        # LoRA初始化：在优化器创建前注入LoRA
+        lora_config = get_lora_config(self.training_config)
+        if lora_config is not None:
+            self.logger.info("检测到LoRA配置，开始应用LoRA...")
+            try:
+                self.model = apply_lora_to_model(self.model, lora_config)
+                self.logger.info("LoRA应用成功")
+            except Exception as e:
+                self.logger.error(f"LoRA应用失败: {e}")
+                raise
+        else:
+            self.logger.info("未启用LoRA，使用全量微调模式")
+
         # 创建优化器
         opt_config = self.training_config.get("optimizer", {})
         opt_type = opt_config.get("type", "adam")
@@ -978,14 +1002,76 @@ class BasePipeline(ABC):
         """运行统一推理
 
         Args:
-            checkpoint_path: 检查点路径，如果为None则使用当前模型
+            checkpoint_path: 检查点路径，如果为None则使用当前模型或从配置中加载
         """
+        # 如果没有指定checkpoint_path，尝试从配置中获取
+        if checkpoint_path is None:
+            checkpoint_config = self.config.get("checkpoint", {})
+            load_checkpoint = checkpoint_config.get("load_checkpoint", {})
+            if load_checkpoint.get("enabled", False):
+                checkpoint_path = load_checkpoint.get("path")
+                if checkpoint_path:
+                    self.logger.info(f"从配置中获取检查点路径: {checkpoint_path}")
+        
+        # 在加载checkpoint之前复制模型（保留当前权重）
+        if self.ensemble_enabled and self.model is not None and self.model_ensemble is None:
+            self.logger.warning(
+                "检测到ensemble已启用但model_ensemble未创建。"
+                "这通常发生在直接调用run_inference而未经过setup_model的情况。"
+                "正在复制当前模型（可能不是纯预训练模型）..."
+            )
+            self.model_ensemble = copy.deepcopy(self.model)
+            self.model_ensemble.eval()
+            self.logger.info("模型复制完成（注意：如果模型已应用LoRA，ensemble可能无法正常工作）")
+        
+        # 如果指定了checkpoint_path，加载checkpoint
         if checkpoint_path:
-            self.load_checkpoint(checkpoint_path)
+            # 检查checkpoint是否是LoRA类型，如果是但模型不是PeftModel，先应用LoRA
+            try:
+                # 只加载metadata来检查checkpoint类型
+                checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+                use_lora = checkpoint.get("use_lora", False)
+                
+                if use_lora:
+                    # 检查模型是否是PeftModel
+                    from peft import PeftModel
+                    is_peft = isinstance(self.model, PeftModel) or hasattr(self.model, "load_adapter")
+                    
+                    if not is_peft:
+                        # 模型不是PeftModel，需要先应用LoRA
+                        self.logger.warning(
+                            "检查点标记为使用LoRA，但当前模型不是PeftModel。"
+                            "正在应用LoRA配置..."
+                        )
+                        lora_config = get_lora_config(self.training_config)
+                        if lora_config is not None:
+                            self.model = apply_lora_to_model(self.model, lora_config)
+                            self.logger.info("LoRA已成功应用到模型")
+                        else:
+                            self.logger.error(
+                                "无法应用LoRA：配置中未启用LoRA。"
+                                "请确保 training.lora.enabled=true"
+                            )
+                            raise ValueError("LoRA未启用但checkpoint需要LoRA")
+            except Exception as e:
+                self.logger.warning(f"检查checkpoint信息时出错: {e}，继续加载...")
+            
+            # 加载checkpoint（如果上面已经加载了metadata，这里会重新加载，但为了保持代码清晰，仍然调用load_checkpoint）
+            self.load_checkpoint(
+                checkpoint_path,
+                load_model=True,
+                load_optimizer=False,  # inference时不需要优化器
+                load_lr_scheduler=False  # inference时不需要lr_scheduler
+            )
 
         # 设置为推理模式（不应用数据增强）
         if self.data_manager:
             self.data_manager.set_inference_mode()
+
+        # 如果启用了wandb日志记录，初始化wandb（推理时也需要）
+        if hasattr(self, 'enable_wandb_logging') and self.enable_wandb_logging:
+            if hasattr(self, '_init_wandb') and (not hasattr(self, 'wandb_run') or self.wandb_run is None):
+                self._init_wandb(mode="inference")
 
         self.logger.info("开始统一推理...")
 
@@ -996,31 +1082,34 @@ class BasePipeline(ABC):
         # 对配置的数据集进行推理
         if self.inference_datasets.get("train", False):
             self.on_inference_start("train")
-            self._inference_dataset("train", output_dir)
-            self.on_inference_end("train")
+            inference_metrics = self._inference_dataset("train", output_dir)
+            self.on_inference_end("train", inference_metrics)
 
         if self.inference_datasets.get("val", False):
             self.on_inference_start("val")
-            self._inference_dataset("val", output_dir)
-            self.on_inference_end("val")
+            inference_metrics = self._inference_dataset("val", output_dir)
+            self.on_inference_end("val", inference_metrics)
 
         if self.inference_datasets.get("test", False):
             self.on_inference_start("test")
-            self._inference_dataset("test", output_dir)
-            self.on_inference_end("test")
+            inference_metrics = self._inference_dataset("test", output_dir)
+            self.on_inference_end("test", inference_metrics)
 
         self.logger.info(f"统一推理完成，结果保存在: {output_dir}")
 
-    def _inference_dataset(self, dataset_name: str, output_dir: Path):
+    def _inference_dataset(self, dataset_name: str, output_dir: Path) -> Optional[Dict[str, float]]:
         """对指定数据集进行推理（由子类实现具体逻辑）
 
         Args:
             dataset_name: 数据集名称 ("train", "val", "test")
             output_dir: 输出目录
+
+        Returns:
+            Optional[Dict[str, float]]: 推理过程中计算的metrics字典，如果没有计算则返回None
         """
         if not self.data_manager:
             self.logger.warning("数据管理器未初始化")
-            return
+            return None
 
         # 获取对应的数据加载器
         if dataset_name == "train":
@@ -1031,27 +1120,47 @@ class BasePipeline(ABC):
             data_loader = self.data_manager.create_test_loader()
         else:
             self.logger.error(f"未知的数据集名称: {dataset_name}")
-            return
+            return None
 
         if not data_loader:
             self.logger.warning(f"{dataset_name} 数据加载器未创建")
-            return
+            return None
 
         # 创建数据集输出目录
         dataset_output_dir = output_dir / dataset_name
         dataset_output_dir.mkdir(parents=True, exist_ok=True)
 
-        # 调用子类实现的推理方法
-        self.inference_dataset(dataset_name, data_loader, dataset_output_dir)
+        # 调用子类实现的推理方法，接收返回的results
+        inference_results = self.inference_dataset(dataset_name, data_loader, dataset_output_dir)
+        
+        # 计算metrics（如果子类返回了results）
+        if inference_results is not None:
+            try:
+                inference_metrics = self.compute_inference_metrics(inference_results)
+                return inference_metrics
+            except Exception as e:
+                self.logger.warning(f"计算推理metrics失败: {e}")
+                return None
+        
+        # 如果没有返回results，返回None
+        return None
 
     @abstractmethod
-    def inference_dataset(self, dataset_name: str, data_loader, output_dir: Path):
+    def inference_dataset(self, dataset_name: str, data_loader, output_dir: Path) -> Optional[Dict[str, Any]]:
         """对指定数据集进行推理（由子类实现）
 
         Args:
             dataset_name: 数据集名称 ("train", "val", "test")
             data_loader: 数据加载器
             output_dir: 输出目录
+
+        Returns:
+            Optional[Dict[str, Any]]: 推理结果字典，包含：
+                - results: List[Dict[str, Any]] - 每个批次的预测结果
+                - targets: List[Dict[str, Any]] - 每个批次的ground truth
+                如果子类在推理过程中直接计算了metrics，可以返回metrics字典
+                如果返回results，BasePipeline会尝试调用compute_inference_metrics()计算metrics
+                如果返回None，会在on_inference_end()中通过validate_epoch()计算metrics
         """
         pass
 
@@ -1065,6 +1174,22 @@ class BasePipeline(ABC):
         if self.data_manager:
             self.data_manager.set_inference_mode()
 
+    def compute_inference_metrics(self, inference_results: Dict[str, Any]) -> Optional[Dict[str, float]]:
+        """计算推理metrics（由子类重写实现具体逻辑）
+
+        Args:
+            inference_results: 推理结果字典，格式由子类定义
+                例如，对于 InstanceMetricPipeline:
+                    - pred_mask: List[np.ndarray] - 预测masks列表
+                    - cell_probability: List[np.ndarray] - 细胞概率列表
+                    - gt_mask: List[Union[str, Path]] - GT mask路径列表
+                其他Pipeline子类可以定义不同的格式
+
+        Returns:
+            Optional[Dict[str, float]]: 计算得到的metrics字典，如果没有计算则返回None
+        """
+        return None
+
     def on_inference_start(self, dataset_name: str):
         """推理开始回调（子类可重写）
 
@@ -1073,11 +1198,12 @@ class BasePipeline(ABC):
         """
         pass
 
-    def on_inference_end(self, dataset_name: str):
+    def on_inference_end(self, dataset_name: str, inference_metrics: Optional[Dict[str, float]] = None):
         """推理结束回调（子类可重写）
 
         Args:
             dataset_name: 数据集名称
+            inference_metrics: 推理过程中计算的metrics（如果inference_dataset返回了metrics）
         """
         pass
 

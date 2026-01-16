@@ -85,8 +85,8 @@ class CellposeModel(BaseModel):
         self.net = self.net.to(self.device)
 
         # 设置数据类型 - 暂时禁用bfloat16以避免兼容性问题
-        # if self.use_bfloat16 and self.device.type == "cuda":
-        #     self.net = self.net.to(torch.bfloat16)
+        if self.use_bfloat16 and self.device.type == "cuda":
+            self.net = self.net.to(torch.bfloat16)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """前向传播

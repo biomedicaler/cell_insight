@@ -87,11 +87,8 @@ class Transformer(nn.Module):
 
         x = self.encoder.neck(x.permute(0, 3, 1, 2))
 
-        # readout is changed here
         x1 = self.out(x)
         x1 = F.conv_transpose2d(x1, self.W2, stride=self.ps, padding=0)
-
-        # maintain the second output of feature size 256 for backwards compatibility
 
         return x1, torch.randn((x.shape[0], 256), device=x.device)
 

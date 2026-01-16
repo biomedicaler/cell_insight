@@ -369,6 +369,6 @@ if __name__ == "__main__":
     main()
     """
     python test_02.py \
-    --input_dir /mnt/disk2/Dataset/livecell_dataset/train/masks \
-    --output_dir /mnt/disk2/Dataset/livecell_dataset/train/flows_dP
+    --input_dir /mnt/disk2/Dataset/livecell_dataset/val/cellpose_images_mask \
+    --output_dir /mnt/disk2/Dataset/livecell_dataset/val/flows_dP_pred
     """

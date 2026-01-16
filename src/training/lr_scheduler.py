@@ -247,6 +247,117 @@ class LinearWithWarmupScheduler(BaseLRScheduler):
         self.decay_epochs = state_dict.get("decay_epochs", max(1, self.max_epochs - self.warmup_epochs))
 
 
+class LinearWarmupCosineDecayScheduler(BaseLRScheduler):
+    """线性Warmup + 余弦衰减学习率调度器
+    
+    策略说明：
+    1. Warmup阶段：前warmup_epochs个epoch，学习率从warmup_start_lr线性增长到target_lr
+    2. Cosine Decay阶段：后续epoch，学习率从target_lr按余弦函数衰减到min_lr
+    
+    配置参数：
+        warmup_epochs: Warmup阶段的epoch数（默认10）
+        max_epochs: 总训练epoch数（默认100）
+        target_lr: Warmup后的目标学习率，如果未指定则使用optimizer的初始学习率
+        min_lr: 余弦衰减的最小学习率（默认0.0）
+        warmup_start_lr: Warmup起始学习率（默认0.0）
+    """
+
+    def __init__(self, optimizer: torch.optim.Optimizer, config: Dict[str, Any]):
+        self.optimizer = optimizer
+        self.config = config
+        self.scheduler = None
+        
+        # 获取配置参数
+        self.warmup_epochs = int(self.config.get("warmup_epochs", 10))
+        self.max_epochs = int(self.config.get("max_epochs", 100))
+        self.min_lr = float(self.config.get("min_lr", 0.0))
+        self.warmup_start_lr = float(self.config.get("warmup_start_lr", 0.0))
+        
+        # target_lr：如果配置中指定则使用，否则使用optimizer的初始学习率
+        if "target_lr" in self.config:
+            self.target_lr = float(self.config.get("target_lr"))
+        else:
+            self.target_lr = float(self.optimizer.param_groups[0]["lr"])
+        
+        self.current_epoch = -1
+        self.decay_epochs = max(1, self.max_epochs - self.warmup_epochs)
+        
+        # 初始化学习率为warmup起始学习率
+        for param_group in self.optimizer.param_groups:
+            param_group["lr"] = self.warmup_start_lr
+        
+        logger.info(
+            f"创建LinearWarmupCosineDecay调度器: "
+            f"warmup_epochs={self.warmup_epochs}, max_epochs={self.max_epochs}, "
+            f"target_lr={self.target_lr}, min_lr={self.min_lr}, "
+            f"warmup_start_lr={self.warmup_start_lr}"
+        )
+    
+    def _create_scheduler(self):
+        """LinearWarmupCosineDecay调度器不需要PyTorch内置调度器"""
+        pass
+    
+    def step(
+        self, epoch: Optional[int] = None, metrics: Optional[Dict[str, float]] = None
+    ):
+        """更新学习率"""
+        if epoch is not None:
+            self.current_epoch = epoch
+        else:
+            self.current_epoch += 1
+        
+        next_epoch = self.current_epoch + 1
+        
+        if self.warmup_epochs > 0 and next_epoch <= self.warmup_epochs:
+            # Warmup阶段：线性增长
+            lr = self.warmup_start_lr + (self.target_lr - self.warmup_start_lr) * (
+                next_epoch / self.warmup_epochs
+            )
+        elif next_epoch <= self.max_epochs:
+            # Cosine Decay阶段：余弦衰减
+            if self.decay_epochs > 0:
+                # 计算在decay阶段中的进度 [0, 1]
+                decay_progress = (next_epoch - self.warmup_epochs) / self.decay_epochs
+                # 余弦衰减公式：min_lr + (target_lr - min_lr) * (1 + cos(π * progress)) / 2
+                lr = self.min_lr + (self.target_lr - self.min_lr) * (
+                    0.5 * (1 + np.cos(np.pi * decay_progress))
+                )
+            else:
+                lr = self.target_lr
+        else:
+            # 超过max_epochs，保持min_lr
+            lr = self.min_lr
+        
+        for param_group in self.optimizer.param_groups:
+            param_group["lr"] = float(lr)
+    
+    def get_lr(self) -> float:
+        """获取当前学习率"""
+        return self.optimizer.param_groups[0]["lr"]
+    
+    def state_dict(self) -> Dict[str, Any]:
+        """获取调度器状态"""
+        return {
+            "current_epoch": self.current_epoch,
+            "warmup_epochs": self.warmup_epochs,
+            "max_epochs": self.max_epochs,
+            "target_lr": self.target_lr,
+            "min_lr": self.min_lr,
+            "warmup_start_lr": self.warmup_start_lr,
+            "decay_epochs": self.decay_epochs,
+        }
+    
+    def load_state_dict(self, state_dict: Dict[str, Any]):
+        """加载调度器状态"""
+        self.current_epoch = state_dict.get("current_epoch", -1)
+        self.warmup_epochs = state_dict.get("warmup_epochs", self.warmup_epochs)
+        self.max_epochs = state_dict.get("max_epochs", self.max_epochs)
+        self.target_lr = state_dict.get("target_lr", self.target_lr)
+        self.min_lr = state_dict.get("min_lr", self.min_lr)
+        self.warmup_start_lr = state_dict.get("warmup_start_lr", self.warmup_start_lr)
+        self.decay_epochs = state_dict.get("decay_epochs", max(1, self.max_epochs - self.warmup_epochs))
+
+
 class CellposeLRScheduler(BaseLRScheduler):
     """Cellpose官方学习率调度策略：Warmup + 固定学习率 + 后期阶梯衰减
     
@@ -355,6 +466,7 @@ class LRSchedulerFactory:
         "plateau": ReduceLROnPlateauScheduler,
         "cosine_warm_restarts": CosineAnnealingWarmRestartsScheduler,
         "linear_with_warmup": LinearWithWarmupScheduler,
+        "linear_warmup_cosine_decay": LinearWarmupCosineDecayScheduler,
         "cellpose": CellposeLRScheduler,
     }
 

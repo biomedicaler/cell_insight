@@ -181,11 +181,10 @@ class WandBCellposePipeline(InstanceWandBPipeline, CellposePipeline):
             self.get_global_step(),
         )
 
-        # 记录到WandB
+        # 记录可视化图片到WandB（loss上传在on_train_step_logging中处理）
         wandb.log(
             {
                 "train_step/visualization": train_visualizations,
-                "train_step/loss": metrics["loss"],
                 "val_step/visualization": val_visualizations,
                 "test_step/visualization": test_visualizations,
             },

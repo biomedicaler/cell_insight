@@ -245,7 +245,7 @@ def merge_tile_results(tile_results, tile_info, image_info, augment=False):
 
 
 def run_net_tiled(
-    net, imgi, batch_size=8, augment=False, tile_overlap=0.1, bsize=256, rsz=None
+    net, imgi, batch_size=8, augment=True, tile_overlap=0.1, bsize=256, rsz=None
 ):
     """
     使用切片方式运行网络推理（通用版本）。

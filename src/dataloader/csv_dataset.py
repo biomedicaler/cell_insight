@@ -35,6 +35,7 @@ class CSVDataset(Dataset):
             transform_config: Optional[Dict[str, Any]] = None,
             is_training: bool = True,
             seed: Optional[int] = None,
+            repeat: int = 1,
     ):
         """
         初始化 CSV 数据集
@@ -51,6 +52,7 @@ class CSVDataset(Dataset):
             transform_config: 数据变换配置字典
             is_training: 是否为训练模式
             seed: 随机种子
+            repeat: 每个样本重复的次数，用于从大图中提取多个不同的patch
         """
         self.df = df.reset_index(drop=True)
         self.data_root = Path(data_root) if data_root else None
@@ -63,8 +65,11 @@ class CSVDataset(Dataset):
 
         self.weight_key = weight_key
         self.transform_config = transform_config or {}
+        self.preprocessing_config = self.transform_config.get("preprocessing", {})
+        
         self.is_training = is_training
         self.seed = seed
+        self.repeat = repeat
 
         self.current_epoch = 0
 
@@ -74,19 +79,12 @@ class CSVDataset(Dataset):
             raise ValueError(f"Required column '{target_key}' not found in DataFrame")
 
         logger.info(
-            f"CSVDataset initialized: {len(self.df)} samples, "
+            f"CSVDataset initialized: {len(self.df)} samples, repeat={repeat}, "
             f"label_type={self.label_type}, image_key={image_key}, target_key={target_key}, "
             f"is_training={is_training}"
         )
 
     def _load_image(self, rel_path: Union[str, Path, float]) -> np.ndarray:
-        """
-        加载图像并统一返回 RGB 格式的 numpy array
-        
-        - TIF/TIFF 格式：使用 tifffile 库读取
-        - 其他格式：使用 cv2 读取
-        - 统一返回形状为 (H, W, 3) 的 RGB 格式 numpy array
-        """
         if pd.isna(rel_path):
             raise ValueError(f"Image path is NaN")
 
@@ -107,31 +105,41 @@ class CSVDataset(Dataset):
                 image = tifffile.imread(str(full_path))
             except Exception as e:
                 raise IOError(f"tifffile 无法加载图像: {full_path}, 错误: {e}")
+            
+            if len(image.shape) == 2:
+                image = image[:, :, np.newaxis]  
+                zeros = np.zeros((image.shape[0], image.shape[1], 2), dtype=image.dtype)
+                image = np.concatenate([image, zeros], axis=-1)  
+            elif len(image.shape) == 3:
+                num_channels = image.shape[2]
+                if num_channels < 3:
+                    zeros = np.zeros((image.shape[0], image.shape[1], 3 - num_channels), dtype=image.dtype)
+                    image = np.concatenate([image, zeros], axis=-1)
+                elif num_channels > 3:
+                    image = image[:, :, :3]
+            else:
+                raise ValueError(f"不支持的图像维度: {image.shape}")
         else:
             image = cv2.imread(str(full_path), cv2.IMREAD_UNCHANGED)
             if image is None:
                 raise IOError(f"cv2.imread 无法加载图像: {full_path}")
             
-            if len(image.shape) == 3:
-                if image.shape[2] == 3:
+            if len(image.shape) == 2:
+                image = image[:, :, np.newaxis]  # [H, W] -> [H, W, 1]
+                zeros = np.zeros((image.shape[0], image.shape[1], 2), dtype=image.dtype)
+                image = np.concatenate([image, zeros], axis=-1)  # [H, W, 1] -> [H, W, 3]
+            elif len(image.shape) == 3:
+                num_channels = image.shape[2]
+                if num_channels < 3:
+                    zeros = np.zeros((image.shape[0], image.shape[1], 3 - num_channels), dtype=image.dtype)
+                    image = np.concatenate([image, zeros], axis=-1)
+                elif num_channels > 3:
+                    image = image[:, :, :3]
                     image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-                elif image.shape[2] == 4:
-                    image = cv2.cvtColor(image, cv2.COLOR_BGRA2RGBA)
-
-        if len(image.shape) == 2:
-            # 单通道图像：先扩展为3D，然后补零
-            image = np.stack([image, np.zeros_like(image), np.zeros_like(image)], axis=-1)
-        elif len(image.shape) == 3:
-            num_channels = image.shape[2]
-            if num_channels < 3:
-                # 补零到3通道
-                zeros = np.zeros((image.shape[0], image.shape[1], 3 - num_channels), dtype=image.dtype)
-                image = np.concatenate([image, zeros], axis=-1)
-            elif num_channels > 3:
-                # 截断到3通道
-                image = image[:, :, :3]
-        else:
-            raise ValueError(f"不支持的图像维度: {image.shape}")
+                else: 
+                    image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+            else:
+                raise ValueError(f"不支持的图像维度: {image.shape}")
 
         return image
 
@@ -166,8 +174,7 @@ class CSVDataset(Dataset):
 
                 return mask.astype(np.uint16)
 
-            else:  # flow_labels / flow
-                # 加载流场标签 [cell_prob, flow_y, flow_x]
+            else:  
                 labels = np.load(str(full_path))
 
                 if len(labels.shape) == 3 and labels.shape[0] == 3:
@@ -191,7 +198,6 @@ class CSVDataset(Dataset):
         if isinstance(target_size, int):
             target_size = (target_size, target_size)
         
-        # 如果 target_size 为 None，跳过 resize/crop（用于大图推理）
         if target_size is None:
             return image, label
 
@@ -199,17 +205,18 @@ class CSVDataset(Dataset):
 
         if enable_augmentation:
             if self.is_training:
-                # 训练模式：应用数据增强
                 scale_range = self.transform_config.get("scale_range", 1.0)
                 do_flip = self.transform_config.get("do_flip", True)
                 rotate = self.transform_config.get("rotate", True)
+                rescale = self.transform_config.get("rescale", None)
+                invert = self.transform_config.get("invert", False)
             else:
-                # 验证/测试模式：不做数据增强，只 resize/crop
                 scale_range = 0.0  
                 do_flip = False    
-                rotate = False     
+                rotate = False
+                rescale = None
+                invert = False
         else:
-            # 如果完全禁用增强，也不做 resize/crop
             return image, label
 
         if len(image.shape) == 3:
@@ -218,15 +225,11 @@ class CSVDataset(Dataset):
             image_transposed = image[np.newaxis, :, :]
 
         if len(label.shape) == 2:
-            # 掩码：[H, W] -> [1, H, W]
             label_transposed = label[np.newaxis, :, :]
         else:
-            # 流场标签：[C, H, W] -> [C, H, W]
             label_transposed = label
 
-        # 生成基于基础种子、epoch和样本索引的组合种子
         if self.seed is not None:
-            # 简化的种子生成：base_seed + epoch * 大质数 + idx
             combined_seed = (self.seed + epoch * 50000 + idx) % (2 ** 32)
         else:
             combined_seed = None
@@ -238,7 +241,9 @@ class CSVDataset(Dataset):
             xy=target_size,
             do_flip=do_flip,
             rotate=rotate,
+            rescale=rescale,
             random_per_image=True,
+            invert=invert,
             seed=combined_seed,
         )
 
@@ -260,13 +265,12 @@ class CSVDataset(Dataset):
         self.current_epoch = epoch
 
     def __len__(self) -> int:
-        return len(self.df)
+        return len(self.df) * self.repeat
 
     def __getitem__(self, idx: int) -> Dict[str, Any]:
-        """
-        获取数据项 - 与 ImageDataset 输出保持一致
-        """
-        row = self.df.iloc[idx]
+
+        actual_idx = idx % len(self.df)
+        row = self.df.iloc[actual_idx]
 
         image_rel_path = str(row[self.image_key]) if not pd.isna(row[self.image_key]) else ""
         target_rel_path = str(row[self.target_key]) if not pd.isna(row[self.target_key]) else ""
@@ -278,7 +282,6 @@ class CSVDataset(Dataset):
             image_path = image_rel_path
             label_path = target_rel_path
 
-        # 硬编码的 mask_path：从 DataFrame 的 mask_path 列读取（如果存在）
         mask_path = ""
         if 'mask_path' in row and not pd.isna(row.get('mask_path')):
             mask_rel_path = str(row['mask_path'])
@@ -287,30 +290,37 @@ class CSVDataset(Dataset):
             else:
                 mask_path = mask_rel_path
 
-        # 1. 加载和预处理
+        flows_pred_path = ""
+        if label_path:
+            label_path_obj = Path(label_path)
+            path_parts = list(label_path_obj.parts)
+            for i, part in enumerate(path_parts):
+                if part == 'flows':
+                    path_parts[i] = 'flows_pred'
+                    break
+            flows_pred_path = str(Path(*path_parts))
+
         image = self._load_image(row[self.image_key])
         image = image.astype(np.float32)
-        image = normalize_img(image, axis=-1)
+        image = normalize_img(
+            image,
+            normalize=self.preprocessing_config.get("normalize", True),
+            invert=self.preprocessing_config.get("invert", False),
+            axis=-1,
+        )
 
-        # 2. 加载标签
         label = self._load_target(row[self.target_key])
 
-        # 3. 应用数据变换 - 只使用epoch和idx生成种子
         epoch = self.current_epoch
         image, label = self._apply_transforms(image, label, epoch, idx)
 
-        # 4. 转 Tensor
         image = torch.from_numpy(image.copy()).permute(2, 0, 1)
 
-        # 统一处理标签tensor转换
         if len(label.shape) == 2:
-            # 掩码：[H, W] -> [1, H, W]
             label = torch.from_numpy(label.astype(np.int32)).unsqueeze(0)
         else:
-            # 流场标签：[C, H, W] -> [C, H, W]
             label = torch.from_numpy(label)
 
-        # 5. 元数据和权重
         metadata = {}
         for key in ['cell_type', 'condition', 'source', 'split']:
             if key in row:
@@ -325,8 +335,9 @@ class CSVDataset(Dataset):
             "label": label,
             "image_path": str(image_path),
             "label_path": str(label_path),
-            "mask_path": str(mask_path),  # 硬编码的 mask_path，仅记录地址，不加载图像
-            "label_type": self.label_type,  # 关键：添加 label_type 以兼容 Pipeline
+            "mask_path": str(mask_path),  # 硬编码的 mask_path，仅记录地址
+            "flows_pred_path": str(flows_pred_path),  # 硬编码的 flows_pred_path
+            "label_type": self.label_type,  
             "sample_weight": sample_weight,
             "metadata": metadata,
         }
@@ -335,6 +346,8 @@ class CSVDataset(Dataset):
         if self.weight_key in self.df.columns:
             weights = self.df[self.weight_key].fillna(1.0).values
             weights = torch.tensor(weights, dtype=torch.double)
+            if self.repeat > 1:
+                weights = weights.repeat(self.repeat)
         else:
             weights = torch.ones(len(self), dtype=torch.double)
         return weights
@@ -352,6 +365,7 @@ def create_dataset(
         transform_config: Optional[Dict[str, Any]] = None,
         is_training: bool = True,
         seed: Optional[int] = None,
+        repeat: int = 1,
         **kwargs
 ) -> CSVDataset:
     csv_path = Path(csv_path)
@@ -392,6 +406,7 @@ def create_dataset(
         transform_config=transform_config,
         is_training=is_training,
         seed=seed,
+        repeat=repeat,
         **kwargs
     )
 
@@ -414,6 +429,7 @@ def create_dataloader(
         transform_config: Optional[Dict[str, Any]] = None,
         is_training: bool = True,
         seed: Optional[int] = None,
+        repeat: int = 1,
         **kwargs
 ) -> DataLoader:
     ds_primary = create_dataset(
@@ -428,19 +444,16 @@ def create_dataloader(
         transform_config=transform_config,
         is_training=is_training,
         seed=seed,
+        repeat=repeat,
         **kwargs
     )
 
     n_prim = len(ds_primary)
-    # train集必须存在，val和test可以为空
     if n_prim == 0:
         if split == 'train':
             raise ValueError(f"主数据集为空: {primary_csv_path}, Split: {split} (train集必须存在)")
         else:
-            # 对于val和test，返回空数据集
             logger.warning(f"Split '{split}'的数据集为空，将创建空DataLoader")
-            # 创建一个最小的空数据集用于返回空DataLoader
-            # 使用train split创建一个临时数据集来获取结构，但实际不会使用
             return DataLoader(
                 ds_primary,  # 空数据集
                 batch_size=batch_size,
@@ -474,6 +487,7 @@ def create_dataloader(
         transform_config=transform_config,
         is_training=is_training,
         seed=seed,
+        repeat=repeat,
         **kwargs
     )
 

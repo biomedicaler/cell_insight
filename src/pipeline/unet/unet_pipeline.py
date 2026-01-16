@@ -140,7 +140,7 @@ class UnetPipeline(BasePipeline):
                     self.model,
                     inputs,
                     batch_size=data_loader.batch_size,
-                    augment=False,
+                    augment=True,  # 启用 TTA 测试时增强
                     tile_overlap=0.1,
                     bsize=256,
                 )

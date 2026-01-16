@@ -19,72 +19,21 @@ model:
 # 数据路径配置
 data:
   type: "csv"
-  # 基础数据目录
-  data_dir: "/mnt/disk1/cell_space/dataset/Incucyte_data/cell_1"                         # 基础数据目录，包含train、val、test子目录
-  
-  # 预分割数据集目录（可选，如果不指定则使用data_dir下的子目录）
-  # train_dir: "/mnt/disk1/cell_space/8-27-dataset/cell_3/train"                  # 训练数据目录（可选）
-  # val_dir: "/mnt/disk1/cell_space/8-27-dataset/cell_3/val"                      # 验证数据目录（可选）
-  # test_dir: "/mnt/disk1/cell_space/8-27-dataset/cell_3/test"                    # 测试数据目录（可选）
-  
-  # 掩码和流场目录（可选，默认在各自分割目录下）
-  # train_mask_dir: "/mnt/disk1/cell_space/8-27-dataset/cell_3/train/removed_holes_masks"      # 训练掩码目录（可选）
-  # val_mask_dir: "/mnt/disk1/cell_space/8-27-dataset/cell_3/val/removed_holes_masks"          # 验证掩码目录（可选）
-  # test_mask_dir: "/mnt/disk1/cell_space/8-27-dataset/cell_3/test/removed_holes_masks"        # 测试掩码目录（可选）
-  # train_flow_dir: "data/train/flows"      # 训练流场目录（可选）
-  # val_flow_dir: "data/val/flows"          # 验证流场目录（可选）
-  # test_flow_dir: "data/test/flows"        # 测试流场目录（可选）
-  
-  # 文件格式配置
-  image_formats: [".tif", ".tiff", ".png", ".jpg", ".jpeg"]  # 支持的图像格式
-  
-  # 标签配置
-  label_type: "mask"           # 标签类型："mask"表示传统掩码，"flow_labels"表示包含细胞概率和流场的组合标签
-  label_suffix: ""               # 标签文件后缀
-  
-  # 数据组织结构（使用data_dir配置）：
-  # data/
-  # ├── train/          # 训练数据
-  # │   ├── images/     # 训练图像 (.tif, .png等)
-  # │   ├── masks/      # 训练掩码 (.tif, .png等)
-  # │   └── flows/      # 训练流场 (.npy文件)
-  # ├── val/            # 验证数据
-  # │   ├── images/     # 验证图像 (.tif, .png等)
-  # │   ├── masks/      # 验证掩码 (.tif, .png等)
-  # │   └── flows/      # 验证流场 (.npy文件)
-  # └── test/           # 测试数据
-  #     ├── images/     # 测试图像 (.tif, .png等)
-  #     ├── masks/      # 测试掩码 (.tif, .png等)
-  #     └── flows/      # 测试流场 (.npy文件)
-  
-  # 或者分别指定各个目录（使用train_dir/val_dir/test_dir配置）：
-  # train_dir: "/path/to/train"
-  # val_dir: "/path/to/val"  
-  # test_dir: "/path/to/test"
-  
-  # 路径配置示例（注释掉，实际使用时取消注释并修改）
-  # train_dir: "/home/user/dataset/train"     # 绝对路径示例
-  # val_dir: "/home/user/dataset/val"         # 绝对路径示例
-  # test_dir: "/home/user/dataset/test"       # 绝对路径示例
 
 csv:
 
-  # csv_path: "/mnt/disk2/Dataset/csv_dataset/livecell.csv"
-  csv_path: "/mnt/disk2/Dataset/csv_dataset/anchor.csv"
+  csv_path: "/mnt/disk2/Dataset/csv_dataset/semseg_unet_v1.csv"
 
   image_key: "image_path"      # CSV中图像路径的列名
   target_key: "mask_path"      # CSV中标签路径的列名
-  weight_key: "sample_weight"  # CSV中样本权重的列名（可选，如果不存在则使用统一权重）
 
   data_root: ""
   label_type: "mask"  # 可选值: "mask"（掩码）或 "flow_labels/flow"
   imread_flag: -1  # cv2.IMREAD_GRAYSCALE=0, cv2.IMREAD_COLOR=1, cv2.IMREAD_UNCHANGED=-1
 
-
-# 数据预处理
 preprocessing:
   normalize: true
-  invert: false
+  invert: true
   rescale: null
   diameter: null
 
@@ -100,7 +49,6 @@ transform:
 training:
   learning_rate: 0.0001  # 降低学习率
   weight_decay: 0.0001
-  batch_size: 8
   epochs: 1
   device: "cuda"
   optimizer:
@@ -108,14 +56,12 @@ training:
     lr: 0.0001  # 降低学习率
     weight_decay: 0.0001
     betas: [0.9, 0.999]
-    
-# 学习率调度器配置
-# lr_scheduler:
-#   type: "cosine"
-#   enabled: true
-#   config:
-#     T_max: 100
-#     eta_min: 0.000001
+
+  use_bfloat16: true
+  batch_size: 8
+  accumulation_steps: 2              
+  max_grad_norm: 2.0  # 梯度裁剪的最大范数，null表示不启用
+                       # 建议值：1.0-5.0，有助于稳定训练
 
 lr_scheduler:
   type: "plateau"
@@ -127,13 +73,28 @@ lr_scheduler:
     threshold: 5e-3
     min_lr: 0.000001
 
-# 检查点配置
+# 验证配置
+validation:
+  frequency: 1  # 验证频率，每N个epoch验证一次
+  validate_train: false  # 是否对训练集进行验证（默认关闭，节省时间）
+  validate_val: true    # 是否对验证集进行验证（默认开启）
+
+# 早停配置
+early_stopping:
+  enabled: true  # 是否启用早停机制
+  patience: 20   # 耐心值，连续N个epoch没有改善则停止训练
+  min_delta: 0.001  # 最小改善阈值，只有改善超过此值才认为是有效改善
+  monitor: "loss"  # 监控的指标名称（如 "loss", "val_loss"）
+  mode: "min"      # 监控模式："min"表示越小越好，"max"表示越大越好
+
+
 # 检查点配置
 checkpoint:
   enabled: true
-  save_dir: "/mnt/disk2/Dataset/checkpoint/unet" 
+  save_dir: "/mnt/disk2/Dataset/checkpoint/unet_v1.0" 
   save_frequency: 10  # 每N个epoch保存一次checkpoint
   save_best: true  # 是否保存最佳模型 
+  max_checkpoints: 5  # 最多保存多少个检查点（不包括best_model.pth）
   iou_threshold: 0.5  # 用于计算pq的IoU阈值
 
   monitor: "loss"   
@@ -148,23 +109,10 @@ checkpoint:
                                 # - false: 跳过模型权重加载，只加载优化器和lr_scheduler（微调场景，保留预训练权重）
     load_optimizer: true        # 是否加载优化器状态
     load_lr_scheduler: true     # 是否加载学习率调度器状态
-  
-# # 损失函数配置
-# loss:
-#   type: "unet"
-#   cell_prob_weight: 1.0
-#   flow_weight: 0.5
-
-# # 后处理配置
-# postprocessing:
-#   flow_threshold: 0.4
-#   cellprob_threshold: 0.0
-#   min_size: 15
-#   stitch_threshold: 0.0
 
 # Pipeline配置
 pipeline:
-  type: "wandb_unet" 
+  type: "unet" 
   config:
     weight_bce: 1.0
     weight_dice: 1.0
@@ -174,7 +122,7 @@ pipeline:
 
 # 可视化配置（可选）
 visualization:
-  enabled: true
+  enabled: false
   type: "wandb"
   log_frequency: 1
   log_images: true
@@ -184,7 +132,7 @@ visualization:
 # WandB配置（当启用可视化时使用）
 wandb:
   project: "semseg-unet"
-  name: "cellpose_experiment_1215"
+  name: "cellpose_experiment_1218"
   entity: "crxc"
   tags: ["unet"]
 

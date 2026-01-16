@@ -90,20 +90,34 @@ class InstanceVisualizationPipeline(InstanceMetricPipeline, ABC):
     def on_step_callback(
         self, step: int, batch_data: Dict[str, Any], results: Dict[str, float]
     ):
-        """步数回调方法 - 记录训练步骤指标"""
+        """步数回调方法 - 分别调用日志记录和可视化"""
+        # Metrics上传（独立于可视化）
+        if hasattr(self, 'on_train_step_logging'):
+            self.on_train_step_logging(batch_data, results, step)
+        
+        # 可视化（如果启用）
         if self.should_visualize_train_step(step):
             self.on_train_step_visualization(batch_data, results, step)
 
     def on_epoch_callback(
         self, epoch: int, train_metrics: Dict[str, float], val_metrics: Dict[str, float]
     ):
-        """Epoch回调方法 - 记录epoch指标"""
+        """Epoch回调方法 - 分别调用日志记录和可视化"""
+        # Metrics上传（独立于可视化）
+        if hasattr(self, 'on_epoch_end_logging'):
+            self.on_epoch_end_logging(epoch, train_metrics, val_metrics)
+        
+        # 可视化（如果启用）
         if self.should_visualize_epoch_end(epoch):
             self.on_epoch_end_visualization(epoch, train_metrics, val_metrics)
 
     def on_training_completion(self, final_results: Dict[str, Any]):
-        """训练完成回调方法 - 完成可视化"""
-        if self.enable_visualization:
+        """训练完成回调方法 - 完成WandB会话（如果启用）"""
+        # 如果启用了WandB日志记录，关闭WandB会话（不依赖可视化）
+        if hasattr(self, 'enable_wandb_logging') and self.enable_wandb_logging:
+            self.finish()
+        elif self.enable_visualization:
+            # 兼容旧代码：如果只有可视化配置，也调用finish
             self.finish()
 
     def on_training_start(self, config: Dict[str, Any]):

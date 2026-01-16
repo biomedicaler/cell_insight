@@ -308,71 +308,81 @@ def flow_error(maski, dP_net, device=None):
     return flow_errors, dP_masks
 
 
-def steps_interp(dP, inds, niter, device=torch.device("cpu")):
+def steps_interp(dP, inds, niter, device=torch.device("cpu"), method="Euler"):
     """ Run dynamics of pixels to recover masks in 2D/3D, with interpolation between pixel values.
-
-    Euler integration of dynamics dP for niter steps.
-
+    
     Args:
-        p (numpy.ndarray): Array of shape (n_points, 2 or 3) representing the initial pixel locations.
-        dP (numpy.ndarray): Array of shape (2, Ly, Lx) or (3, Lz, Ly, Lx) representing the flow field.
+        dP (numpy.ndarray): Flow field, array of shape (2, Ly, Lx) or (3, Lz, Ly, Lx).
+        inds (list of numpy.ndarray): Initial pixel locations indices (y, x) or (z, y, x).
         niter (int): Number of iterations to perform.
-        device (torch.device, optional): Device to use for computation. Defaults to None.
+        device (torch.device, optional): Device to use for computation. Defaults to cpu.
+        method (str, optional): Integration method, "Euler" or "RK4". Defaults to "Euler".
 
     Returns:
         numpy.ndarray: Array of shape (n_points, 2) or (n_points, 3) representing the final pixel locations.
-
-    Raises:
-        None
-
     """
-    
     shape = dP.shape[1:]
     ndim = len(shape)
-    
-    pt = torch.zeros((*[1]*ndim, len(inds[0]), ndim), dtype=torch.float32, device=device)
+    pt = torch.zeros((*[1] * ndim, len(inds[0]), ndim), dtype=torch.float32, device=device)
     im = torch.zeros((1, ndim, *shape), dtype=torch.float32, device=device)
-    # Y and X dimensions, flipped X-1, Y-1
-    # pt is [1 1 1 3 n_points]
+
     for n in range(ndim):
-        if ndim==3:
+        if ndim == 3:
             pt[0, 0, 0, :, ndim - n - 1] = torch.from_numpy(inds[n]).to(device, dtype=torch.float32)
         else:
             pt[0, 0, :, ndim - n - 1] = torch.from_numpy(inds[n]).to(device, dtype=torch.float32)
         im[0, ndim - n - 1] = torch.from_numpy(dP[n]).to(device, dtype=torch.float32)
-    shape = np.array(shape)[::-1].astype("float") - 1  
-    
-    # normalize pt between  0 and  1, normalize the flow
+    shape_arr = np.array(shape)[::-1].astype("float") - 1
     for k in range(ndim):
-        im[:, k] *= 2. / shape[k]
-        pt[..., k] /= shape[k]
+        im[:, k] *= 2. / shape_arr[k]
+        pt[..., k] /= shape_arr[k]
 
-    # normalize to between -1 and 1
-    pt *= 2 
+    pt *= 2
     pt -= 1
-    
-    # dynamics
-    for t in range(niter):
-        dPt = torch.nn.functional.grid_sample(im, pt, align_corners=False)
-        for k in range(ndim):  #clamp the final pixel locations
-            pt[..., k] = torch.clamp(pt[..., k] + dPt[:, k], -1., 1.)
 
-    #undo the normalization from before, reverse order of operations
-    pt += 1 
+    def get_flow(coords):
+        return torch.nn.functional.grid_sample(im, coords, align_corners=False)
+
+    for t in range(niter):
+        if method == "RK4":
+            k1 = get_flow(pt)
+            pt_k2 = pt.clone()
+            for k in range(ndim):
+                pt_k2[..., k] = torch.clamp(pt[..., k] + 0.5 * k1[:, k], -1., 1.)
+            k2 = get_flow(pt_k2)
+            pt_k3 = pt.clone()
+            for k in range(ndim):
+                pt_k3[..., k] = torch.clamp(pt[..., k] + 0.5 * k2[:, k], -1., 1.)
+            k3 = get_flow(pt_k3)
+            pt_k4 = pt.clone()
+            for k in range(ndim):
+                pt_k4[..., k] = torch.clamp(pt[..., k] + k3[:, k], -1., 1.)
+            k4 = get_flow(pt_k4)
+            for k in range(ndim):
+                flow_accum = (k1[:, k] + 2.0 * k2[:, k] + 2.0 * k3[:, k] + k4[:, k]) / 6.0
+                pt[..., k] = torch.clamp(pt[..., k] + flow_accum, -1., 1.)
+
+        else:
+            dPt = get_flow(pt)
+            for k in range(ndim):
+                pt[..., k] = torch.clamp(pt[..., k] + dPt[:, k], -1., 1.)
+
+    pt += 1
     pt *= 0.5
     for k in range(ndim):
-        pt[..., k] *= shape[k]
+        pt[..., k] *= shape_arr[k]
 
-    if ndim==3:
+    if ndim == 3:
         pt = pt[..., [2, 1, 0]].squeeze()
-        pt = pt.unsqueeze(0) if pt.ndim==1 else pt 
+        pt = pt.unsqueeze(0) if pt.ndim == 1 else pt
         return pt.T
     else:
         pt = pt[..., [1, 0]].squeeze()
-        pt = pt.unsqueeze(0) if pt.ndim==1 else pt
+        pt = pt.unsqueeze(0) if pt.ndim == 1 else pt
         return pt.T
 
-def follow_flows(dP, inds, niter=200, device=torch.device("cpu")):
+
+def follow_flows(dP, inds, niter=200, device=torch.device("cpu"), method='Euler'):
     """ Run dynamics to recover masks in 2D or 3D.
 
     Pixels are represented as a meshgrid. Only pixels with non-zero cell-probability
@@ -392,7 +402,7 @@ def follow_flows(dP, inds, niter=200, device=torch.device("cpu")):
     shape = np.array(dP.shape[1:]).astype(np.int32)
     ndim = len(inds)
     
-    p = steps_interp(dP, inds, niter, device=device)
+    p = steps_interp(dP, inds, niter, device=device, method=method)
         
     return p
 
@@ -586,7 +596,7 @@ def get_masks_torch(pt, inds, shape0, rpad=20, max_size_fraction=0.4):
 
 def resize_and_compute_masks(dP, cellprob, niter=200, cellprob_threshold=0.0,
                              flow_threshold=0.4, do_3D=False, min_size=15,
-                             max_size_fraction=0.4, resize=None, device=torch.device("cpu")):
+                             max_size_fraction=0.4, resize=None, device=torch.device("cpu"), method='Euler'):
     """Compute masks using dynamics from dP and cellprob, and resizes masks if resize is not None.
 
     Args:
@@ -611,7 +621,7 @@ def resize_and_compute_masks(dP, cellprob, niter=200, cellprob_threshold=0.0,
                             cellprob_threshold=cellprob_threshold,
                             flow_threshold=flow_threshold, do_3D=do_3D,
                             max_size_fraction=max_size_fraction, 
-                            device=device)
+                            device=device, method=method)
 
     if resize is not None:
         dynamics_logger.warning("Resizing is depricated in v4.0.1+")
@@ -623,7 +633,7 @@ def resize_and_compute_masks(dP, cellprob, niter=200, cellprob_threshold=0.0,
 
 def compute_masks(dP, cellprob, p=None, niter=200, cellprob_threshold=0.0,
                   flow_threshold=0.4, do_3D=False, min_size=-1,
-                  max_size_fraction=0.4, device=torch.device("cpu")):
+                  max_size_fraction=0.4, device=torch.device("cpu"), method='Euler'):
     """Compute masks using dynamics from dP and cellprob.
 
     Args:
@@ -654,7 +664,7 @@ def compute_masks(dP, cellprob, p=None, niter=200, cellprob_threshold=0.0,
 
         p_final = follow_flows(dP * (cellprob > cellprob_threshold) / 5., 
                                inds=inds, niter=niter, 
-                                device=device)
+                                device=device, method=method)
         if not torch.is_tensor(p_final):
             p_final = torch.from_numpy(p_final).to(device, dtype=torch.int)
         else:

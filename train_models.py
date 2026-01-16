@@ -122,7 +122,7 @@ def train_single_model(
     batch_size: Optional[int] = None,
     device: Optional[str] = None,
     inference_datasets: Optional[List[str]] = None,
-    early_stopping: bool = True,
+    early_stopping: Optional[bool] = None,
     patience: int = 20,
     min_delta: float = 0.001,
     monitor_metric: str = "val_loss",
@@ -221,17 +221,20 @@ def train_single_model(
                 config["training"]["device"] = device
                 logger.info(f"强制设置训练设备: {device}")
 
-            # 早停配置
-            if "early_stopping" not in config:
-                config["early_stopping"] = {}
-            config["early_stopping"]["enabled"] = early_stopping
-            config["early_stopping"]["patience"] = patience
-            config["early_stopping"]["min_delta"] = min_delta
-            config["early_stopping"]["monitor"] = monitor_metric
-            config["early_stopping"]["mode"] = "min"  # val_loss越小越好
-            logger.info(
-                f"强制设置早停配置: enabled={early_stopping}, patience={patience}, min_delta={min_delta}, monitor={monitor_metric}"
-            )
+            # 早停配置（force_config模式下，如果提供了命令行参数则覆盖）
+            if early_stopping is not None:
+                if "early_stopping" not in config:
+                    config["early_stopping"] = {}
+                config["early_stopping"]["enabled"] = early_stopping
+                config["early_stopping"]["patience"] = patience
+                config["early_stopping"]["min_delta"] = min_delta
+                config["early_stopping"]["monitor"] = monitor_metric
+                config["early_stopping"]["mode"] = "min"  # val_loss越小越好
+                logger.info(
+                    f"强制设置早停配置: enabled={early_stopping}, patience={patience}, min_delta={min_delta}, monitor={monitor_metric}"
+                )
+            else:
+                logger.info("force_config模式下未提供早停参数，使用config文件中的设置")
 
             # 随机种子配置
             if seed is not None:
@@ -273,19 +276,28 @@ def train_single_model(
                 logger.info(f"配置中未指定训练设备，使用: {device}")
 
             # 早停配置（智能选择模式）
+            # 只有当config中没有enabled设置，且命令行参数提供了值时，才使用命令行参数
             if config.get("early_stopping", {}).get("enabled") is None:
-                if "early_stopping" not in config:
-                    config["early_stopping"] = {}
-                config["early_stopping"]["enabled"] = early_stopping
-                config["early_stopping"]["patience"] = patience
-                config["early_stopping"]["min_delta"] = min_delta
-                config["early_stopping"]["monitor"] = monitor_metric
-                config["early_stopping"]["mode"] = "min"  # val_loss越小越好
-                logger.info(
-                    f"配置中未指定早停设置，使用: enabled={early_stopping}, patience={patience}, min_delta={min_delta}, monitor={monitor_metric}"
-                )
+                if early_stopping is not None:
+                    # 命令行参数提供了值，且config中没有设置
+                    if "early_stopping" not in config:
+                        config["early_stopping"] = {}
+                    config["early_stopping"]["enabled"] = early_stopping
+                    config["early_stopping"]["patience"] = patience
+                    config["early_stopping"]["min_delta"] = min_delta
+                    config["early_stopping"]["monitor"] = monitor_metric
+                    config["early_stopping"]["mode"] = "min"  # val_loss越小越好
+                    logger.info(
+                        f"配置中未指定早停设置，使用命令行参数: enabled={early_stopping}, patience={patience}, min_delta={min_delta}, monitor={monitor_metric}"
+                    )
+                else:
+                    # config中没有设置，命令行也没有提供，使用默认值False（禁用）
+                    if "early_stopping" not in config:
+                        config["early_stopping"] = {}
+                    config["early_stopping"]["enabled"] = False
+                    logger.info("配置中未指定早停设置，默认禁用早停")
             else:
-                logger.info(f"使用配置中的早停设置")
+                logger.info(f"使用配置中的早停设置: enabled={config.get('early_stopping', {}).get('enabled')}")
 
             # 随机种子配置（智能选择模式）
             if seed is not None and config.get("seed") is None:
@@ -521,13 +533,7 @@ def main():
         "--device", type=str, default=None, help="训练设备（覆盖配置文件设置）"
     )
 
-    # 早停参数
-    parser.add_argument(
-        "--early_stopping",
-        action="store_true",
-        default=True,
-        help="启用早停机制（默认启用）",
-    )
+    # 早停参数已移除，现在完全由config文件控制
     parser.add_argument(
         "--patience",
         type=int,
@@ -651,7 +657,7 @@ def main():
             args.batch_size,
             args.device,
             args.inference_datasets,
-            args.early_stopping,
+            None,  # early_stopping 现在完全由config文件控制
             args.patience,
             args.min_delta,
             args.monitor_metric,

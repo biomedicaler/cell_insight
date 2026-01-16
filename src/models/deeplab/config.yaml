@@ -113,6 +113,7 @@ checkpoint:
   enabled: true
   save_frequency: 10
   save_best: true
+  max_checkpoints: 5  # 最多保存多少个检查点（不包括best_model.pth）
   monitor: "val_loss"
   save_dir: "checkpoints/deeplab"
   

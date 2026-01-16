@@ -165,6 +165,10 @@ class ImageDataManager(BaseDataManager):
 
         # 数据变换配置
         self.transform_config = config.get("transform", {})
+        # 将 preprocessing 配置添加到 transform_config 中，以便数据集可以访问
+        preprocessing_config = config.get("preprocessing", {})
+        if preprocessing_config:
+            self.transform_config["preprocessing"] = preprocessing_config
 
         # 初始化数据集
         self._init_datasets()

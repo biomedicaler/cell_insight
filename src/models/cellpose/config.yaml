@@ -1,143 +1,123 @@
-# Cellpose模型配置文件
-#
-# 使用说明：
-# 1. 数据管理器类型选择：
-#    - 设置 data.type = "image" 使用预分割目录结构（默认）
-#    - 设置 data.type = "csv" 使用CSV索引文件（需要配置 csv 部分）
-# 2. 修改 data 部分中的路径配置，支持相对路径和绝对路径
-# 3. 相对路径相对于项目根目录，绝对路径以 / 开头
-# 4. 训练时可通过命令行参数覆盖配置中的路径：
-#    python train_models.py --models cellpose --data_dir /path/to/data --output_dir /path/to/results
-# 5. 确保所有指定的目录存在，或程序会自动创建输出目录
-# 6. CSV数据集使用说明：
-#    - CSV文件必须包含 'split' 列（值为 'train', 'val', 'test'）
-#    - CSV文件必须包含 image_key 和 target_key 指定的列
-#    - 如果CSV中的路径是相对路径，需要设置 csv.data_root
-#    - 支持混合微调：设置 csv.secondary_csv 和 csv.mix_ratio
 
-# 模型配置
 model:
   name: "CellposeModel"
   pretrained_model: "/home/wsy_cellspace/data/cpsam"
 #  pretrained_model: "C:\\Users\\CellS\\wsy_py\\test\\weights\\cpsam"
   diam_mean: 30.0
   device: "cuda"
-  use_bfloat16: true
+  use_bfloat16: false
   backbone: "vit_l"
   patch_size: 8
   bsize: 256
   rdrop: 0.4
+  use_adapter: true
+  freeze_encoder: true
+  freeze_head: false
+  adapter_channels: 256
 
-# 数据路径配置
 data:
   type: "csv"
-
-  # 基础数据目录（用于 image 类型）
-  data_dir: "/mnt/disk1/cell_space/dataset/livecell"             # 基础数据目录，包含train、val、test子目录
-#  data_dir: "C:\\Users\\CellS\\Desktop\\PET\\incucyte1120\\cell1"
-
-  image_formats: [".tif", ".tiff", ".png", ".jpg", ".jpeg"]  # 支持的图像格式
-
-  # 标签配置
-  label_type: "mask"           # 标签类型："mask"表示传统掩码，"flow_labels"表示包含细胞概率和流场的组合标签
-  label_suffix: ""               # 标签文件后缀。masks自动拼接.tif, flow_labels不自动拼接.npy
-
-  # 数据组织结构（使用data_dir配置）：
-  # data/
-  # ├── train/          # 训练数据
-  # │   ├── images/     # 训练图像 (支持 .tif, .tiff, .png, .jpg, .jpeg)
-  # │   ├── masks/      # 训练掩码 (支持 .tif, .tiff, .png, .jpg, .jpeg)
-  # │   └── flows/      # 训练流场 (.npy文件)
-  # ├── val/            # 验证数据
-  # │   ├── images/     # 验证图像 (支持 .tif, .tiff, .png, .jpg, .jpeg)
-  # │   ├── masks/      # 验证掩码 (支持 .tif, .tiff, .png, .jpg, .jpeg)
-  # │   └── flows/      # 验证流场 (.npy文件)
-  # └── test/           # 测试数据
-  #     ├── images/     # 测试图像 (支持 .tif, .tiff, .png, .jpg, .jpeg)
-  #     ├── masks/      # 测试掩码 (支持 .tif, .tiff, .png, .jpg, .jpeg)
-  #     └── flows/      # 测试流场 (.npy文件)
 
 csv:
 
   # csv_path: "/mnt/disk2/Dataset/csv_dataset/livecell.csv"
-  csv_path: "/mnt/disk2/Dataset/csv_dataset/fine_tune.csv"
+  # csv_path: "/mnt/disk2/labeled_dataset/20251229/20251229.csv"
+  csv_path: "/mnt/disk2/labeled_dataset/20251229/crop_data_1408.csv"
 
-  # 可选的辅数据集路径（用于混合微调模式）
-  # secondary_csv: "/mnt/disk2/Dataset/csv_dataset/anchor.csv" 
 
-  # 混合比例（当指定secondary_csv时生效）
-  # mix_ratio: 1.0  # 主数据:辅数据 = 1:mix_ratio，例如0.5表示辅数据采样量是主数据的0.5倍
+  # secondary_csv: "/mnt/disk2/Dataset/csv_dataset/livecell.csv" 
 
-  # CSV列名配置
+  mix_ratio: 1.0 
+
   image_key: "image_path"      # CSV中图像路径的列名
   target_key: "flow_path"      # CSV中标签路径的列名
   weight_key: "sample_weight"  # CSV中样本权重的列名（可选，如果不存在则使用统一权重）
-
-  # 数据根目录（如果CSV中的路径是相对路径，需要指定此参数）
-#  data_root: "C:\\Users\\CellS\\Desktop\\PET\\incucyte1120\\cell1"  # 数据根目录，CSV中的路径将相对于此目录
   data_root: ""
-
-  # 标签类型配置 (替代旧的 mode 参数)
   label_type: "flow_labels"  # 可选值: "mask"（掩码）或 "flow_labels/flow"
-
-  # 图像读取标志（可选）
-  imread_flag: -1  # cv2.IMREAD_GRAYSCALE=0, cv2.IMREAD_COLOR=1, cv2.IMREAD_UNCHANGED=-1
+  imread_flag: -1  
+  repeat: 1
 
   # 筛选配置（可选，用于过滤CSV中的特定数据）
   # filter_config:
-  #   cell_type: "HeLa"           # 筛选特定细胞类型
+  #   cell_type: "cell4"           # 筛选特定细胞类型
   #   source: ["finetune", "train"] # 筛选多个来源（支持列表）
   #   condition: "control"          # 筛选特定条件
 
-# 数据预处理
+# 只针对normalize_img
 preprocessing:
   normalize: true
   invert: false
-  rescale: null
-  diameter: null
 
-# 数据变换配置
+# 针对random_rotate_and_resize(augment)
 transform:
-  target_size: [256, 256]           # 目标图像大小
-  enable_augmentation: true         # 是否启用数据增强
-  scale_range: 1.0                  # 缩放范围
-  do_flip: true                     # 是否启用翻转
-  rotate: true                      # 是否启用旋转
+  target_size: [256, 256]
+  enable_augmentation: true
+  scale_range: 1.0
+  rescale: null
+  do_flip: true
+  rotate: true
+  invert: false
 
 # 训练参数
 training:
-  learning_rate: 0.00001  # 降低学习率
-  weight_decay: 0.1
-  batch_size: 2
   epochs: 150
-  device: "cuda"
+  use_bfloat16: true
+  batch_size: 1
+  accumulation_steps: 8  
+  
+  max_grad_norm: null   # 建议值：1.0-5.0，有助于稳定训练
+  
+  # LoRA微调配置（可选）
+  lora:
+    enabled: true          # 是否启用LoRA微调，设置为true启用
+    r: 16                   # LoRA rank，控制适配器的大小（推荐4-16）
+    lora_alpha: 32         # LoRA alpha，控制缩放因子（通常设为r的2倍）
+    target_modules:        # 目标模块列表（可选，不指定会自动检测qkv、out等）
+      - "qkv"
+      - "attn.proj"
+      - 'lin1'
+      - 'lin2'
+    lora_dropout: 0.1      # LoRA dropout率
+    bias: "all"           # bias处理方式: "none"（不训练bias）, "all"（训练所有bias）, "lora_only"（只训练LoRA相关bias）
+    modules_to_save: ["out"]
+  
   optimizer:
     type: "adamw"
-    lr: 0.00005  # 降低学习率
-    weight_decay: 0.01
+    lr: 0.0002  
+    weight_decay: 0.00001
     betas: [0.9, 0.999]
-# 学习率调度器配置
-# lr_scheduler:
-#   type: "linear_with_warmup"  
-#   config:
-#     warmup_epochs: 5        
-#     max_epochs: 150           
-#     target_lr: 0.00001        
-#     min_lr: 0.000001
 
 lr_scheduler:
-  type: "cellpose"  # 使用Cellpose官方调度策略
+  enabled: true  
+  type: "cellpose"  
   config:
-    warmup_epochs: 10    # Warmup轮数（默认10）
-    max_epochs: 150      # 总训练轮数（必须与training.epochs一致）
+    warmup_epochs: 1   
+    max_epochs: 150
+
+# 验证配置
+validation:
+  frequency: 1  
+  validate_train: false  
+  validate_val: true   
+
+# 早停配置
+early_stopping:
+  enabled: true  
+  patience: 10   
+  min_delta: 0.0005  
+  monitor: "loss" 
+  mode: "min"     
+
+seed: null 
 
 # 检查点配置
 checkpoint:
   enabled: true
-  save_dir: "/mnt/disk2/Dataset/checkpoint/v3.0" 
-  save_frequency: 10  # 每N个epoch保存一次checkpoint
-  save_best: true  # 是否保存最佳模型 
-  iou_threshold: 0.5  # 用于计算pq的IoU阈值
+  save_dir: "/mnt/disk2/Dataset/checkpoint/lora/szbl-cell-all" 
+  save_frequency: 10  
+  save_best: true  
+  max_checkpoints: 20
+  iou_threshold: 0.5  
 
   monitor: "loss"   
   monitor_mode: "min" 
@@ -145,7 +125,8 @@ checkpoint:
   # 检查点加载配置（用于恢复训练或微调）
   load_checkpoint:
     enabled: true              # 是否启用检查点加载
-    path: "/mnt/disk2/Dataset/checkpoint/v3.0/best_model.pth"  # 检查点文件路径
+    path: "/mnt/disk2/Dataset/checkpoint/lora/szbl-cell_all/best_model.pth"                    # lora
+    # path: "/mnt/disk2/Dataset/checkpoint/decoder/cell4-v1.0/best_model.pth"                   # decoder only
     load_model: true            # 是否加载模型权重（默认true）
                                 # - true: 加载checkpoint中的模型权重（恢复训练场景）
                                 # - false: 跳过模型权重加载，只加载优化器和lr_scheduler（微调场景，保留预训练权重）
@@ -158,21 +139,23 @@ loss:
   cell_prob_weight: 1.0
   flow_weight: 0.5
 
-# 后处理配置
-postprocessing:
-  flow_threshold: 0.4
-  cellprob_threshold: 0.0
-  min_size: 15
-  stitch_threshold: 0.0
+# 后处理配置(已废弃，所有参数已迁移到 pipeline.config)
+# postprocessing:
+#   flow_threshold: 0.4
+#   cellprob_threshold: 0.0
+#   min_size: 15
+#   stitch_threshold: 0.0
 
-# # Pipeline配置
+# Pipeline配置
 pipeline:
-  type: "cellpose" # 可选: "cellpose" 或 "wandb_cellpose" 或 "w_cellpose"
+  type: "wandb_cellpose" # 可选: "cellpose" 或 "wandb_cellpose" 或 "w_cellpose"
   config:
     diameter: 30.0
     flow_threshold: 0.4
     cellprob_threshold: 0.0
-    normalize: true
+    normalize: true             # prepare data时候的norm，目前无用
+    min_size: 15
+    stitch_threshold: 0.0
 
 # 可视化配置（可选）
 visualization:
@@ -185,14 +168,16 @@ visualization:
 
 # WandB配置（当启用可视化时使用）
 wandb:
-  project: "cellinsight"
-  name: "cellpose_experiment_1203"
+  project: "cellinsight_specialist"
+  name: "lora-cell"
   entity: "crxc"
   tags: ["cellpose"]
 
 inference:
-  output_dir: "/mnt/disk2/Dataset/pred_dataset/v_3.0/fine_tune_dataset"  # 推理结果输出目录
+  output_dir: "/mnt/disk2/Dataset/pred_dataset/lora/cell_all"  # 推理结果输出目录
   datasets: # 指定要对哪些数据集进行推理
     train: true  # 对训练集进行推理
     val: true    # 对验证集进行推理
     test: true   # 对测试集进行推理
+  ensemble:
+    enabled: false
