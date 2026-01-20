@@ -7,13 +7,56 @@ import torch
 import numpy as np
 import wandb
 import time
-from typing import Dict, Any, Optional, List, Union
+from typing import Dict, Any, Optional, List, Union, Tuple
 import logging
+from torch.utils.data import ConcatDataset
 
 from src.visualization.visualization import _generate_sample_visualizations
 from .visualization_pipeline import VisualizationPipeline
 
 logger = logging.getLogger(__name__)
+
+
+class VisualizationSampleCache:
+    """可视化样本缓存"""
+    
+    def __init__(self, max_samples_per_split: int = 8):
+        self.max_samples = max_samples_per_split
+        self._cache: Dict[str, Dict[str, Any]] = {}
+    
+    def get_or_create_indices(
+        self, 
+        split_name: str, 
+        dataset_size: int, 
+        num_samples: int,
+        epoch: int,
+        seed: Optional[int] = None
+    ) -> List[int]:
+        """获取或创建可视化样本索引"""
+        cache_key = split_name
+        
+        if cache_key in self._cache:
+            cached = self._cache[cache_key]
+            if cached.get("epoch") == epoch:
+                return cached["indices"]
+        
+        if seed is not None:
+            combined_seed = hash((seed, epoch, split_name)) % (2**32)
+            rng = np.random.RandomState(combined_seed)
+        else:
+            rng = np.random.RandomState()
+        
+        num_samples = min(num_samples, dataset_size, self.max_samples)
+        if dataset_size > 0:
+            indices = rng.choice(dataset_size, size=num_samples, replace=False).tolist()
+        else:
+            indices = []
+        
+        self._cache[cache_key] = {"indices": indices, "epoch": epoch}
+        return indices
+    
+    def clear(self):
+        self._cache.clear()
 
 
 class WandBPipeline(VisualizationPipeline):
@@ -53,6 +96,131 @@ class WandBPipeline(VisualizationPipeline):
         self.inference_start_time = None
         self.inference_end_time = None
         self.inference_times = {}  # 存储每个数据集的推理时间
+        
+        # 可视化样本缓存
+        max_vis_samples = max(self.train_visual_images, self.val_visual_images, self.test_visual_images)
+        self._vis_cache = VisualizationSampleCache(max_samples_per_split=max_vis_samples)
+        self._cached_loaders: Dict[str, Any] = {}
+
+    def _get_cached_loader(self, split_name: str):
+        """获取缓存的dataloader"""
+        if split_name not in self._cached_loaders:
+            if split_name == "train":
+                self._cached_loaders[split_name] = self.data_manager.create_train_loader()
+            elif split_name == "val":
+                self._cached_loaders[split_name] = self.data_manager.create_val_loader()
+            elif split_name == "test":
+                self._cached_loaders[split_name] = self.data_manager.create_test_loader()
+        return self._cached_loaders.get(split_name)
+    
+    def _extract_visualization_samples_fast(
+        self, 
+        split_name: str, 
+        max_images: int
+    ) -> Tuple[List[np.ndarray], List[Optional[np.ndarray]], List[Optional[np.ndarray]]]:
+        """高效抽取可视化样本"""
+        images = []
+        masks = []
+        predictions = []
+        
+        dataloader = self._get_cached_loader(split_name)
+        if dataloader is None:
+            return images, masks, predictions
+        
+        dataset = dataloader.dataset if hasattr(dataloader, 'dataset') else None
+        if dataset is None:
+            return images, masks, predictions
+        
+        dataset_size = len(dataset)
+        if dataset_size == 0:
+            return images, masks, predictions
+        
+        seed = self.config.get("seed")
+        indices = self._vis_cache.get_or_create_indices(
+            split_name=split_name,
+            dataset_size=dataset_size,
+            num_samples=max_images,
+            epoch=self.epoch,
+            seed=seed
+        )
+        
+        if not indices:
+            return images, masks, predictions
+        
+        self.model.eval()
+        
+        with torch.no_grad():
+            batch_samples = []
+            for idx in indices:
+                try:
+                    sample = dataset[idx]
+                    batch_samples.append(sample)
+                except Exception as e:
+                    logger.warning(f"获取样本{idx}失败: {e}")
+                    continue
+            
+            if not batch_samples:
+                return images, masks, predictions
+            
+            try:
+                batch = self._collate_samples(batch_samples)
+            except Exception as e:
+                logger.warning(f"组装batch失败: {e}")
+                return images, masks, predictions
+            
+            processed_data = self.prepare_data(batch)
+            inputs = processed_data["input"].to(self.device)
+            targets = processed_data["targets"]
+            
+            amp_enabled = getattr(self, 'use_bfloat16', False) or getattr(self, 'use_amp', False)
+            amp_dtype = torch.bfloat16 if getattr(self, 'use_bfloat16', False) else torch.float16
+            
+            with torch.amp.autocast(device_type=self.device.type, enabled=amp_enabled, dtype=amp_dtype):
+                predictions_raw = self.model(inputs)
+            
+            postprocessed = self.postprocess_predictions(predictions_raw)
+            
+            num_samples = min(max_images, inputs.shape[0])
+            for j in range(num_samples):
+                img = inputs[j].cpu().numpy()
+                images.append(img)
+                
+                if isinstance(targets, dict) and "mask" in targets:
+                    mask = targets["mask"][j].cpu().numpy()
+                    if mask.ndim == 3 and mask.shape[0] == 1:
+                        mask = mask[0]
+                    masks.append(mask)
+                else:
+                    masks.append(None)
+                
+                if "logits" in postprocessed:
+                    pred = postprocessed["logits"][j].cpu().numpy()
+                    if pred.ndim == 3 and pred.shape[0] == 1:
+                        pred = pred[0]
+                    predictions.append(pred)
+                else:
+                    predictions.append(None)
+        
+        return images, masks, predictions
+    
+    def _collate_samples(self, samples: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """将多个样本组装成batch"""
+        if not samples:
+            return {}
+        
+        batch = {}
+        keys = samples[0].keys()
+        
+        for key in keys:
+            values = [s[key] for s in samples]
+            if isinstance(values[0], torch.Tensor):
+                batch[key] = torch.stack(values)
+            elif isinstance(values[0], np.ndarray):
+                batch[key] = np.stack(values)
+            else:
+                batch[key] = values
+        
+        return batch
 
     def _init_visualization(self):
         """初始化可视化工具"""

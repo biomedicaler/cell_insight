@@ -31,12 +31,21 @@ class UnetModel(BaseModel):
         self.n_channels = self.config.get("n_channels", 3)
         self.n_classes = self.config.get("n_classes", 1)
         self.bilinear = self.config.get("bilinear", False)
+        self.pretrained_model = self.config.get("pretrained_model", None)
         device_str = self.config.get(
             "device", "cuda" if torch.cuda.is_available() else "cpu"
         )
         self.device = torch.device(device_str)
         
         self._build_model()
+
+        if self.pretrained_model:
+            if os.path.exists(self.pretrained_model):
+                self.load_model(self.pretrained_model)
+            else:
+                print(f"⚠️ 'pretrained_model' 路径未找到: {self.pretrained_model}。模型将使用随机权重。")
+        else:
+            print("⚠️ 未在配置中指定 'pretrained_model'。模型将使用随机权重。")
 
     def _load_config(self) -> dict:
         config_path = Path(__file__).parent / "config.yaml"

@@ -17,12 +17,15 @@ def get_args():
                         help="图像文件夹名 (例如: 'images' 或 'Ph')")
     parser.add_argument("--mask_folder", type=str, default="masks", 
                         help="掩码文件夹名 (例如: 'masks')")
+    parser.add_argument("--mask2_folder", type=str, default=None, 
+                        help="第二个掩码文件夹名 (可选)")
     parser.add_argument("--flow_folder", type=str, default="flows", 
                         help="流场文件夹名 (可选)")
 
     # --- 文件名后缀清理 ---
     parser.add_argument("--phase_suffix", type=str, default=None, help="Phase文件名需移除的后缀")
     parser.add_argument("--mask_suffix", type=str, default=None, help="Mask文件名隐含的后缀")
+    parser.add_argument("--mask2_suffix", type=str, default=None, help="第二个Mask文件名后缀 (可选)")
     parser.add_argument("--flow_suffix", type=str, default=None, 
                         help="Flow文件名后缀 (如果指定，flow将基于phase文件名独立匹配)")
     parser.add_argument("--replace_mode", action="store_true", 
@@ -132,7 +135,7 @@ def extract_hierarchy_from_path(phase_dir, root, hierarchy_cols=None, exclude_sp
         print(f"   警告: 提取层级信息失败 ({phase_dir}): {e}")
         return {}
 
-def match_files(phase_dir, mask_dir, flow_dir, root, metadata, args, exts):
+def match_files(phase_dir, mask_dir, mask2_dir, flow_dir, root, metadata, args, exts):
     """通用的文件匹配逻辑（基于 generate_dataset_csv.py 的逻辑）"""
     samples = []
     
@@ -173,15 +176,48 @@ def match_files(phase_dir, mask_dir, flow_dir, root, metadata, args, exts):
                     match_stem = get_stem(p_path.name, args.phase_suffix)
                     target_stem = match_stem + args.mask_suffix
             else:
-                # 追加模式：去除phase_suffix后追加mask_suffix
-                match_stem = get_stem(p_path.name, args.phase_suffix)
-                target_stem = match_stem + (args.mask_suffix if args.mask_suffix else "")
+                # 追加模式：如果phase_suffix在文件名中，替换它；否则去除末尾的phase_suffix后追加mask_suffix
+                if args.phase_suffix and args.mask_suffix and args.phase_suffix in phase_stem:
+                    # phase_suffix在中间或任意位置，直接替换（向后兼容：如果suffix在末尾，get_stem会处理）
+                    target_stem = phase_stem.replace(args.phase_suffix, args.mask_suffix)
+                else:
+                    # 传统模式：去除末尾的phase_suffix后追加mask_suffix
+                    match_stem = get_stem(p_path.name, args.phase_suffix)
+                    target_stem = match_stem + (args.mask_suffix if args.mask_suffix else "")
             
             for ext in exts:
                 candidate = mask_dir / f"{target_stem}{ext}"
                 if candidate.exists():
                     # 保存绝对路径
                     entry["mask_path"] = str(candidate.resolve())
+                    break
+        
+        # 匹配第二个 Mask（复用第一个 mask 的匹配逻辑）
+        entry["mask2_path"] = np.nan
+        if mask2_dir and mask2_dir.exists():
+            # 根据模式选择匹配策略
+            if args.replace_mode and args.phase_suffix and args.mask2_suffix:
+                # 替换模式
+                if args.phase_suffix in phase_stem:
+                    target_stem = phase_stem.replace(args.phase_suffix, args.mask2_suffix)
+                else:
+                    match_stem = get_stem(p_path.name, args.phase_suffix)
+                    target_stem = match_stem + args.mask2_suffix
+            else:
+                # 追加模式：如果phase_suffix在文件名中，替换它；否则去除末尾的phase_suffix后追加mask2_suffix
+                if args.phase_suffix and args.mask2_suffix and args.phase_suffix in phase_stem:
+                    # phase_suffix在中间或任意位置，直接替换（向后兼容：如果suffix在末尾，get_stem会处理）
+                    target_stem = phase_stem.replace(args.phase_suffix, args.mask2_suffix)
+                else:
+                    # 传统模式：去除末尾的phase_suffix后追加mask2_suffix
+                    match_stem = get_stem(p_path.name, args.phase_suffix)
+                    target_stem = match_stem + (args.mask2_suffix if args.mask2_suffix else "")
+            
+            for ext in exts:
+                candidate = mask2_dir / f"{target_stem}{ext}"
+                if candidate.exists():
+                    # 保存绝对路径
+                    entry["mask2_path"] = str(candidate.resolve())
                     break
         
         # 匹配 Flow（使用 generate_dataset_csv.py 的逻辑）
@@ -323,13 +359,14 @@ def scan_unified(args):
                 except:
                     pass
             
-            # 查找对应的 mask 和 flow 目录
-            # mask 和 flow 应该在 phase_dir 的同一父目录下
+            # 查找对应的 mask、mask2 和 flow 目录
+            # mask、mask2 和 flow 应该在 phase_dir 的同一父目录下
             parent_dir = phase_dir.parent
             mask_dir = parent_dir / args.mask_folder
+            mask2_dir = parent_dir / args.mask2_folder if args.mask2_folder else None
             flow_dir = parent_dir / args.flow_folder
             
-            samples = match_files(phase_dir, mask_dir, flow_dir, root, metadata, args, exts)
+            samples = match_files(phase_dir, mask_dir, mask2_dir, flow_dir, root, metadata, args, exts)
             if samples:
                 print(f"   处理 {split_name} 集: {split_dir.name} -> {len(samples)} 个样本")
             all_samples.extend(samples)
@@ -373,13 +410,14 @@ def scan_unified(args):
                 except:
                     pass
             
-            # 查找对应的 mask 和 flow 目录
-            # mask 和 flow 应该在 phase_dir 的同一父目录下
+            # 查找对应的 mask、mask2 和 flow 目录
+            # mask、mask2 和 flow 应该在 phase_dir 的同一父目录下
             parent_dir = phase_dir.parent
             mask_dir = parent_dir / args.mask_folder
+            mask2_dir = parent_dir / args.mask2_folder if args.mask2_folder else None
             flow_dir = parent_dir / args.flow_folder
             
-            samples = match_files(phase_dir, mask_dir, flow_dir, root, metadata, args, exts)
+            samples = match_files(phase_dir, mask_dir, mask2_dir, flow_dir, root, metadata, args, exts)
             all_samples.extend(samples)
         
         if all_samples:
@@ -473,7 +511,7 @@ def main():
     
     # 确定最终列顺序
     # 路径列
-    path_cols = ['image_path', 'mask_path', 'flow_path']
+    path_cols = ['image_path', 'mask_path', 'mask2_path', 'flow_path']
     # 元数据列（按常见顺序）
     metadata_cols = ['split', 'sample_weight', 'cell_type', 'condition', 'timing']
     # 其他可能的层级列
@@ -502,168 +540,17 @@ def main():
 if __name__ == "__main__":
     main()
     """
-    示例用法：
-    
-    # ========== 情况1：预划分的 train/val/test 结构 ==========
-    # 结构: data_root/train/images, data_root/val/images, data_root/test/images
-    # 注意：检测到预划分结构时会自动强制 no_split
-    python new_generate_dataset_csv.py \
-    --data_root /path/to/data \
-    --output_csv output.csv \
-    --phase_folder images \
-    --mask_folder masks \
-    --flow_folder flows
-    
-    # 预划分结构 + 自定义层级列名（train/huh7/images -> huh7 作为 cell_type）
-    python new_generate_dataset_csv.py \
-    --data_root /path/to/data \
-    --output_csv output.csv \
-    --phase_folder images \
-    --mask_folder masks \
-    --hierarchy_cols "cell_type,condition,timing"
-    
-    
-    # ========== 情况2：未划分的层级结构 ==========
-    # 结构: data_root/huh7/2012/0507/images
     # 自动提取层级信息：huh7 -> cell_type, 2012 -> condition, 0507 -> timing
+    # 使用两个 mask（C1 和 C2），不使用 flow
     python new_generate_dataset_csv.py \
-    --data_root /mnt/disk2/labeled_dataset/20251229/crop_data_512 \
-    --output_csv /mnt/disk2/labeled_dataset/20251229/crop_data_512.csv \
-    --phase_folder images \
-    --mask_folder masks \
-    --flow_folder flows \
-    --mask_suffix '' \
-    --flow_suffix '' \
-    --no_split
+    --data_root /mnt/disk2/Dataset/Incucyte \
+    --output_csv /mnt/disk2/Dataset/csv_dataset/unet_ph_to_nuc.csv \
+    --phase_folder Ph \
+    --mask_folder C1 \
+    --mask2_folder C2 \
+    --phase_suffix _Ph \
+    --mask_suffix _C1 \
+    --mask2_suffix _C2 
 
-    python new_generate_dataset_csv.py \
-    --data_root /mnt/disk2/labeled_dataset/20251229/crop_data_v2 \
-    --output_csv /mnt/disk2/labeled_dataset/20251229/crop_data_v2.csv \
-    --phase_folder images \
-    --no_split
     
-    # 自定义层级列名映射
-    python new_generate_dataset_csv.py \
-    --data_root /path/to/data \
-    --output_csv output.csv \
-    --phase_folder images \
-    --mask_folder masks \
-    --hierarchy_cols "cell_type,condition,timing"
-    
-    # 从目录名获取 cell_type（data_root 下一级）
-    python new_generate_dataset_csv.py \
-    --data_root /path/to/data \
-    --output_csv output.csv \
-    --phase_folder images \
-    --mask_folder masks \
-    --cell_type_from_dir
-    
-    
-    # ========== 情况3：从文件名解析 cell_type (LIVECell 格式) ==========
-    # 文件名格式: SHSY5Y_Phase_A10_2_01d00h00m_4.tif -> cell_type = SHSY5Y
-    python new_generate_dataset_csv.py \
-    --data_root /path/to/data \
-    --output_csv output.csv \
-    --phase_folder images \
-    --mask_folder masks \
-    --parse_cell_type \
-    --calc_weights
-    
-    # LIVECell 格式 + 无后缀匹配
-    python new_generate_dataset_csv.py \
-    --data_root /mnt/disk2/Dataset/livecell_dataset \
-    --output_csv /mnt/disk2/Dataset/csv_dataset/livecell.csv \
-    --phase_folder images \
-    --mask_folder masks \
-    --flow_folder flows \
-    --mask_suffix '' \
-    --flow_suffix '' \
-    --parse_cell_type \
-    --calc_weights
-    
-    
-    # ========== 情况4：使用 suffix 参数进行文件匹配 ==========
-    # 替换模式：B2-1_Ph_T001 -> B2-1_Mask_T001
-    python new_generate_dataset_csv.py \
-    --data_root /path/to/data \
-    --output_csv output.csv \
-    --phase_folder image \
-    --mask_folder masks \
-    --phase_suffix _Ph \
-    --mask_suffix _seg.npy \
-    --replace_mode
-    
-    # 追加模式：去除 phase_suffix 后追加 mask_suffix
-    python new_generate_dataset_csv.py \
-    --data_root /path/to/data \
-    --output_csv output.csv \
-    --phase_folder images \
-    --mask_folder masks \
-    --phase_suffix _Phase \
-    --mask_suffix _Mask
-    
-    # Flow 文件独立匹配（使用 flow_suffix）
-    python new_generate_dataset_csv.py \
-    --data_root /path/to/data \
-    --output_csv output.csv \
-    --phase_folder images \
-    --mask_folder masks \
-    --flow_folder flows \
-    --flow_suffix _seg
-    
-    
-    # ========== 情况5：不进行划分 ==========
-    # 保留所有样本，不划分 train/val/test
-    python new_generate_dataset_csv.py \
-    --data_root /path/to/data \
-    --output_csv output.csv \
-    --phase_folder images \
-    --mask_folder masks \
-    --no_split
-    
-    
-    # ========== 情况6：自定义划分比例 ==========
-    # 自定义 train/val/test 比例（默认 0.8,0.1,0.1）
-    python new_generate_dataset_csv.py \
-    --data_root /path/to/data \
-    --output_csv output.csv \
-    --phase_folder images \
-    --mask_folder masks \
-    --split_ratio 0.7,0.15,0.15 \
-    --seed 42
-    
-    
-    # ========== 情况7：Windows 路径示例 ==========
-    python new_generate_dataset_csv.py \
-    --data_root C:\\Users\\CellS\\Desktop\\PET\\incucyte1120\\cell1 \
-    --output_csv C:\\Users\\CellS\\Desktop\\PET\\incucyte1120\\cell1\\fine-tune.csv \
-    --phase_folder images \
-    --mask_folder masks \
-    --flow_folder flows
-    
-    
-    # ========== 情况8：只有 flow 文件，没有 mask 文件 ==========
-    python new_generate_dataset_csv.py \
-    --data_root /path/to/data \
-    --output_csv output.csv \
-    --phase_folder images \
-    --flow_folder flows \
-    --flow_suffix _seg \
-    --no_split
-    
-    
-    # ========== 情况9：复杂场景组合 ==========
-    # 层级结构 + 文件名解析 + 自定义划分 + 权重计算
-    python new_generate_dataset_csv.py \
-    --data_root /mnt/disk2/labeled_dataset/20251229 \
-    --output_csv /mnt/disk2/labeled_dataset/20251229/fine_tune_v1229.csv \
-    --phase_folder image \
-    --mask_folder masks \
-    --phase_suffix _Ph \
-    --mask_suffix _seg.npy \
-    --replace_mode \
-    --hierarchy_cols "cell_type,condition,timing" \
-    --parse_cell_type \
-    --split_ratio 0.8,0.1,0.1 \
-    --calc_weights
     """

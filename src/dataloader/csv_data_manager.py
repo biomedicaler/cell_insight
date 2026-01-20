@@ -53,7 +53,6 @@ class SeededDataLoader:
 
     def __iter__(self) -> Iterator:
         """迭代器，在每个epoch开始时设置epoch"""
-        # 将 epoch 传递给数据集
         if isinstance(self.dataset, ConcatDataset):
             for ds in self.dataset.datasets:
                 if hasattr(ds, 'set_epoch'):
@@ -102,7 +101,6 @@ class CSVDataManager(BaseDataManager):
         self.mix_ratio = csv_config.get("mix_ratio", 1.0)
         self.image_key = csv_config.get("image_key", data_config.get("image_key", "image_path"))
 
-        # 优先使用 label_type，兼容 mode
         self.label_type = csv_config.get("label_type", data_config.get("label_type",
                                                                        csv_config.get("mode", "mask")))
 
@@ -112,7 +110,7 @@ class CSVDataManager(BaseDataManager):
             self.target_key = csv_config.get("target_key", data_config.get("target_key", "mask_path"))
 
         self.weight_key = csv_config.get("weight_key", data_config.get("weight_key", "sample_weight"))
-        # 处理data_root：空字符串应该被视为None（表示使用绝对路径）
+
         data_root_value = csv_config.get("data_root", data_config.get("data_root", None))
         if data_root_value == "" or data_root_value is None:
             self.data_root = None
@@ -129,9 +127,16 @@ class CSVDataManager(BaseDataManager):
         self.batch_size = self.loader_config.get("batch_size", 4)
         self.num_workers = self.loader_config.get("num_workers", 4)
 
-        # 数据变换配置
+        self.prefetch_factor = self.loader_config.get("prefetch_factor", 2 if self.num_workers > 0 else None)
+        self.persistent_workers = self.loader_config.get("persistent_workers", self.num_workers > 0)
+        
+        # 缓存配置
+        cache_config = config.get("cache", {})
+        self.enable_cache = cache_config.get("enabled", True)
+        self.cache_maxsize = cache_config.get("maxsize", 1000)
+        self.cache_memory_mb = cache_config.get("memory_mb", 2048.0)
+
         self.transform_config = config.get("transform", {})
-        # 将 preprocessing 配置添加到 transform_config 中，以便数据集可以访问
         preprocessing_config = config.get("preprocessing", {})
         if preprocessing_config:
             self.transform_config["preprocessing"] = preprocessing_config
@@ -144,20 +149,28 @@ class CSVDataManager(BaseDataManager):
             logger.info(f"标签类型: {self.label_type}")
             logger.info(f"训练集每个样本重复次数 (repeat): {self.repeat}")
             logger.info(f"验证集和测试集 repeat: 1 (每个样本只评估一次)")
+            logger.info(f"DataLoader配置: num_workers={self.num_workers}, prefetch_factor={self.prefetch_factor}, persistent_workers={self.persistent_workers}")
+            logger.info(f"缓存配置: enabled={self.enable_cache}, maxsize={self.cache_maxsize}, memory_mb={self.cache_memory_mb}")
 
             dataloader_kwargs = {
                 "batch_size": self.batch_size,
                 "num_workers": self.num_workers,
+                "prefetch_factor": self.prefetch_factor,
+                "persistent_workers": self.persistent_workers,
                 "transform_config": self.transform_config,
                 "image_key": self.image_key,
                 "target_key": self.target_key,
                 "data_root": self.data_root,
-                "label_type": self.label_type,  # 传递 label_type
+                "label_type": self.label_type,
                 "weight_key": self.weight_key,
                 "filter_config": self.filter_config,
                 "is_training": True,
                 "seed": self.seed,
                 "repeat": self.repeat,
+                # 缓存配置
+                "enable_cache": self.enable_cache,
+                "cache_maxsize": self.cache_maxsize,
+                "cache_memory_mb": self.cache_memory_mb,
             }
 
             # 创建原始 Loader
@@ -185,7 +198,7 @@ class CSVDataManager(BaseDataManager):
                 worker_init_fn=self.worker_init_wrapper if self.seed is not None else None,
                 **val_dataloader_kwargs
             )
-            # 验证集也包装，虽然不需要随机，但为了接口一致
+
             self.val_loader = SeededDataLoader(raw_val_loader)
             val_samples = len(raw_val_loader.dataset)
             if val_samples == 0:
@@ -241,17 +254,14 @@ class CSVDataManager(BaseDataManager):
             epoch_seed = (self.seed + epoch * 12345) % (2 ** 32)
             self.generator.manual_seed(epoch_seed)
 
-            # 尝试更新 sampler 的 generator
             if hasattr(self.train_loader.sampler, 'generator'):
                 self.train_loader.sampler.generator = self.generator
 
-        # 关键：调用 SeededDataLoader.set_epoch，从而更新 Dataset 内部状态
         self.train_loader.set_epoch(epoch)
         self.val_loader.set_epoch(epoch)
         self.test_loader.set_epoch(epoch)
 
     def set_training_mode(self, is_training: bool):
-        # 辅助函数：递归设置 dataset 模式
         def _set_mode(dataset, mode):
             if isinstance(dataset, ConcatDataset):
                 for ds in dataset.datasets:
@@ -262,7 +272,6 @@ class CSVDataManager(BaseDataManager):
         if self.train_loader:
             _set_mode(self.train_loader.dataset, is_training)
 
-        # 验证集和测试集始终保持推理模式
         if self.val_loader:
             _set_mode(self.val_loader.dataset, False)
         if self.test_loader:
@@ -275,3 +284,26 @@ class CSVDataManager(BaseDataManager):
 
     def set_inference_mode(self):
         self.set_training_mode(False)
+    
+    def log_cache_stats(self):
+        """打印缓存统计信息"""
+        if not self.enable_cache:
+            logger.info("缓存未启用")
+            return
+        
+        if self.train_loader and hasattr(self.train_loader, 'dataset'):
+            dataset = self.train_loader.dataset
+            if isinstance(dataset, ConcatDataset):
+                for i, ds in enumerate(dataset.datasets):
+                    if hasattr(ds, 'log_cache_stats'):
+                        logger.info(f"数据集 {i} 缓存统计:")
+                        ds.log_cache_stats()
+                        break
+            elif hasattr(dataset, 'log_cache_stats'):
+                dataset.log_cache_stats()
+    
+    def clear_cache(self):
+        """清空所有缓存"""
+        from .csv_dataset import clear_all_caches
+        clear_all_caches()
+        logger.info("已清空所有图像缓存")

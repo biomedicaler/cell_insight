@@ -8,15 +8,119 @@ from torch.utils.data import Dataset, DataLoader, ConcatDataset, WeightedRandomS
 from PIL import Image
 import logging
 import tifffile
+from functools import lru_cache
+import threading
+from collections import OrderedDict
 
 from ..utils.transforms import random_rotate_and_resize, normalize_img
 
 logger = logging.getLogger(__name__)
 
 
+class ThreadSafeLRUCache:
+    """线程安全的LRU缓存，用于缓存已加载的图像数据
+    """
+    
+    def __init__(self, maxsize: int = 1000, max_memory_mb: float = 2048.0):
+        """
+        Args:
+            maxsize: 最大缓存条目数
+            max_memory_mb: 最大缓存内存(MB)，超过时会触发淘汰
+        """
+        self.maxsize = maxsize
+        self.max_memory_bytes = max_memory_mb * 1024 * 1024
+        self.cache: OrderedDict = OrderedDict()
+        self.lock = threading.RLock()
+        self.current_memory = 0
+        self.hits = 0
+        self.misses = 0
+    
+    def _estimate_size(self, value: np.ndarray) -> int:
+        if isinstance(value, np.ndarray):
+            return value.nbytes
+        return 0
+    
+    def get(self, key: str) -> Optional[np.ndarray]:
+        with self.lock:
+            if key in self.cache:
+                self.cache.move_to_end(key)
+                self.hits += 1
+                return self.cache[key].copy()  # 返回副本避免修改缓存
+            self.misses += 1
+            return None
+    
+    def put(self, key: str, value: np.ndarray):
+        with self.lock:
+            value_size = self._estimate_size(value)
+            
+            if value_size > self.max_memory_bytes * 0.1:  
+                return
+            
+            while (len(self.cache) >= self.maxsize or 
+                   self.current_memory + value_size > self.max_memory_bytes):
+                if not self.cache:
+                    break
+                oldest_key, oldest_value = self.cache.popitem(last=False)
+                self.current_memory -= self._estimate_size(oldest_value)
+            
+            self.cache[key] = value.copy()
+            self.current_memory += value_size
+    
+    def clear(self):
+        """清空缓存"""
+        with self.lock:
+            self.cache.clear()
+            self.current_memory = 0
+    
+    def stats(self) -> Dict[str, Any]:
+        """获取缓存统计信息"""
+        with self.lock:
+            total = self.hits + self.misses
+            hit_rate = self.hits / total if total > 0 else 0
+            return {
+                "size": len(self.cache),
+                "memory_mb": self.current_memory / (1024 * 1024),
+                "hits": self.hits,
+                "misses": self.misses,
+                "hit_rate": hit_rate,
+            }
+
+
+_global_image_cache: Optional[ThreadSafeLRUCache] = None
+_global_target_cache: Optional[ThreadSafeLRUCache] = None
+
+
+def get_image_cache(maxsize: int = 1000, max_memory_mb: float = 2048.0) -> ThreadSafeLRUCache:
+    """获取全局图像缓存实例"""
+    global _global_image_cache
+    if _global_image_cache is None:
+        _global_image_cache = ThreadSafeLRUCache(maxsize, max_memory_mb)
+        logger.info(f"初始化全局图像缓存: maxsize={maxsize}, max_memory={max_memory_mb}MB")
+    return _global_image_cache
+
+
+def get_target_cache(maxsize: int = 1000, max_memory_mb: float = 1024.0) -> ThreadSafeLRUCache:
+    """获取全局标签缓存实例"""
+    global _global_target_cache
+    if _global_target_cache is None:
+        _global_target_cache = ThreadSafeLRUCache(maxsize, max_memory_mb)
+        logger.info(f"初始化全局标签缓存: maxsize={maxsize}, max_memory={max_memory_mb}MB")
+    return _global_target_cache
+
+
+def clear_all_caches():
+    """清空所有缓存"""
+    global _global_image_cache, _global_target_cache
+    if _global_image_cache:
+        _global_image_cache.clear()
+    if _global_target_cache:
+        _global_target_cache.clear()
+    logger.info("已清空所有图像缓存")
+
+
 class CSVDataset(Dataset):
     """
-    通用 CSV 数据集类 - 与 ImageDataset 接口对其
+    通用 CSV 数据集类 - 与 ImageDataset 接口对齐
 
     特性：
     - 完全参照 image_dataset.py 的处理流程
@@ -36,10 +140,11 @@ class CSVDataset(Dataset):
             is_training: bool = True,
             seed: Optional[int] = None,
             repeat: int = 1,
+            enable_cache: bool = True,
+            cache_maxsize: int = 1000,
+            cache_memory_mb: float = 2048.0,
     ):
         """
-        初始化 CSV 数据集
-
         Args:
             df: 已筛选的 DataFrame
             data_root: 数据根目录
@@ -53,6 +158,9 @@ class CSVDataset(Dataset):
             is_training: 是否为训练模式
             seed: 随机种子
             repeat: 每个样本重复的次数，用于从大图中提取多个不同的patch
+            enable_cache: 是否启用LRU缓存（默认True）
+            cache_maxsize: 缓存最大条目数
+            cache_memory_mb: 缓存最大内存(MB)
         """
         self.df = df.reset_index(drop=True)
         self.data_root = Path(data_root) if data_root else None
@@ -78,110 +186,145 @@ class CSVDataset(Dataset):
         if target_key not in self.df.columns:
             raise ValueError(f"Required column '{target_key}' not found in DataFrame")
 
+        self._target_size = self.transform_config.get("target_size", (256, 256))
+        if isinstance(self._target_size, int):
+            self._target_size = (self._target_size, self._target_size)
+        self._enable_augmentation = self.transform_config.get("enable_augmentation", True)
+        self._normalize = self.preprocessing_config.get("normalize", True)
+        self._invert_preprocessing = self.preprocessing_config.get("invert", False)
+        
+        self._metadata_keys = ['cell_type', 'condition', 'source', 'split']
+        self._image_paths = self.df[self.image_key].values
+        self._target_paths = self.df[self.target_key].values
+        if 'mask_path' in self.df.columns:
+            self._mask_paths = self.df['mask_path'].values
+        else:
+            self._mask_paths = None
+        self._metadata_cols = [col for col in self._metadata_keys if col in self.df.columns]
+        self._skip_file_check = self.transform_config.get("skip_file_check", True)
+        
+        # 缓存配置
+        self._enable_cache = enable_cache and transform_config.get("enable_cache", True)
+        if self._enable_cache:
+            self._image_cache = get_image_cache(cache_maxsize, cache_memory_mb)
+            self._target_cache = get_target_cache(cache_maxsize, cache_memory_mb // 2)
+        else:
+            self._image_cache = None
+            self._target_cache = None
+        
+        if self.weight_key in self.df.columns:
+            self._sample_weights = self.df[self.weight_key].fillna(1.0).values.astype(np.float32)
+        else:
+            self._sample_weights = None
+        
+        # 预缓存metadata
+        if self._metadata_cols:
+            self._cached_metadata = {
+                col: self.df[col].values for col in self._metadata_cols
+            }
+        else:
+            self._cached_metadata = {}
+
+        cache_status = "启用" if self._enable_cache else "禁用"
         logger.info(
             f"CSVDataset initialized: {len(self.df)} samples, repeat={repeat}, "
             f"label_type={self.label_type}, image_key={image_key}, target_key={target_key}, "
-            f"is_training={is_training}"
+            f"is_training={is_training}, cache={cache_status}"
         )
 
-    def _load_image(self, rel_path: Union[str, Path, float]) -> np.ndarray:
+    def _resolve_path(self, rel_path: Union[str, Path, float]) -> Tuple[Path, str]:
+        """
+        Returns:
+            (full_path, full_path_str) 元组
+        """
         if pd.isna(rel_path):
-            raise ValueError(f"Image path is NaN")
-
+            raise ValueError(f"Path is NaN")
         rel_path = str(rel_path)
-
         if self.data_root:
             full_path = self.data_root / rel_path
+            full_path_str = str(full_path)
         else:
             full_path = Path(rel_path)
+            full_path_str = rel_path
+        if not self._skip_file_check and not full_path.exists():
+            raise FileNotFoundError(f"File not found: {full_path}")
+        return full_path, full_path_str
 
-        if not full_path.exists():
-            raise FileNotFoundError(f"Image not found: {full_path}")
-
-        suffix = full_path.suffix.lower()
+    def _load_image(self, rel_path: Union[str, Path, float]) -> np.ndarray:
+        full_path, full_path_str = self._resolve_path(rel_path)
+        if self._enable_cache and self._image_cache is not None:
+            cached = self._image_cache.get(full_path_str)
+            if cached is not None:
+                return cached
         
+        suffix = full_path.suffix.lower()
         if suffix in [".tif", ".tiff"]:
             try:
-                image = tifffile.imread(str(full_path))
+                image = tifffile.imread(full_path_str)
             except Exception as e:
                 raise IOError(f"tifffile 无法加载图像: {full_path}, 错误: {e}")
-            
-            if len(image.shape) == 2:
-                image = image[:, :, np.newaxis]  
-                zeros = np.zeros((image.shape[0], image.shape[1], 2), dtype=image.dtype)
-                image = np.concatenate([image, zeros], axis=-1)  
-            elif len(image.shape) == 3:
-                num_channels = image.shape[2]
-                if num_channels < 3:
-                    zeros = np.zeros((image.shape[0], image.shape[1], 3 - num_channels), dtype=image.dtype)
-                    image = np.concatenate([image, zeros], axis=-1)
-                elif num_channels > 3:
-                    image = image[:, :, :3]
-            else:
-                raise ValueError(f"不支持的图像维度: {image.shape}")
         else:
-            image = cv2.imread(str(full_path), cv2.IMREAD_UNCHANGED)
+            image = cv2.imread(full_path_str, cv2.IMREAD_UNCHANGED)
             if image is None:
                 raise IOError(f"cv2.imread 无法加载图像: {full_path}")
-            
-            if len(image.shape) == 2:
-                image = image[:, :, np.newaxis]  # [H, W] -> [H, W, 1]
-                zeros = np.zeros((image.shape[0], image.shape[1], 2), dtype=image.dtype)
-                image = np.concatenate([image, zeros], axis=-1)  # [H, W, 1] -> [H, W, 3]
-            elif len(image.shape) == 3:
-                num_channels = image.shape[2]
-                if num_channels < 3:
-                    zeros = np.zeros((image.shape[0], image.shape[1], 3 - num_channels), dtype=image.dtype)
-                    image = np.concatenate([image, zeros], axis=-1)
-                elif num_channels > 3:
-                    image = image[:, :, :3]
-                    image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-                else: 
-                    image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-            else:
-                raise ValueError(f"不支持的图像维度: {image.shape}")
-
+            if len(image.shape) == 3 and image.shape[2] >= 3:
+                image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+        
+        image = self._normalize_image_channels(image)
+        
+        if self._enable_cache and self._image_cache is not None:
+            self._image_cache.put(full_path_str, image)
+        
+        return image
+    
+    def _normalize_image_channels(self, image: np.ndarray) -> np.ndarray:
+        if len(image.shape) == 2:
+            image = np.stack([image, np.zeros_like(image), np.zeros_like(image)], axis=-1)
+        elif len(image.shape) == 3:
+            num_channels = image.shape[2]
+            if num_channels < 3:
+                h, w = image.shape[:2]
+                result = np.zeros((h, w, 3), dtype=image.dtype)
+                result[:, :, :num_channels] = image
+                image = result
+            elif num_channels > 3:
+                image = image[:, :, :3]
+        else:
+            raise ValueError(f"不支持的图像维度: {image.shape}")
+        
         return image
 
     def _load_target(self, rel_path: Union[str, Path, float]) -> np.ndarray:
-        if pd.isna(rel_path):
-            raise ValueError(f"Target path is NaN")
+        full_path, full_path_str = self._resolve_path(rel_path)
 
-        rel_path = str(rel_path)
-
-        if self.data_root:
-            full_path = self.data_root / rel_path
-        else:
-            full_path = Path(rel_path)
-
-        if not full_path.exists():
-            raise FileNotFoundError(f"Target file not found: {full_path}")
-
+        if self._enable_cache and self._target_cache is not None:
+            cached = self._target_cache.get(full_path_str)
+            if cached is not None:
+                return cached
+        
+        suffix = full_path.suffix.lower()
         try:
             if self.label_type == 'mask':
-                if full_path.suffix.lower() in [".tif", ".tiff"]:
-                    try:
-                        mask = tifffile.imread(str(full_path))
-                    except Exception as e:
-                        raise IOError(f"tifffile 无法加载mask: {full_path}, 错误: {e}")
+                if suffix in [".tif", ".tiff"]:
+                    mask = tifffile.imread(full_path_str)
                 else:
-                    mask = cv2.imread(str(full_path), cv2.IMREAD_UNCHANGED)
+                    mask = cv2.imread(full_path_str, cv2.IMREAD_UNCHANGED)
                     if mask is None:
                         raise IOError(f"cv2.imread 无法加载mask: {full_path}")
-
                 if len(mask.shape) == 3:
                     mask = mask[:, :, 0]
-
-                return mask.astype(np.uint16)
-
+                result = mask.astype(np.uint16)
             else:  
-                labels = np.load(str(full_path))
-
+                labels = np.load(full_path_str)
                 if len(labels.shape) == 3 and labels.shape[0] == 3:
-                    # 格式: [cell_prob, flow_y, flow_x]
-                    return labels.astype(np.float32)
+                    result = labels.astype(np.float32)
                 else:
                     raise ValueError(f"不支持的流场标签格式: {labels.shape}")
+            
+            if self._enable_cache and self._target_cache is not None:
+                self._target_cache.put(full_path_str, result)
+            
+            return result
 
         except Exception as e:
             logger.error(f"标签加载失败: {full_path}, 错误: {e}")
@@ -194,30 +337,24 @@ class CSVDataset(Dataset):
             epoch: int = 0,
             idx: int = 0,
     ) -> Tuple[np.ndarray, np.ndarray]:
-        target_size = self.transform_config.get("target_size", (256, 256))
-        if isinstance(target_size, int):
-            target_size = (target_size, target_size)
-        
-        if target_size is None:
+        if self._target_size is None:
             return image, label
 
-        enable_augmentation = self.transform_config.get("enable_augmentation", True)
+        if not self._enable_augmentation:
+            return image, label
 
-        if enable_augmentation:
-            if self.is_training:
-                scale_range = self.transform_config.get("scale_range", 1.0)
-                do_flip = self.transform_config.get("do_flip", True)
-                rotate = self.transform_config.get("rotate", True)
-                rescale = self.transform_config.get("rescale", None)
-                invert = self.transform_config.get("invert", False)
-            else:
-                scale_range = 0.0  
-                do_flip = False    
-                rotate = False
-                rescale = None
-                invert = False
+        if self.is_training:
+            scale_range = self.transform_config.get("scale_range", 1.0)
+            do_flip = self.transform_config.get("do_flip", True)
+            rotate = self.transform_config.get("rotate", True)
+            rescale = self.transform_config.get("rescale", None)
+            invert = self.transform_config.get("invert", False)
         else:
-            return image, label
+            scale_range = 0.0  
+            do_flip = False    
+            rotate = False
+            rescale = None
+            invert = False
 
         if len(image.shape) == 3:
             image_transposed = np.transpose(image, (2, 0, 1))
@@ -238,7 +375,7 @@ class CSVDataset(Dataset):
             X=[image_transposed],
             Y=[label_transposed],
             scale_range=scale_range,
-            xy=target_size,
+            xy=self._target_size,
             do_flip=do_flip,
             rotate=rotate,
             rescale=rescale,
@@ -268,89 +405,114 @@ class CSVDataset(Dataset):
         return len(self.df) * self.repeat
 
     def __getitem__(self, idx: int) -> Dict[str, Any]:
-
         actual_idx = idx % len(self.df)
-        row = self.df.iloc[actual_idx]
-
-        image_rel_path = str(row[self.image_key]) if not pd.isna(row[self.image_key]) else ""
-        target_rel_path = str(row[self.target_key]) if not pd.isna(row[self.target_key]) else ""
-
+        image_rel_path = self._image_paths[actual_idx]
+        target_rel_path = self._target_paths[actual_idx]
+        
         if self.data_root:
-            image_path = str(self.data_root / image_rel_path) if image_rel_path else ""
-            label_path = str(self.data_root / target_rel_path) if target_rel_path else ""
+            data_root_str = str(self.data_root)
+            image_path = f"{data_root_str}/{image_rel_path}" if image_rel_path is not None and not pd.isna(image_rel_path) else ""
+            label_path = f"{data_root_str}/{target_rel_path}" if target_rel_path is not None and not pd.isna(target_rel_path) else ""
         else:
-            image_path = image_rel_path
-            label_path = target_rel_path
+            image_path = str(image_rel_path) if image_rel_path is not None and not pd.isna(image_rel_path) else ""
+            label_path = str(target_rel_path) if target_rel_path is not None and not pd.isna(target_rel_path) else ""
 
         mask_path = ""
-        if 'mask_path' in row and not pd.isna(row.get('mask_path')):
-            mask_rel_path = str(row['mask_path'])
-            if self.data_root:
-                mask_path = str(self.data_root / mask_rel_path) if mask_rel_path else ""
-            else:
-                mask_path = mask_rel_path
+        if self._mask_paths is not None:
+            mask_rel_path = self._mask_paths[actual_idx]
+            if mask_rel_path is not None and not pd.isna(mask_rel_path):
+                mask_path = f"{data_root_str}/{mask_rel_path}" if self.data_root else str(mask_rel_path)
 
-        flows_pred_path = ""
-        if label_path:
-            label_path_obj = Path(label_path)
-            path_parts = list(label_path_obj.parts)
-            for i, part in enumerate(path_parts):
-                if part == 'flows':
-                    path_parts[i] = 'flows_pred'
-                    break
-            flows_pred_path = str(Path(*path_parts))
+        flows_pred_path = label_path.replace('/flows/', '/flows_pred/', 1) if label_path and '/flows/' in label_path else ""
 
-        image = self._load_image(row[self.image_key])
-        image = image.astype(np.float32)
+        image = self._load_image(image_rel_path)
+        
+        if image.dtype != np.float32:
+            image = image.astype(np.float32, copy=False)
+        
         image = normalize_img(
             image,
-            normalize=self.preprocessing_config.get("normalize", True),
-            invert=self.preprocessing_config.get("invert", False),
+            normalize=self._normalize,
+            invert=self._invert_preprocessing,
             axis=-1,
         )
 
-        label = self._load_target(row[self.target_key])
-
-        epoch = self.current_epoch
-        image, label = self._apply_transforms(image, label, epoch, idx)
-
-        image = torch.from_numpy(image.copy()).permute(2, 0, 1)
+        label = self._load_target(target_rel_path)
+        image, label = self._apply_transforms(image, label, self.current_epoch, idx)
+        
+        if not image.flags['C_CONTIGUOUS']:
+            image = np.ascontiguousarray(image)
+        image = torch.from_numpy(image).permute(2, 0, 1)
 
         if len(label.shape) == 2:
-            label = torch.from_numpy(label.astype(np.int32)).unsqueeze(0)
+            if not label.flags['C_CONTIGUOUS']:
+                label = np.ascontiguousarray(label)
+            label = torch.from_numpy(label.astype(np.int32, copy=False)).unsqueeze(0)
         else:
+            if not label.flags['C_CONTIGUOUS']:
+                label = np.ascontiguousarray(label)
             label = torch.from_numpy(label)
-
-        metadata = {}
-        for key in ['cell_type', 'condition', 'source', 'split']:
-            if key in row:
-                metadata[key] = row[key]
-
-        sample_weight = float(row.get(self.weight_key, 1.0))
-        if pd.isna(sample_weight):
+        
+        if self._cached_metadata:
+            metadata = {key: self._cached_metadata[key][actual_idx] for key in self._cached_metadata}
+        else:
+            metadata = {}
+        
+        if self._sample_weights is not None:
+            sample_weight = float(self._sample_weights[actual_idx])
+        else:
             sample_weight = 1.0
 
         return {
             "image": image,
             "label": label,
-            "image_path": str(image_path),
-            "label_path": str(label_path),
-            "mask_path": str(mask_path),  # 硬编码的 mask_path，仅记录地址
-            "flows_pred_path": str(flows_pred_path),  # 硬编码的 flows_pred_path
-            "label_type": self.label_type,  
+            "image_path": image_path,
+            "label_path": label_path,
+            "mask_path": mask_path,                                      # 硬编码的 mask_path，仅记录地址，不加载图像
+            "flows_pred_path": flows_pred_path,                           # 硬编码的 flows_pred_path，仅记录地址，不加载图像
+            "label_type": self.label_type,
             "sample_weight": sample_weight,
             "metadata": metadata,
         }
 
     def get_weights(self) -> torch.Tensor:
-        if self.weight_key in self.df.columns:
-            weights = self.df[self.weight_key].fillna(1.0).values
-            weights = torch.tensor(weights, dtype=torch.double)
+        if self._sample_weights is not None:
+            weights = torch.from_numpy(self._sample_weights.astype(np.float64))
             if self.repeat > 1:
                 weights = weights.repeat(self.repeat)
         else:
             weights = torch.ones(len(self), dtype=torch.double)
         return weights
+    
+    def get_cache_stats(self) -> Dict[str, Any]:
+        """获取缓存统计信息"""
+        stats = {"cache_enabled": self._enable_cache}
+        if self._enable_cache:
+            if self._image_cache:
+                stats["image_cache"] = self._image_cache.stats()
+            if self._target_cache:
+                stats["target_cache"] = self._target_cache.stats()
+        return stats
+    
+    def log_cache_stats(self):
+        """打印缓存统计信息"""
+        if not self._enable_cache:
+            logger.info("缓存未启用")
+            return
+        
+        stats = self.get_cache_stats()
+        if "image_cache" in stats:
+            img_stats = stats["image_cache"]
+            logger.info(
+                f"图像缓存: size={img_stats['size']}, memory={img_stats['memory_mb']:.1f}MB, "
+                f"hit_rate={img_stats['hit_rate']:.2%} (hits={img_stats['hits']}, misses={img_stats['misses']})"
+            )
+        if "target_cache" in stats:
+            tgt_stats = stats["target_cache"]
+            logger.info(
+                f"标签缓存: size={tgt_stats['size']}, memory={tgt_stats['memory_mb']:.1f}MB, "
+                f"hit_rate={tgt_stats['hit_rate']:.2%} (hits={tgt_stats['hits']}, misses={tgt_stats['misses']})"
+            )
 
 
 def create_dataset(
@@ -366,8 +528,13 @@ def create_dataset(
         is_training: bool = True,
         seed: Optional[int] = None,
         repeat: int = 1,
+        enable_cache: bool = True,
+        cache_maxsize: int = 1000,
+        cache_memory_mb: float = 2048.0,
         **kwargs
 ) -> CSVDataset:
+    """创建CSV数据集
+    """
     csv_path = Path(csv_path)
     if not csv_path.exists():
         raise FileNotFoundError(f"CSV file not found: {csv_path}")
@@ -407,6 +574,9 @@ def create_dataset(
         is_training=is_training,
         seed=seed,
         repeat=repeat,
+        enable_cache=enable_cache,
+        cache_maxsize=cache_maxsize,
+        cache_memory_mb=cache_memory_mb,
         **kwargs
     )
 
@@ -430,8 +600,40 @@ def create_dataloader(
         is_training: bool = True,
         seed: Optional[int] = None,
         repeat: int = 1,
+        prefetch_factor: Optional[int] = None,
+        persistent_workers: bool = False,
+        enable_cache: bool = True,
+        cache_maxsize: int = 1000,
+        cache_memory_mb: float = 2048.0,
         **kwargs
 ) -> DataLoader:
+    """创建高性能 DataLoader
+    
+    性能优化参数：
+        prefetch_factor: 每个 worker 预取的批次数
+                        - 默认 None 时使用 PyTorch 默认值 2
+                        - 建议值：2-4（隐藏I/O延迟），高延迟存储可设为4-8
+        persistent_workers: 是否保持 worker 进程存活
+                           - 训练时建议 True（避免重复创建进程开销）
+                           - 推理时可以 False
+        enable_cache: 是否启用LRU图像缓存（默认True）
+                     - repeat>1时强烈建议启用
+                     - 可显著减少重复IO
+        cache_maxsize: 缓存最大条目数（默认1000）
+        cache_memory_mb: 缓存最大内存MB（默认2048）
+    
+    性能建议：
+        1. num_workers: 建议 4-8，不超过CPU核心数
+        2. prefetch_factor: 训练时2-4，大图像可设为4-8
+        3. persistent_workers: 训练时True，推理时False
+        4. enable_cache: repeat>1时必须启用
+        5. pin_memory: 已自动启用（GPU训练加速）
+    """
+    if is_training and prefetch_factor is None and num_workers > 0:
+        prefetch_factor = 2  # 训练时默认预取2个batch
+    if is_training and num_workers > 0:
+        persistent_workers = True  # 训练时默认保持worker存活
+    
     ds_primary = create_dataset(
         csv_path=primary_csv_path,
         split=split,
@@ -445,6 +647,9 @@ def create_dataloader(
         is_training=is_training,
         seed=seed,
         repeat=repeat,
+        enable_cache=enable_cache,
+        cache_maxsize=cache_maxsize,
+        cache_memory_mb=cache_memory_mb,
         **kwargs
     )
 
@@ -460,7 +665,9 @@ def create_dataloader(
                 shuffle=False,
                 num_workers=num_workers,
                 pin_memory=True,
-                worker_init_fn=worker_init_fn
+                worker_init_fn=worker_init_fn,
+                prefetch_factor=prefetch_factor if num_workers > 0 else None,
+                persistent_workers=persistent_workers and num_workers > 0
             )
 
     if secondary_csv_path is None:
@@ -470,7 +677,9 @@ def create_dataloader(
             shuffle=True if is_training else False,
             num_workers=num_workers,
             pin_memory=True,
-            worker_init_fn=worker_init_fn
+            worker_init_fn=worker_init_fn,
+            prefetch_factor=prefetch_factor if num_workers > 0 else None,
+            persistent_workers=persistent_workers and num_workers > 0
         )
 
     secondary_split_to_use = secondary_split if secondary_split is not None else split
@@ -488,6 +697,9 @@ def create_dataloader(
         is_training=is_training,
         seed=seed,
         repeat=repeat,
+        enable_cache=enable_cache,
+        cache_maxsize=cache_maxsize,
+        cache_memory_mb=cache_memory_mb,
         **kwargs
     )
 
@@ -512,5 +724,7 @@ def create_dataloader(
         sampler=sampler,
         num_workers=num_workers,
         pin_memory=True,
-        worker_init_fn=worker_init_fn
+        worker_init_fn=worker_init_fn,
+        prefetch_factor=prefetch_factor if num_workers > 0 else None,
+        persistent_workers=persistent_workers and num_workers > 0
     )

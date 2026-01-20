@@ -1,14 +1,4 @@
-# Unet模型配置文件
-# 
-# 使用说明：
-# 1. 修改 data 部分中的路径配置，支持相对路径和绝对路径
-# 2. 相对路径相对于项目根目录，绝对路径以 / 开头
-# 3. 训练时可通过命令行参数覆盖配置中的路径：
-#    python train_models.py --models unet
-# 4. 确保所有指定的目录存在，或程序会自动创建输出目录
 
-# 模型配置
-# 构建模型时需要的参数
 model:
   name: "UnetModel"
   n_channels: 3        
@@ -16,109 +6,155 @@ model:
   bilinear: false
   device: "cuda"
 
-# 数据路径配置
 data:
   type: "csv"
 
 csv:
 
-  csv_path: "/mnt/disk2/Dataset/csv_dataset/semseg_unet_v1.csv"
+  csv_path: "/mnt/disk2/Dataset/csv_dataset/unet_0120.csv"
 
   image_key: "image_path"      # CSV中图像路径的列名
-  target_key: "mask_path"      # CSV中标签路径的列名
-
+  target_key: "mask2_path"      # CSV中标签路径的列名
+  weight_key: "sample_weight"  # CSV中样本权重的列名（可选，如果不存在则使用统一权重）
   data_root: ""
   label_type: "mask"  # 可选值: "mask"（掩码）或 "flow_labels/flow"
-  imread_flag: -1  # cv2.IMREAD_GRAYSCALE=0, cv2.IMREAD_COLOR=1, cv2.IMREAD_UNCHANGED=-1
+  imread_flag: -1  
+  repeat: 1
 
+  # 筛选配置（可选，用于过滤CSV中的特定数据）
+  # filter_config:
+  #   cell_type: "cell4"           # 筛选特定细胞类型
+  #   source: ["finetune", "train"] # 筛选多个来源（支持列表）
+  #   condition: "control"          # 筛选特定条件
+
+# 只针对normalize_img
 preprocessing:
   normalize: true
-  invert: true
-  rescale: null
-  diameter: null
+  invert: false
 
-# 数据变换配置
+# 针对random_rotate_and_resize(augment)
 transform:
-  target_size: [256, 256]           # 目标图像大小
-  enable_augmentation: true         # 是否启用数据增强
-  scale_range: 1.0                  # 缩放范围
-  do_flip: true                     # 是否启用翻转
-  rotate: true                      # 是否启用旋转
+  target_size: [256, 256]
+  enable_augmentation: true
+  scale_range: 1.0
+  rescale: null
+  do_flip: true
+  rotate: true
+  invert: true
+  skip_file_check: true              # 跳过文件存在性检查，提升训练/推理速度（确保文件已存在）
+
+# 缓存配置（优化IO效率）
+cache:
+  enabled: true                      # 是否启用LRU图像缓存，repeat>1时强烈建议启用
+  maxsize: 1000                      # 缓存最大条目数
+  memory_mb: 2048                    # 缓存最大内存(MB)
 
 # 训练参数
 training:
-  learning_rate: 0.0001  # 降低学习率
-  weight_decay: 0.0001
-  epochs: 1
-  device: "cuda"
+  epochs: 150
+  batch_size: 8
+  accumulation_steps: 2  
+  
+  # 混合精度训练（二选一，bfloat16优先）
+  use_bfloat16: true                 # bfloat16混合精度，数值稳定，推荐使用
+  use_amp: false                     # fp16混合精度（需要GradScaler），与bfloat16互斥
+  
+  # 梯度优化
+  max_grad_norm: null                # 梯度裁剪，建议值：1.0-5.0，有助于稳定训练
+  
+  # torch.compile加速（PyTorch 2.0+）
+  use_compile: false                 # 是否启用torch.compile加速，首次编译较慢
+  compile_mode: "reduce-overhead"    # 编译模式: "default", "reduce-overhead", "max-autotune"
+  
+  # EMA配置（提升模型泛化能力，验证时使用EMA模型通常能获得1-2%的精度提升）
+  ema:
+    enabled: false                   # 是否启用EMA
+    decay: 0.999                     # 衰减率，推荐0.999-0.9999
+    warmup_steps: 100                # warmup步数，在此期间decay线性增加
+    update_after_step: 0             # 在此步数后开始EMA更新
+  
+  # DataLoader 性能优化参数
+  num_workers: 4                     # 数据加载工作进程数，建议4-8，不超过CPU核心数
+  prefetch_factor: 2                 # 每个worker预取的批次数，建议值：2-4
+  persistent_workers: true           # 是否保持worker进程存活，训练时建议True
+  
+  # LoRA微调配置（可选）
+  lora:
+    enabled: false                    # 是否启用LoRA微调
+    r: 16                            # LoRA rank，控制适配器的大小（推荐4-16）
+    lora_alpha: 32                   # LoRA alpha，控制缩放因子（通常设为r的2倍）
+    target_modules:                  # 目标模块列表
+      - "qkv"
+      - "attn.proj"
+      - 'lin1'
+      - 'lin2'
+    lora_dropout: 0.1                # LoRA dropout率
+    bias: "all"                      # bias处理: "none", "all", "lora_only"
+    modules_to_save: ["out"]
+  
   optimizer:
-    type: "adam"
-    lr: 0.0001  # 降低学习率
-    weight_decay: 0.0001
+    type: "adamw"
+    lr: 0.002  
+    weight_decay: 0.01
     betas: [0.9, 0.999]
 
-  use_bfloat16: true
-  batch_size: 8
-  accumulation_steps: 2              
-  max_grad_norm: 2.0  # 梯度裁剪的最大范数，null表示不启用
-                       # 建议值：1.0-5.0，有助于稳定训练
-
 lr_scheduler:
-  type: "plateau"
-  enabled: true
+  enabled: true  
+  type: "cosine"  
   config:
-    mode: "min"
-    factor: 0.1
-    patience: 5
-    threshold: 5e-3
-    min_lr: 0.000001
+    T_max: 150              # 余弦退火周期数，设置为总训练epoch数
+    eta_min: 0              # 最小学习率
 
 # 验证配置
 validation:
-  frequency: 1  # 验证频率，每N个epoch验证一次
-  validate_train: false  # 是否对训练集进行验证（默认关闭，节省时间）
-  validate_val: true    # 是否对验证集进行验证（默认开启）
+  frequency: 1  
+  validate_train: false  
+  validate_val: true
 
 # 早停配置
 early_stopping:
-  enabled: true  # 是否启用早停机制
-  patience: 20   # 耐心值，连续N个epoch没有改善则停止训练
-  min_delta: 0.001  # 最小改善阈值，只有改善超过此值才认为是有效改善
-  monitor: "loss"  # 监控的指标名称（如 "loss", "val_loss"）
-  mode: "min"      # 监控模式："min"表示越小越好，"max"表示越大越好
+  enabled: true  
+  patience: 10   
+  min_delta: 0.0005  
+  monitor: "loss" 
+  mode: "min"     
 
+seed: null 
 
 # 检查点配置
 checkpoint:
   enabled: true
-  save_dir: "/mnt/disk2/Dataset/checkpoint/unet_v1.0" 
-  save_frequency: 10  # 每N个epoch保存一次checkpoint
-  save_best: true  # 是否保存最佳模型 
-  max_checkpoints: 5  # 最多保存多少个检查点（不包括best_model.pth）
-  iou_threshold: 0.5  # 用于计算pq的IoU阈值
+  save_dir: "/mnt/disk2/Dataset/checkpoint/unet/szbl" 
+  save_frequency: 10  
+  save_best: true  
+  max_checkpoints: 20
+  iou_threshold: 0.5  
 
   monitor: "loss"   
   monitor_mode: "min" 
 
   # 检查点加载配置（用于恢复训练或微调）
   load_checkpoint:
-    enabled: false             # 是否启用检查点加载
-    path: "/mnt/disk2/Dataset/checkpoint/v3.0/best_model.pth"  # 检查点文件路径
+    enabled: false              # 是否启用检查点加载
+    path: "/mnt/disk2/Dataset/checkpoint/lora/szbl-cell_all/best_model.pth"                    # lora
+    # path: "/mnt/disk2/Dataset/checkpoint/decoder/cell4-v1.0/best_model.pth"                   # decoder only
     load_model: true            # 是否加载模型权重（默认true）
                                 # - true: 加载checkpoint中的模型权重（恢复训练场景）
                                 # - false: 跳过模型权重加载，只加载优化器和lr_scheduler（微调场景，保留预训练权重）
     load_optimizer: true        # 是否加载优化器状态
     load_lr_scheduler: true     # 是否加载学习率调度器状态
 
+
 # Pipeline配置
 pipeline:
-  type: "unet" 
+  type: "w_unet"
   config:
-    weight_bce: 1.0
-    weight_dice: 1.0
-    normalize: true
-    mean: [0.485, 0.456, 0.406]
-    std: [0.229, 0.224, 0.225]
+    diameter: 30.0
+    flow_threshold: 0.4
+    cellprob_threshold: 0.0
+    normalize: true             # prepare data时候的norm，目前无用
+    min_size: 15
+    stitch_threshold: 0.0
 
 # 可视化配置（可选）
 visualization:
@@ -127,18 +163,32 @@ visualization:
   log_frequency: 1
   log_images: true
   log_metrics: true
-  max_images: 8
+  max_images: 8                      
+  train_visual_images: 4             
+  val_visual_images: 4               
+  test_visual_images: 4              
 
 # WandB配置（当启用可视化时使用）
 wandb:
-  project: "semseg-unet"
-  name: "cellpose_experiment_1218"
+  enabled: true                      # 是否启用WandB日志记录（独立于可视化）
+  project: "cellinsight_unet"
+  name: "unet"
   entity: "crxc"
   tags: ["unet"]
 
 inference:
-  output_dir: "/mnt/disk2/Dataset/pred_dataset/v_3.0/fine_tune_dataset"  # 推理结果输出目录
-  datasets: # 指定要对哪些数据集进行推理
-    train: false  # 对训练集进行推理
-    val: false    # 对验证集进行推理
-    test: false   # 对测试集进行推理
+  output_dir: "/mnt/disk2/Dataset/pred_dataset/lora/cell_all"
+  datasets:
+    train: false
+    val: false
+    test: false
+  # 级联ensemble配置：数据先经过model1，model1的输出再经过cellpose
+  ensemble:
+    enabled: false
+    model1_type: "unet"            # 前置模型类型，通过工厂函数创建（如unet、deeplab等）
+    model1_path: ""                # 前置模型权重路径
+    model1_config:                 # 前置模型配置（可选，会覆盖默认配置）
+      n_channels: 1
+      n_classes: 1
+    model1_weight: 0.3             # model1概率图的融合权重
+    model2_weight: 0.7             # cellpose概率图的融合权重

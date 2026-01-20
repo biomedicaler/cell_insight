@@ -57,28 +57,55 @@ transform:
   do_flip: true
   rotate: true
   invert: false
+  skip_file_check: true              # 跳过文件存在性检查，提升训练/推理速度（确保文件已存在）
+
+# 缓存配置（优化IO效率）
+cache:
+  enabled: true                      # 是否启用LRU图像缓存，repeat>1时强烈建议启用
+  maxsize: 1000                      # 缓存最大条目数
+  memory_mb: 2048                    # 缓存最大内存(MB)
 
 # 训练参数
 training:
   epochs: 150
-  use_bfloat16: true
   batch_size: 1
   accumulation_steps: 8  
   
-  max_grad_norm: null   # 建议值：1.0-5.0，有助于稳定训练
+  # 混合精度训练（二选一，bfloat16优先）
+  use_bfloat16: true                 # bfloat16混合精度，数值稳定，推荐使用
+  use_amp: false                     # fp16混合精度（需要GradScaler），与bfloat16互斥
+  
+  # 梯度优化
+  max_grad_norm: null                # 梯度裁剪，建议值：1.0-5.0，有助于稳定训练
+  
+  # torch.compile加速（PyTorch 2.0+）
+  use_compile: false                 # 是否启用torch.compile加速，首次编译较慢
+  compile_mode: "reduce-overhead"    # 编译模式: "default", "reduce-overhead", "max-autotune"
+  
+  # EMA配置（提升模型泛化能力，验证时使用EMA模型通常能获得1-2%的精度提升）
+  ema:
+    enabled: false                   # 是否启用EMA
+    decay: 0.999                     # 衰减率，推荐0.999-0.9999
+    warmup_steps: 100                # warmup步数，在此期间decay线性增加
+    update_after_step: 0             # 在此步数后开始EMA更新
+  
+  # DataLoader 性能优化参数
+  num_workers: 4                     # 数据加载工作进程数，建议4-8，不超过CPU核心数
+  prefetch_factor: 2                 # 每个worker预取的批次数，建议值：2-4
+  persistent_workers: true           # 是否保持worker进程存活，训练时建议True
   
   # LoRA微调配置（可选）
   lora:
-    enabled: true          # 是否启用LoRA微调，设置为true启用
-    r: 16                   # LoRA rank，控制适配器的大小（推荐4-16）
-    lora_alpha: 32         # LoRA alpha，控制缩放因子（通常设为r的2倍）
-    target_modules:        # 目标模块列表（可选，不指定会自动检测qkv、out等）
+    enabled: true                    # 是否启用LoRA微调
+    r: 16                            # LoRA rank，控制适配器的大小（推荐4-16）
+    lora_alpha: 32                   # LoRA alpha，控制缩放因子（通常设为r的2倍）
+    target_modules:                  # 目标模块列表
       - "qkv"
       - "attn.proj"
       - 'lin1'
       - 'lin2'
-    lora_dropout: 0.1      # LoRA dropout率
-    bias: "all"           # bias处理方式: "none"（不训练bias）, "all"（训练所有bias）, "lora_only"（只训练LoRA相关bias）
+    lora_dropout: 0.1                # LoRA dropout率
+    bias: "all"                      # bias处理: "none", "all", "lora_only"
     modules_to_save: ["out"]
   
   optimizer:
@@ -139,13 +166,6 @@ loss:
   cell_prob_weight: 1.0
   flow_weight: 0.5
 
-# 后处理配置(已废弃，所有参数已迁移到 pipeline.config)
-# postprocessing:
-#   flow_threshold: 0.4
-#   cellprob_threshold: 0.0
-#   min_size: 15
-#   stitch_threshold: 0.0
-
 # Pipeline配置
 pipeline:
   type: "wandb_cellpose" # 可选: "cellpose" 或 "wandb_cellpose" 或 "w_cellpose"
@@ -164,20 +184,32 @@ visualization:
   log_frequency: 1
   log_images: true
   log_metrics: true
-  max_images: 8
+  max_images: 8                      # 每次可视化的最大图片数
+  train_visual_images: 4             # 训练集可视化样本数
+  val_visual_images: 4               # 验证集可视化样本数
+  test_visual_images: 4              # 测试集可视化样本数
 
 # WandB配置（当启用可视化时使用）
 wandb:
+  enabled: true                      # 是否启用WandB日志记录（独立于可视化）
   project: "cellinsight_specialist"
   name: "lora-cell"
   entity: "crxc"
   tags: ["cellpose"]
 
 inference:
-  output_dir: "/mnt/disk2/Dataset/pred_dataset/lora/cell_all"  # 推理结果输出目录
-  datasets: # 指定要对哪些数据集进行推理
-    train: true  # 对训练集进行推理
-    val: true    # 对验证集进行推理
-    test: true   # 对测试集进行推理
+  output_dir: "/mnt/disk2/Dataset/pred_dataset/lora/cell_all"
+  datasets:
+    train: true
+    val: true
+    test: true
+  # 级联ensemble配置：数据先经过model1，model1的输出再经过cellpose
   ensemble:
     enabled: false
+    model1_type: "unet"            # 前置模型类型，通过工厂函数创建（如unet、deeplab等）
+    model1_path: ""                # 前置模型权重路径
+    model1_config:                 # 前置模型配置（可选，会覆盖默认配置）
+      n_channels: 1
+      n_classes: 1
+    model1_weight: 0.3             # model1概率图的融合权重
+    model2_weight: 0.7             # cellpose概率图的融合权重

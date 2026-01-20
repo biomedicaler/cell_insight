@@ -7,14 +7,67 @@ import torch
 import numpy as np
 import wandb
 import time
-from typing import Dict, Any, Optional, List, Union
+from typing import Dict, Any, Optional, List, Union, Tuple
 import logging
 import matplotlib.pyplot as plt
+from torch.utils.data import ConcatDataset
 
 from src.visualization.visualization import _generate_sample_visualizations
 from .instance_visualization_pipeline import InstanceVisualizationPipeline
 
 logger = logging.getLogger(__name__)
+
+
+class VisualizationSampleCache:
+    """可视化样本缓存，避免每次可视化都重新从dataloader抽取数据"""
+    
+    def __init__(self, max_samples_per_split: int = 8):
+        self.max_samples = max_samples_per_split
+        self._cache: Dict[str, Dict[str, Any]] = {}  # {split_name: {indices, epoch}}
+        self._sample_indices: Dict[str, List[int]] = {}  # 缓存的样本索引
+    
+    def get_or_create_indices(
+        self, 
+        split_name: str, 
+        dataset_size: int, 
+        num_samples: int,
+        epoch: int,
+        seed: Optional[int] = None
+    ) -> List[int]:
+        """获取或创建可视化样本索引
+        
+        每个epoch使用不同的随机索引，但在同一epoch内保持一致
+        """
+        cache_key = split_name
+        
+        # 检查缓存是否有效
+        if cache_key in self._cache:
+            cached = self._cache[cache_key]
+            if cached.get("epoch") == epoch:
+                return cached["indices"]
+        
+        # 生成新的随机索引
+        if seed is not None:
+            combined_seed = hash((seed, epoch, split_name)) % (2**32)
+            rng = np.random.RandomState(combined_seed)
+        else:
+            rng = np.random.RandomState()
+        
+        num_samples = min(num_samples, dataset_size, self.max_samples)
+        if dataset_size > 0:
+            indices = rng.choice(dataset_size, size=num_samples, replace=False).tolist()
+        else:
+            indices = []
+        
+        # 更新缓存
+        self._cache[cache_key] = {"indices": indices, "epoch": epoch}
+        
+        return indices
+    
+    def clear(self):
+        """清空缓存"""
+        self._cache.clear()
+        self._sample_indices.clear()
 
 
 class InstanceWandBPipeline(InstanceVisualizationPipeline):
@@ -55,10 +108,176 @@ class InstanceWandBPipeline(InstanceVisualizationPipeline):
         self.inference_start_time = None
         self.inference_end_time = None
         self.inference_times = {}  # 存储每个数据集的推理时间
+        
+        # 可视化样本缓存（优化：避免每次遍历整个dataloader）
+        max_vis_samples = max(self.train_visual_images, self.val_visual_images, self.test_visual_images)
+        self._vis_cache = VisualizationSampleCache(max_samples_per_split=max_vis_samples)
+        
+        # 缓存的dataloader引用（避免重复创建）
+        self._cached_loaders: Dict[str, Any] = {}
 
     def _init_visualization(self):
         """初始化可视化工具"""
         pass
+    
+    def _get_cached_loader(self, split_name: str):
+        """获取缓存的dataloader，避免重复创建"""
+        if split_name not in self._cached_loaders:
+            if split_name == "train":
+                self._cached_loaders[split_name] = self.data_manager.create_train_loader()
+            elif split_name == "val":
+                self._cached_loaders[split_name] = self.data_manager.create_val_loader()
+            elif split_name == "test":
+                self._cached_loaders[split_name] = self.data_manager.create_test_loader()
+        return self._cached_loaders.get(split_name)
+    
+    def _get_dataset_from_loader(self, dataloader) -> Optional[Any]:
+        """从dataloader获取底层dataset"""
+        if dataloader is None:
+            return None
+        if hasattr(dataloader, 'dataset'):
+            return dataloader.dataset
+        return None
+    
+    def _extract_visualization_samples_fast(
+        self, 
+        split_name: str, 
+        max_images: int
+    ) -> Tuple[List[np.ndarray], List[Optional[np.ndarray]], List[Optional[np.ndarray]]]:
+        """高效抽取可视化样本（直接索引访问，避免遍历dataloader）
+        
+        Args:
+            split_name: 数据集分割名称 ("train", "val", "test")
+            max_images: 最大可视化图片数量
+            
+        Returns:
+            tuple: (images, masks, predictions)
+        """
+        images = []
+        masks = []
+        predictions = []
+        
+        # 获取dataloader和dataset
+        dataloader = self._get_cached_loader(split_name)
+        if dataloader is None:
+            logger.warning(f"{split_name}数据加载器不存在")
+            return images, masks, predictions
+        
+        dataset = self._get_dataset_from_loader(dataloader)
+        if dataset is None:
+            logger.warning(f"无法获取{split_name}的dataset")
+            return images, masks, predictions
+        
+        # 处理ConcatDataset
+        if isinstance(dataset, ConcatDataset):
+            dataset_size = len(dataset)
+        else:
+            dataset_size = len(dataset)
+        
+        if dataset_size == 0:
+            logger.warning(f"{split_name}数据集为空")
+            return images, masks, predictions
+        
+        # 获取随机样本索引（使用缓存）
+        seed = self.config.get("seed")
+        indices = self._vis_cache.get_or_create_indices(
+            split_name=split_name,
+            dataset_size=dataset_size,
+            num_samples=max_images,
+            epoch=self.epoch,
+            seed=seed
+        )
+        
+        if not indices:
+            return images, masks, predictions
+        
+        self.model.eval()
+        
+        with torch.no_grad():
+            # 直接索引访问样本（核心优化：O(1)而非O(n)）
+            batch_samples = []
+            for idx in indices:
+                try:
+                    sample = dataset[idx]
+                    batch_samples.append(sample)
+                except Exception as e:
+                    logger.warning(f"获取样本{idx}失败: {e}")
+                    continue
+            
+            if not batch_samples:
+                return images, masks, predictions
+            
+            # 将样本组装成batch
+            try:
+                batch = self._collate_samples(batch_samples)
+            except Exception as e:
+                logger.warning(f"组装batch失败: {e}")
+                return images, masks, predictions
+            
+            # 准备数据并推理
+            processed_data = self.prepare_data(batch)
+            inputs = processed_data["input"].to(self.device)
+            targets = processed_data["targets"]
+            
+            # 确定混合精度类型
+            amp_enabled = getattr(self, 'use_bfloat16', False) or getattr(self, 'use_amp', False)
+            amp_dtype = torch.bfloat16 if getattr(self, 'use_bfloat16', False) else torch.float16
+            
+            with torch.amp.autocast(device_type=self.device.type, enabled=amp_enabled, dtype=amp_dtype):
+                predictions_raw = self.model(inputs)
+            
+            # 后处理
+            postprocessed = self.postprocess_predictions(predictions_raw)
+            
+            # 提取可视化数据
+            num_samples = min(max_images, inputs.shape[0])
+            for j in range(num_samples):
+                # 输入图像
+                img = inputs[j].cpu().numpy()
+                if img.ndim == 3 and img.shape[0] in [1, 3]:
+                    img = img[0]
+                images.append(img)
+                
+                # 真实标签
+                if isinstance(targets, dict) and "mask" in targets:
+                    mask = targets["mask"][j].cpu().numpy()
+                    if mask.ndim == 3 and mask.shape[0] == 1:
+                        mask = mask[0]
+                    masks.append(mask)
+                else:
+                    masks.append(None)
+                
+                # 预测结果
+                if "pred_masks" in postprocessed:
+                    pred = postprocessed["pred_masks"][j]
+                    if pred.ndim == 3 and pred.shape[0] == 1:
+                        pred = pred[0]
+                    predictions.append(pred)
+                else:
+                    predictions.append(None)
+        
+        return images, masks, predictions
+    
+    def _collate_samples(self, samples: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """将多个样本组装成batch"""
+        if not samples:
+            return {}
+        
+        batch = {}
+        keys = samples[0].keys()
+        
+        for key in keys:
+            values = [s[key] for s in samples]
+            if isinstance(values[0], torch.Tensor):
+                batch[key] = torch.stack(values)
+            elif isinstance(values[0], np.ndarray):
+                batch[key] = np.stack(values)
+            elif isinstance(values[0], (int, float)):
+                batch[key] = values
+            else:
+                batch[key] = values
+        
+        return batch
 
     def _init_wandb(self, mode: str = "train"):
         """初始化wandb（独立于可视化）

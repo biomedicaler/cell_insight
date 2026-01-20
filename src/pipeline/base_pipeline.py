@@ -14,6 +14,7 @@ from pathlib import Path
 from ..training.lr_scheduler import create_lr_scheduler
 from ..training.checkpoint_manager import CheckpointManager
 from ..training.lora_utils import get_lora_config, apply_lora_to_model, is_peft_model
+from ..training.ema import EMA, get_ema_config, create_ema
 from ..dataloader.data_manager_factory import DataManagerFactory
 from optuna.exceptions import TrialPruned
 
@@ -53,36 +54,54 @@ class BasePipeline(ABC):
         )
 
         self.training_config = config.get("training", {})
+        
         self.use_bfloat16 = self.training_config.get("use_bfloat16", False)
-        # bfloat16 不需要 GradScaler，因为其数值范围更大，不容易溢出
+        self.use_amp = self.training_config.get("use_amp", False)  # fp16 with GradScaler
+        
+        if self.use_bfloat16 and self.use_amp:
+            self.use_amp = False
+        
+        if self.use_amp and torch.cuda.is_available():
+            self.grad_scaler = torch.amp.GradScaler('cuda')
+        else:
+            self.grad_scaler = None
+            
         self.accumulation_steps = self.training_config.get("accumulation_steps", 1)
         self.max_grad_norm = self.training_config.get("max_grad_norm", None)
+        
+        self.use_compile = self.training_config.get("use_compile", False)
+        self.compile_mode = self.training_config.get("compile_mode", "reduce-overhead")  # "default", "reduce-overhead", "max-autotune"
+        self.ema_config = get_ema_config(self.training_config)
+        self.ema = None  # 在setup_model后初始化
 
-        # 创建logger，使用具体的子类名
         self.logger = logging.getLogger(
             self.__class__.__module__ + "." + self.__class__.__name__
         )
 
         if self.use_bfloat16:
             self.logger.info("已启用 bfloat16 混合精度训练")
+        elif self.use_amp:
+            self.logger.info("已启用 fp16 AMP 混合精度训练（带GradScaler）")
         if self.accumulation_steps > 1:
             self.logger.info(f"已启用梯度累积: 每 {self.accumulation_steps} 步更新一次参数")
         if self.max_grad_norm:
             self.logger.info(f"已启用梯度裁剪: max_norm={self.max_grad_norm}")
+        if self.use_compile:
+            self.logger.info(f"已启用 torch.compile 加速: mode={self.compile_mode}")
+        if self.ema_config:
+            self.logger.info(f"已启用 EMA: decay={self.ema_config.get('decay', 0.999)}")
 
         # 设置全局随机种子（如果配置中指定了）
         self._set_global_seed()
 
         # 回调配置（简化版）
-        self.step_callback_frequency = 10  
+        self.step_callback_frequency = 100  
         self.epoch_callback_frequency = 1  
 
-        # 全局步数计数器
         self.global_step = 0
         self.epoch = 0
         self.start_epoch = 0  
 
-        # 推理配置
         self.inference_config = self.config.get("inference", {})
         self.inference_output_dir = self.inference_config.get(
             "output_dir", "inference_results"
@@ -90,21 +109,17 @@ class BasePipeline(ABC):
         self.inference_datasets = self.inference_config.get(
             "datasets", {"train": True, "val": True, "test": True}
         )
-        # Ensemble配置
+
         ensemble_config = self.inference_config.get("ensemble", {})
         self.ensemble_enabled = ensemble_config.get("enabled", False)
-        self.model_ensemble = None  # 用于存储复制的模型
+        self.ensemble_config = ensemble_config
+        self.model1 = None
+        self.model1_weight = ensemble_config.get("model1_weight", 0.3)
+        self.model2_weight = ensemble_config.get("model2_weight", 0.7)
 
-        # 初始化数据管理器
         self._init_data_manager()
-
-        # 初始化学习率调度器
         self._init_lr_scheduler()
-
-        # 初始化检查点管理器
         self._init_checkpoint_manager()
-
-        # 检查是否需要加载检查点
         self._load_checkpoint_from_config()
 
     def _set_global_seed(self):
@@ -126,6 +141,10 @@ class BasePipeline(ABC):
             self.logger.info(f"全局随机种子已设置: {seed}")
             self.logger.info("已启用确定性模式以确保可复现性")
         else:
+            # 未设置种子时，启用cudnn.benchmark加速（输入尺寸固定时效果最好）
+            if torch.cuda.is_available():
+                torch.backends.cudnn.benchmark = True
+                self.logger.info("已启用cudnn.benchmark加速模式")
             self.logger.info("未设置随机种子，使用默认随机行为")
 
     def _init_data_manager(self):
@@ -137,7 +156,6 @@ class BasePipeline(ABC):
 
         manager_type = data_config.get("type", "image")
         try:
-            # 传递完整配置而不是只传递data部分
             self.data_manager = DataManagerFactory.create_manager(
                 manager_type, self.config
             )
@@ -211,7 +229,6 @@ class BasePipeline(ABC):
         load_model_weights = load_config.get("load_model", True)
 
         try:
-            # 加载检查点
             checkpoint_data = self.load_checkpoint(
                 filepath=checkpoint_path,
                 load_optimizer=load_config.get("load_optimizer", True),
@@ -219,7 +236,6 @@ class BasePipeline(ABC):
                 load_model=load_model_weights,
             )
 
-            # 记录加载信息
             epoch = checkpoint_data.get("epoch", 0)
             metrics = checkpoint_data.get("metrics", {})
             self.logger.info(f"检查点加载成功: {checkpoint_path}")
@@ -231,7 +247,6 @@ class BasePipeline(ABC):
             if metrics:
                 self.logger.info(f"训练指标: {metrics}")
             
-            # 保存起始epoch，用于恢复训练
             if isinstance(epoch, int):
                 self.start_epoch = epoch + 1  # 从下一个epoch开始训练
                 self.logger.info(f"将从epoch {self.start_epoch}继续训练")
@@ -239,12 +254,10 @@ class BasePipeline(ABC):
                 self.logger.warning(f"检查点中的epoch不是整数类型: {epoch}，将从epoch 0开始训练")
                 self.start_epoch = 0
 
-            # 清理待处理状态
             delattr(self, "_pending_checkpoint_load")
 
         except Exception as e:
             self.logger.error(f"❌ 检查点加载失败: {e}")
-            # 清理待处理状态，避免重复尝试
             delattr(self, "_pending_checkpoint_load")
 
     def set_optimizer(self, optimizer: torch.optim.Optimizer):
@@ -254,8 +267,6 @@ class BasePipeline(ABC):
             optimizer: 优化器实例
         """
         self.optimizer = optimizer
-
-        # 创建学习率调度器
         if hasattr(self, "lr_scheduler_config") and self.lr_scheduler_config:
             try:
                 self.logger.info(
@@ -307,6 +318,10 @@ class BasePipeline(ABC):
 
         if not self.checkpoint_manager.should_save(epoch, is_last_epoch=False):
             return None
+        if additional_info is None:
+            additional_info = {}
+        if self.ema is not None:
+            additional_info["ema_state"] = self.ema.state_dict()
 
         return self.checkpoint_manager.save_checkpoint(
             model=self.model,
@@ -466,34 +481,47 @@ class BasePipeline(ABC):
         """
         pass
 
-    def validate_epoch(self, val_loader) -> Dict[str, float]:
+    def validate_epoch(self, val_loader, use_ema: bool = True) -> Dict[str, float]:
         """验证一个epoch
         Args:
             val_loader: 验证数据加载器
+            use_ema: 是否使用EMA模型进行验证（默认True）
 
         Returns:
             Dict[str, float]:loss
         """
+        ema_applied = False
+        if use_ema and self.ema is not None:
+            self.ema.apply_shadow()
+            ema_applied = True
+        
         self.model.eval()
         total_loss = 0.0
         num_batches_val = 0
+        
+        amp_enabled = self.use_bfloat16 or self.use_amp
+        amp_dtype = torch.bfloat16 if self.use_bfloat16 else torch.float16
     
         with torch.no_grad():
             for batch in val_loader:
                 processed = self.prepare_data(batch)
-                inputs = processed["input"].to(self.device)
+                inputs = processed["input"]
                 targets = processed["targets"]
                 
-                with torch.amp.autocast(device_type=self.device.type, enabled=self.use_bfloat16, dtype=torch.bfloat16):
+                with torch.amp.autocast(device_type=self.device.type, enabled=amp_enabled, dtype=amp_dtype):
                     predictions = self.model(inputs)
                     loss = self.compute_loss(predictions, targets)
                 
                 total_loss += loss.item()
                 num_batches_val += 1
+        
+        if ema_applied:
+            self.ema.restore()
+        
         avg_loss = total_loss / num_batches_val if num_batches_val > 0 else 0.0
         return {"loss": avg_loss}
 
-    # 回调方法（子类可以重写）
+
     def on_step_callback(
         self, step: int, batch_data: Dict[str, Any], results: Dict[str, float]
     ):
@@ -629,16 +657,14 @@ class BasePipeline(ABC):
                 - loss: float - 当前步的损失值
                 - predictions: Dict[str, Any] 
         """
-        # 准备数据
         processed_data = self.prepare_data(batch_data)
+        
+        amp_enabled = self.use_bfloat16 or self.use_amp
+        amp_dtype = torch.bfloat16 if self.use_bfloat16 else torch.float16
 
-        with torch.amp.autocast(device_type=self.device.type, enabled=self.use_bfloat16, dtype=torch.bfloat16):
-            # 前向传播
+        with torch.amp.autocast(device_type=self.device.type, enabled=amp_enabled, dtype=amp_dtype):
             predictions = self.model(processed_data["input"])
-            # 计算损失
             loss = self.compute_loss(predictions, processed_data["targets"])
-
-        # results = self.postprocess_predictions(predictions)
 
         return {"loss_tensor": loss, "predictions": predictions}
 
@@ -668,18 +694,14 @@ class BasePipeline(ABC):
         if self.data_manager is None:
             raise ValueError("数据管理器未初始化")
 
-        # 获取数据加载器
         train_loader, val_loader, test_loader = self.get_data_loaders()
         self.data_manager.set_training_mode(True)
-        # 训练配置
         epochs = self.training_config.get("epochs", 100)
         validation_config = config.get("validation", {})
         validation_frequency = validation_config.get("frequency", 1)
-        # 验证配置
-        validate_train = validation_config.get("validate_train", False) # 默认关闭训练集验证！
+        validate_train = validation_config.get("validate_train", False) 
         validate_val = validation_config.get("validate_val", True)
 
-        # 早停配置
         early_stopping_config = config.get("early_stopping", {})
         use_early_stopping = early_stopping_config.get("enabled", True)  # 默认关闭早停
         patience = early_stopping_config.get("patience", 20)
@@ -687,23 +709,17 @@ class BasePipeline(ABC):
         monitor_metric = early_stopping_config.get("monitor", "loss")
         monitor_mode = early_stopping_config.get("mode", "min")
 
-        # 早停状态
         best_metric = float("inf") if monitor_mode == "min" else float("-inf")
         patience_counter = 0
 
-        # 训练历史记录
         train_loss_history = []
         val_loss_history = []
 
-        # 重置全局步数计数器
         self.reset_global_step()
 
-        # 训练开始前回调(未定义)
         self.on_training_start(config)
 
-        # 重新设置随机种子以确保训练过程的可复现性
         self._set_global_seed()
-        # 打印训练信息
         batch_size = (
             train_loader.batch_size
             if hasattr(train_loader, "batch_size")
@@ -717,76 +733,87 @@ class BasePipeline(ABC):
         self.logger.info(f"批次大小: {batch_size}, 每个epoch批次数: {total_batches}")
         remaining_epochs = max(0, epochs - start_epoch)
         self.logger.info(f"剩余训练步数: {remaining_epochs * total_batches}")
+        
+        if hasattr(self.data_manager, 'num_workers'):
+            self.logger.info(f"DataLoader性能配置: workers={self.data_manager.num_workers}, "
+                           f"prefetch={getattr(self.data_manager, 'prefetch_factor', 'N/A')}, "
+                           f"persistent={getattr(self.data_manager, 'persistent_workers', 'N/A')}")
 
-        # 打印早停配置信息
         if use_early_stopping:
             self.logger.info(
                 f"早停机制已启用: 监控指标={monitor_metric}, 耐心值={patience}, 最小改善={min_delta}, 模式={monitor_mode}"
             )
         else:
             self.logger.info("早停机制已禁用")
-        # 清空优化器梯度
         if self.optimizer is not None:
-            self.optimizer.zero_grad()
+            self.optimizer.zero_grad(set_to_none=True)
 
         epoch = start_epoch - 1
         
+        import time
+        training_start_time = time.time()
+        
         for epoch in range(start_epoch, epochs):
             self.epoch = epoch
+            epoch_start_time = time.time()
             self.on_epoch_start(epoch)
-
-            # 设置数据管理器的当前epoch，用于生成可复现的随机种子
             if self.data_manager is not None and hasattr(
                 self.data_manager, "set_epoch"
             ):
                 self.data_manager.set_epoch(epoch)
 
-            # 训练阶段
             self.model.train()
             num_batches = 0
             epoch_loss_accumulator = 0.0
             for batch_idx, batch in enumerate(train_loader):
-                # 1.训练
                 step_output = self.train_step(batch)
                 loss = step_output["loss_tensor"]
                 current_loss_val = loss.item()
                 epoch_loss_accumulator += current_loss_val
-
-                # 2. 梯度累积：Loss 归一化
                 loss = loss / self.accumulation_steps
+                
+                if self.grad_scaler is not None:
+                    self.grad_scaler.scale(loss).backward()
+                else:
+                    loss.backward()
 
-                # 3. 反向传播 (bfloat16 不需要 Scaler)
-                loss.backward()
-
-                # 4. 参数更新判断 
                 if (batch_idx + 1) % self.accumulation_steps == 0 or (batch_idx + 1) == len(train_loader):
+                    if self.grad_scaler is not None:
+                        if self.max_grad_norm is not None:
+                            self.grad_scaler.unscale_(self.optimizer)
+                            torch.nn.utils.clip_grad_norm_(
+                                self.model.parameters(), self.max_grad_norm
+                            )
+                        self.grad_scaler.step(self.optimizer)
+                        self.grad_scaler.update()
+                    else:
+                        if self.max_grad_norm is not None:
+                            torch.nn.utils.clip_grad_norm_(
+                                self.model.parameters(), self.max_grad_norm
+                            )
+                        self.optimizer.step()
                     
-                    # 4.1 梯度裁剪
-                    if self.max_grad_norm is not None:
-                        torch.nn.utils.clip_grad_norm_(
-                            self.model.parameters(), self.max_grad_norm
-                        )
-                    
-                    # 4.2 优化器步进
-                    self.optimizer.step()
-                    
-                    # 4.3 清空梯度
-                    self.optimizer.zero_grad()
-                    
-                    # 更新全局步数
+                    self.optimizer.zero_grad(set_to_none=True)
                     self.global_step += 1
+                    
+                    if self.ema is not None:
+                        self.ema.update()
 
-                    # 步数回调
                     if self.global_step % self.step_callback_frequency == 0:
                         step_metrics = {
                             "loss": current_loss_val, 
                             "predictions": step_output["predictions"]
                         }
+                        if self.step_callback_frequency > 0:
+                            if self.step_callback_frequency >= 100:
+                                step_metrics["predictions"] = step_output["predictions"].detach()
                         self.on_step_callback(self.global_step, batch, step_metrics)
                 
                 num_batches += 1
+            
+            epoch_time = time.time() - epoch_start_time
+            samples_per_sec = (num_batches * batch_size) / epoch_time if epoch_time > 0 else 0
 
-            # 验证阶段
             val_metrics = {}
             train_metrics = {}
             if (epoch + 1) % validation_frequency == 0:
@@ -802,21 +829,19 @@ class BasePipeline(ABC):
                 if "loss" in train_metrics:
                     train_loss_history.append(train_metrics["loss"])
 
-            # 更新学习率
             if self.lr_scheduler is not None:
                 val_metrics_for_lr = val_metrics if val_metrics else {"loss": 0.0}
                 self.lr_scheduler.step(epoch, val_metrics_for_lr)
 
-            # Epoch回调
             if (epoch + 1) % self.epoch_callback_frequency == 0:
                 self.on_epoch_callback(epoch, train_metrics, val_metrics)
 
-            # 记录日志
             self.logger.info(
                 f"Epoch {epoch+1}/{epochs} - "
                 f"Train Loss: {train_metrics.get('loss', 0):.4f} - "
                 f"Val Loss: {val_metrics.get('loss', 0):.4f} - "
-                f"Batches: {num_batches}"
+                f"Time: {epoch_time:.1f}s - "
+                f"Throughput: {samples_per_sec:.1f} samples/s"
             )
 
             if monitor_metric in val_metrics:
@@ -825,12 +850,9 @@ class BasePipeline(ABC):
                     hpo_callback(epoch, current_monitor_metric_val)
 
                 except TrialPruned:
-                    # HPO 大脑决定提前终止！
                     self.logger.info(
                         f"HPO 触发早停 (TrialPruned) 在 Epoch {epoch + 1} (指标: {current_monitor_metric_val:.6f})."
                     )
-
-                    # 构建 HPO 需要的最终结果
                     final_results = {
                         "train_loss_history": train_loss_history,
                         "val_metrics": val_loss_history,
@@ -842,17 +864,14 @@ class BasePipeline(ABC):
                         "epochs_trained": epoch+1,
                         "early_stopping": {"triggered": True, "hpo_pruned": True}
                     }
-                    # 立即返回，终止训练
                     return final_results
 
                 except Exception as e:
                     self.logger.error(f"HPO 回调函数执行失败: {e}")
-                    raise e  # 抛出其他异常
+                    raise e
 
-            # 检查点保存
             if self.checkpoint_manager is not None:
                 current_metrics = {**val_metrics}
-                # 1. 首先检查并保存最佳模型
                 is_best = self.checkpoint_manager.update_best_metric(current_metrics)
                 if is_best:
                     best_checkpoint_path = self.checkpoint_manager.save_checkpoint(
@@ -866,7 +885,6 @@ class BasePipeline(ABC):
                     )
                     self.logger.info(f"最佳模型已保存: {best_checkpoint_path}")
 
-                # 2. 然后检查是否按频率保存
                 if self.checkpoint_manager.should_save(epoch, epoch == epochs - 1):
                     regular_checkpoint_path = self.checkpoint_manager.save_checkpoint(
                         model=self.model,
@@ -879,7 +897,6 @@ class BasePipeline(ABC):
                     )
                     self.logger.info(f"定期检查点已保存: {regular_checkpoint_path}")
 
-            # 早停检查
             if use_early_stopping and monitor_metric in val_metrics:
                 current_metric = val_metrics[monitor_metric]
 
@@ -902,7 +919,6 @@ class BasePipeline(ABC):
                     )
                     break
 
-        # 训练完成回调
         final_results = {
             "train_loss_history": train_loss_history,
             "val_metrics": val_loss_history,
@@ -922,14 +938,15 @@ class BasePipeline(ABC):
                 ),
             },
         }
-        # 训练完成回调(未定义)
+        
+        if hasattr(self.data_manager, 'log_cache_stats'):
+            self.logger.info("训练完成，打印缓存统计:")
+            self.data_manager.log_cache_stats()
+        
         self.on_training_completion(final_results)
-        # 训练完成后运行推理
         self.data_manager.set_training_mode(False)
         self.run_inference()
-        # 推理完成回调
         self.on_inference_completion()
-        # 返回训练结果
         return final_results
 
     def setup_model(self, model):
@@ -940,14 +957,9 @@ class BasePipeline(ABC):
         """
         self.model = model.to(self.device)
 
-        # 如果启用ensemble，在应用LoRA之前复制预训练模型（保留纯预训练权重）
         if self.ensemble_enabled:
-            self.logger.info("启用ensemble模式，正在复制预训练模型...")
-            self.model_ensemble = copy.deepcopy(self.model)
-            self.model_ensemble.eval()
-            self.logger.info("预训练模型复制完成（将在ensemble推理时使用）")
+            self._init_ensemble_model()
 
-        # LoRA初始化：在优化器创建前注入LoRA
         lora_config = get_lora_config(self.training_config)
         if lora_config is not None:
             self.logger.info("检测到LoRA配置，开始应用LoRA...")
@@ -959,8 +971,16 @@ class BasePipeline(ABC):
                 raise
         else:
             self.logger.info("未启用LoRA，使用全量微调模式")
+        
+        if self.use_compile:
+            try:
+                import torch._dynamo
+                self.logger.info(f"正在编译模型 (mode={self.compile_mode})...")
+                self.model = torch.compile(self.model, mode=self.compile_mode)
+                self.logger.info("模型编译成功，首次前向传播可能较慢")
+            except Exception as e:
+                self.logger.warning(f"torch.compile 失败，将使用普通模式: {e}")
 
-        # 创建优化器
         opt_config = self.training_config.get("optimizer", {})
         opt_type = opt_config.get("type", "adam")
         lr = opt_config.get("lr", 0.001)
@@ -992,11 +1012,77 @@ class BasePipeline(ABC):
 
         self.logger.info(f"优化器创建完成: {opt_type}, 学习率: {lr}")
 
-        # 设置优化器并创建学习率调度器
         self.set_optimizer(self.optimizer)
-
-        # 加载检查点（如果配置了）
         self._load_pending_checkpoint()
+        if self.ema_config is not None:
+            self.ema = create_ema(self.model, self.ema_config)
+            self.logger.info(f"EMA初始化完成: decay={self.ema_config.get('decay', 0.999)}")
+
+    def _init_ensemble_model(self):
+        """初始化级联ensemble模式的前置模型（model1）
+        
+        新逻辑：数据先经过model1，model1的输出再经过主模型（cellpose）
+        model1通过工厂函数创建（如unet、deeplab等）
+        """
+        from ..models import create_model, ModelRegistry
+        
+        model1_type = self.ensemble_config.get("model1_type")
+        model1_path = self.ensemble_config.get("model1_path")
+        model1_config = self.ensemble_config.get("model1_config", {})
+        
+        if not model1_type:
+            self.logger.warning("ensemble已启用但未指定model1_type，禁用ensemble模式")
+            self.ensemble_enabled = False
+            return
+        
+        self.logger.info(f"启用级联ensemble模式: {model1_type} -> {self.model.__class__.__name__}")
+        
+        try:
+            available_models = ModelRegistry.list_models()
+            if model1_type not in available_models:
+                raise ValueError(
+                    f"model1_type '{model1_type}' 未注册。"
+                    f"可用模型: {available_models}"
+                )
+            
+            self.logger.info(f"正在创建前置模型 model1: {model1_type}")
+            self.model1 = create_model(model1_type, model1_config)
+            self.model1 = self.model1.to(self.device)
+            
+            if model1_path:
+                self.logger.info(f"正在加载model1权重: {model1_path}")
+                try:
+                    if hasattr(self.model1, 'load_model'):
+                        self.model1.load_model(model1_path)
+                    else:
+                        checkpoint = torch.load(model1_path, map_location=self.device, weights_only=False)
+                        if "model_state_dict" in checkpoint:
+                            self.model1.load_state_dict(checkpoint["model_state_dict"], strict=False)
+                        elif "state_dict" in checkpoint:
+                            self.model1.load_state_dict(checkpoint["state_dict"], strict=False)
+                        else:
+                            self.model1.load_state_dict(checkpoint, strict=False)
+                    self.logger.info("model1权重加载完成")
+                except Exception as e:
+                    self.logger.warning(f"model1权重加载失败: {e}，将继续使用未初始化的模型")
+            
+            self.model1.eval()
+            
+            for param in self.model1.parameters():
+                param.requires_grad = False
+            
+            self.logger.info(
+                f"级联ensemble初始化完成: "
+                f"model1={model1_type}, "
+                f"model1_weight={self.model1_weight}, "
+                f"model2_weight={self.model2_weight}"
+            )
+            
+        except Exception as e:
+            self.logger.error(f"初始化ensemble model1失败: {e}")
+            self.ensemble_enabled = False
+            self.model1 = None
+            raise
 
     def run_inference(self, checkpoint_path: Optional[str] = None):
         """运行统一推理
@@ -1004,7 +1090,6 @@ class BasePipeline(ABC):
         Args:
             checkpoint_path: 检查点路径，如果为None则使用当前模型或从配置中加载
         """
-        # 如果没有指定checkpoint_path，尝试从配置中获取
         if checkpoint_path is None:
             checkpoint_config = self.config.get("checkpoint", {})
             load_checkpoint = checkpoint_config.get("load_checkpoint", {})
@@ -1013,32 +1098,24 @@ class BasePipeline(ABC):
                 if checkpoint_path:
                     self.logger.info(f"从配置中获取检查点路径: {checkpoint_path}")
         
-        # 在加载checkpoint之前复制模型（保留当前权重）
-        if self.ensemble_enabled and self.model is not None and self.model_ensemble is None:
+        if self.ensemble_enabled and self.model is not None and self.model1 is None:
             self.logger.warning(
-                "检测到ensemble已启用但model_ensemble未创建。"
+                "检测到ensemble已启用但model1未创建。"
                 "这通常发生在直接调用run_inference而未经过setup_model的情况。"
-                "正在复制当前模型（可能不是纯预训练模型）..."
+                "正在尝试初始化ensemble..."
             )
-            self.model_ensemble = copy.deepcopy(self.model)
-            self.model_ensemble.eval()
-            self.logger.info("模型复制完成（注意：如果模型已应用LoRA，ensemble可能无法正常工作）")
+            self._init_ensemble_model()
         
-        # 如果指定了checkpoint_path，加载checkpoint
         if checkpoint_path:
-            # 检查checkpoint是否是LoRA类型，如果是但模型不是PeftModel，先应用LoRA
             try:
-                # 只加载metadata来检查checkpoint类型
                 checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
                 use_lora = checkpoint.get("use_lora", False)
                 
                 if use_lora:
-                    # 检查模型是否是PeftModel
                     from peft import PeftModel
                     is_peft = isinstance(self.model, PeftModel) or hasattr(self.model, "load_adapter")
                     
                     if not is_peft:
-                        # 模型不是PeftModel，需要先应用LoRA
                         self.logger.warning(
                             "检查点标记为使用LoRA，但当前模型不是PeftModel。"
                             "正在应用LoRA配置..."
@@ -1056,7 +1133,6 @@ class BasePipeline(ABC):
             except Exception as e:
                 self.logger.warning(f"检查checkpoint信息时出错: {e}，继续加载...")
             
-            # 加载checkpoint（如果上面已经加载了metadata，这里会重新加载，但为了保持代码清晰，仍然调用load_checkpoint）
             self.load_checkpoint(
                 checkpoint_path,
                 load_model=True,
@@ -1064,22 +1140,18 @@ class BasePipeline(ABC):
                 load_lr_scheduler=False  # inference时不需要lr_scheduler
             )
 
-        # 设置为推理模式（不应用数据增强）
         if self.data_manager:
             self.data_manager.set_inference_mode()
 
-        # 如果启用了wandb日志记录，初始化wandb（推理时也需要）
         if hasattr(self, 'enable_wandb_logging') and self.enable_wandb_logging:
             if hasattr(self, '_init_wandb') and (not hasattr(self, 'wandb_run') or self.wandb_run is None):
                 self._init_wandb(mode="inference")
 
         self.logger.info("开始统一推理...")
 
-        # 创建输出目录
         output_dir = Path(self.inference_output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
 
-        # 对配置的数据集进行推理
         if self.inference_datasets.get("train", False):
             self.on_inference_start("train")
             inference_metrics = self._inference_dataset("train", output_dir)
@@ -1126,14 +1198,11 @@ class BasePipeline(ABC):
             self.logger.warning(f"{dataset_name} 数据加载器未创建")
             return None
 
-        # 创建数据集输出目录
         dataset_output_dir = output_dir / dataset_name
         dataset_output_dir.mkdir(parents=True, exist_ok=True)
 
-        # 调用子类实现的推理方法，接收返回的results
         inference_results = self.inference_dataset(dataset_name, data_loader, dataset_output_dir)
         
-        # 计算metrics（如果子类返回了results）
         if inference_results is not None:
             try:
                 inference_metrics = self.compute_inference_metrics(inference_results)
@@ -1142,7 +1211,6 @@ class BasePipeline(ABC):
                 self.logger.warning(f"计算推理metrics失败: {e}")
                 return None
         
-        # 如果没有返回results，返回None
         return None
 
     @abstractmethod
@@ -1230,7 +1298,6 @@ def create_pipeline(pipeline_type: str, config: Dict[str, Any]) -> BasePipeline:
     Returns:
         BasePipeline: Pipeline实例
     """
-    # 延迟导入避免循环导入
     from ..models.registry import ModelRegistry
 
     pipeline_class = ModelRegistry.get_pipeline(pipeline_type)
