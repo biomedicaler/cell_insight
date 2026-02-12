@@ -16,6 +16,8 @@ from ..base_pipeline import BasePipeline
 from ...models.registry import register_pipeline
 from ...evaluation.segmentation_metrics import InstanceSegMetricsTorch
 import logging
+from scipy.special import expit
+from src.utils.transforms import normalize_img
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +63,45 @@ class CellposePipeline(BasePipeline):
         loss2 = criterion2(y[:, -1], (lbl[:, -3] > 0.5).to(y.dtype))
         loss = loss + loss2
         return loss
+    
+    def _normalize99_torch(self, tensor: torch.Tensor, lower: float = 0.01, upper: float = 0.99, gamma: float = 0.6) -> torch.Tensor:
+        B, C, H, W = tensor.shape
+        # 确保tensor是float类型，因为quantile需要float或double类型
+        tensor = tensor.float()
+        flat_tensor = tensor.view(B, C, -1)
+        q = torch.tensor([lower, upper], device=tensor.device, dtype=tensor.dtype)
+        quantiles = torch.quantile(flat_tensor, q, dim=-1, keepdim=True) 
+        p_lower = quantiles[0]
+        p_upper = quantiles[1]
+        diff = p_upper - p_lower
+        diff = torch.where(diff < 1e-6, torch.ones_like(diff), diff) 
+        p_lower = p_lower.view(B, C, 1, 1)
+        diff = diff.view(B, C, 1, 1)
+        normalized = (tensor - p_lower) / diff
+        normalized = torch.clamp(normalized, 0.0, 1.0)
+        normalized = torch.pow(normalized, gamma)
+        
+        return normalized
+    
+    def _normalize99_numpy(self, array: np.ndarray, lower: float = 0.01, upper: float = 0.99, gamma: float = 0.6) -> np.ndarray:
+        B, C, H, W = array.shape
+        # 确保array是float类型，因为quantile需要float或double类型
+        array = array.astype(np.float32)
+        flat_array = array.reshape(B, C, -1)
+        quantiles = np.quantile(flat_array, [lower, upper], axis=-1, keepdims=True)
+        p_lower = quantiles[0]
+        p_upper = quantiles[1]
+        diff = p_upper - p_lower
+        diff = np.where(diff < 1e-6, np.ones_like(diff), diff)
+        p_lower = p_lower.reshape(B, C, 1, 1)
+        diff = diff.reshape(B, C, 1, 1)
+        normalized = (array - p_lower) / diff
+        normalized = np.clip(normalized, 0.0, 1.0)
+        # 应用gamma变换
+        normalized = np.power(normalized, gamma)
+        
+        return normalized
+
 
     def prepare_data(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """准备Cellpose数据
@@ -83,7 +124,8 @@ class CellposePipeline(BasePipeline):
             mask = label[:, 0:1]  
             flow = label[:, 1:3] 
         else:  
-            mask = label  
+            # mask = self._normalize99_torch(label)
+            mask = label
             flow = data.get("flow", None) 
 
         if not isinstance(image, torch.Tensor):
@@ -266,13 +308,13 @@ class CellposePipeline(BasePipeline):
         dataset = data_loader.dataset
         if isinstance(dataset, torch.utils.data.ConcatDataset):
             for ds in dataset.datasets:
-                if hasattr(ds, 'transform_config'):
+                if hasattr(ds, '_target_size'):
                     if original_target_size is None:
-                        original_target_size = ds.transform_config.get("target_size")
-                    ds.transform_config["target_size"] = None
-        elif hasattr(dataset, 'transform_config'):
-            original_target_size = dataset.transform_config.get("target_size")
-            dataset.transform_config["target_size"] = None
+                        original_target_size = ds._target_size
+                    ds._target_size = None
+        elif hasattr(dataset, '_target_size'):
+            original_target_size = dataset._target_size
+            dataset._target_size = None
         results = {
             'pred_mask': [],
             'cell_probability': [],
@@ -287,17 +329,21 @@ class CellposePipeline(BasePipeline):
                     total=total_batches,
                     desc=f"推理 {dataset_name}",
                     unit="batch",
-                    leave=True
+                    leave=True,
+                    mininterval=2.0
                 )
                 
                 for batch_idx, batch in pbar:
                     processed_data = self.prepare_data(batch)
                     inputs = processed_data["input"]
+                    mask = processed_data["targets"]["mask"]
                     
                     if self.ensemble_enabled and self.model1 is not None:
                         predictions = self._cascade_inference(inputs, data_loader.batch_size)
                     else:
                         inputs_np = inputs.cpu().contiguous().numpy()
+                        # mask = mask.cpu().contiguous().numpy()
+                        # inputs_np[:, 1:2, :, :] = mask * 0.5
                         predictions = net_utils.run_net_tiled(
                             self.model,
                             inputs_np,
@@ -375,76 +421,45 @@ class CellposePipeline(BasePipeline):
         Returns:
             np.ndarray: 最终预测结果 [B, H, W, 3] (flow_y, flow_x, cell_prob)
         """
-        # 1. model1 前向推理
-        with torch.amp.autocast(device_type=self.device.type, enabled=self.use_bfloat16 or self.use_amp):
-            model1_output = self.model1(inputs)
+        pad_width = 128
         
-        # 2. 处理model1的输出作为cellpose的输入
-        if isinstance(model1_output, dict):
-            if "logits" in model1_output:
-                model1_pred = model1_output["logits"]
-            elif "output" in model1_output:
-                model1_pred = model1_output["output"]
-            elif len(model1_output) > 0:
-                model1_pred = list(model1_output.values())[0]
-            else:
-                logger.warning("model1返回空字典，使用原始输入")
-                model1_pred = None
-        else:
-            model1_pred = model1_output
+        # 对输入进行反射填充，减少边缘效应
+        inputs_padded = torch.nn.functional.pad(
+            inputs, 
+            pad=(pad_width, pad_width, pad_width, pad_width),  # (left, right, top, bottom)
+            mode='reflect')
         
-        model1_prob = None  # 初始化，用于后续概率融合
-        if model1_pred is None:
-            enhanced_input = inputs
-        # 3. 根据model1输出类型处理
-        elif model1_pred.shape[1] == 1:
-            # 单通道输出（如语义分割），使用概率图增强原始输入
-            model1_prob = torch.sigmoid(model1_pred)
-            # 如果输入是多通道，将概率图广播到所有通道
-            if inputs.shape[1] > 1:
-                model1_prob_broadcast = model1_prob.expand_as(inputs)
-            else:
-                model1_prob_broadcast = model1_prob
-            enhanced_input = inputs * (1 + model1_prob_broadcast)  # 使用加法融合
-        elif model1_pred.shape[1] == inputs.shape[1]:
-            # 与输入通道数相同，直接使用或融合
-            enhanced_input = 0.5 * inputs + 0.5 * model1_pred
-        else:
-            # 其他情况，使用原始输入
-            enhanced_input = inputs
-            logger.warning(
-                f"model1输出通道数({model1_pred.shape[1]})与输入({inputs.shape[1]})不匹配，"
-                "跳过融合，直接使用原始输入"
-            )
-        
-        # 4. 通过cellpose模型推理
-        enhanced_np = enhanced_input.cpu().contiguous().numpy()
-        pred_cellpose = net_utils.run_net_tiled(
-            self.model,
-            enhanced_np,
+        inputs_padded = inputs_padded.cpu().contiguous().numpy()
+        predictions = net_utils.run_net_tiled(
+            self.model1,
+            inputs_padded,
             batch_size=batch_size,
-            augment=False,
+            augment=False,  
+            tile_overlap=0.1,
+            bsize=256,
+        )
+        if predictions.ndim == 4:
+            predictions = predictions[:, pad_width:-pad_width, pad_width:-pad_width, :]
+        elif predictions.ndim == 3:
+            predictions = predictions[pad_width:-pad_width, pad_width:-pad_width, :]
+
+        
+        model1_output = np.maximum(predictions, 0)
+        model1_output = model1_output.transpose((0, 3, 1, 2))
+        inputs_np = inputs.cpu().contiguous().numpy()
+        inputs_np[:, 1:2, :, :] = model1_output * 0.5
+        
+        predictions = net_utils.run_net_tiled(
+            self.model,
+            inputs_np,
+            batch_size=batch_size,
+            augment=False,  
             tile_overlap=0.1,
             bsize=256,
         )
         
-        # 5. 可选：使用model1的概率图加权cellpose的cell_prob
-        if model1_prob is not None and self.model1_weight > 0:
-            model1_prob_np = model1_prob.cpu().numpy()
-            # 加权融合cell_prob (pred_cellpose[:,:,:,2])
-            cellpose_prob = pred_cellpose[:, :, :, 2:3]
-            # 调整model1_prob的维度以匹配cellpose_prob [B, H, W, 1]
-            if model1_prob_np.ndim == 4:  # [B, C, H, W]
-                model1_prob_np = model1_prob_np.transpose(0, 2, 3, 1)  # [B, H, W, C]
-                if model1_prob_np.shape[-1] == 1:
-                    model1_prob_np = model1_prob_np[..., 0:1]  # 保持维度 [B, H, W, 1]
-            fused_prob = (
-                self.model1_weight * model1_prob_np + 
-                self.model2_weight * cellpose_prob
-            )
-            pred_cellpose[:, :, :, 2:3] = fused_prob
-        
-        return pred_cellpose
+        return predictions
+
 
     def save_inference_results(
         self,

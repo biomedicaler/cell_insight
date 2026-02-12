@@ -236,7 +236,9 @@ class InstanceWandBPipeline(InstanceVisualizationPipeline):
                 img = inputs[j].cpu().numpy()
                 if img.ndim == 3 and img.shape[0] in [1, 3]:
                     img = img[0]
-                images.append(img)
+                # 可视化前归一化（clip到[0, 1]）
+                img_norm = np.clip(img, 0.0, 1.0)
+                images.append(img_norm)
                 
                 # 真实标签
                 if isinstance(targets, dict) and "mask" in targets:

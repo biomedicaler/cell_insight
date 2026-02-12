@@ -337,6 +337,7 @@ class CSVDataset(Dataset):
             epoch: int = 0,
             idx: int = 0,
     ) -> Tuple[np.ndarray, np.ndarray]:
+
         if self._target_size is None:
             return image, label
 

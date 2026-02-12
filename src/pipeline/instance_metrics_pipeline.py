@@ -26,9 +26,10 @@ class InstanceMetricPipeline(BasePipeline):
 
         # 匹配阈值
         self.iou_threshold = float(self.metric_config.get("iou_threshold", 0.5))
+        self.min_pixels = int(self.metric_config.get("min_pixels",10))
 
         self.reset()
-        self.logger.info(f"Instance Pipeline Init (IoU Thr: {self.iou_threshold})")
+        self.logger.info(f"Instance Pipeline Init (IoU Thr: {self.iou_threshold}, Min Pixels: {self.min_pixels})")
 
     def reset(self):
         """重置状态"""
@@ -78,6 +79,9 @@ class InstanceMetricPipeline(BasePipeline):
         p_ids = p_ids[p_ids != 0]
         g_ids = np.unique(gt_map);
         g_ids = g_ids[g_ids != 0]
+
+        p_ids = self._filter_small_instances(pred_map, p_ids)
+        g_ids = self._filter_small_instances(gt_map, g_ids)
 
         n_p, n_g = len(p_ids), len(g_ids)
 
@@ -490,6 +494,14 @@ class InstanceMetricPipeline(BasePipeline):
                 matrix[r, c] = intersect / union
 
         return matrix
+
+    def _filter_small_instances(self, mask: np.ndarray, instance_ids: np.ndarray) -> np.ndarray:
+        if len(instance_ids) == 0:
+            return instance_ids
+        
+        areas = np.bincount(mask.ravel())
+        valid_mask = (instance_ids < len(areas)) & (areas[instance_ids] >= self.min_pixels)
+        return instance_ids[valid_mask]
 
     def _to_numpy_label(self, x):
         """辅助：转为 numpy int32"""

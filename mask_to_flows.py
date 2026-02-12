@@ -144,9 +144,9 @@ def process_single_mask(
         save_flow(flow, output_path, metadata)
 
         processing_time = time.time() - start_time
-        logger.info(
-            f"✅ 完成: {mask_path.name} -> {output_path.name} ({processing_time:.2f}s)"
-        )
+        # logger.info(
+        #     f"✅ 完成: {mask_path.name} -> {output_path.name} ({processing_time:.2f}s)"
+        # )
 
         return True, str(output_path), processing_time
 
@@ -368,7 +368,7 @@ def main():
 if __name__ == "__main__":
     main()
     """
-    python test_02.py \
-    --input_dir /mnt/disk2/Dataset/livecell_dataset/val/cellpose_images_mask \
-    --output_dir /mnt/disk2/Dataset/livecell_dataset/val/flows_dP_pred
+    python mask_to_flows.py \
+    --input_dir /mnt/disk2/Dataset/pred_dataset/cellpose_nuc/livecell_nuc/A549/train \
+    --output_dir /mnt/disk2/Dataset/pred_dataset/cellpose_nuc/livecell_nuc/A549/flows_xy
     """

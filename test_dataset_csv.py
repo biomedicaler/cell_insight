@@ -773,7 +773,7 @@ if __name__ == "__main__":
     
     # 快速检查（只检查图像和掩码文件是否存在）
     python test_dataset_csv.py \
-        --csv_path /mnt/disk2/Dataset/csv_dataset/unet_ph_to_nuc_szbl.csv \
+        --csv_path /mnt/disk2/Dataset/csv_dataset/A172.csv \
         --check_images \
         --check_masks 
     

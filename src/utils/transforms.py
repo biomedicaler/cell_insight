@@ -566,9 +566,6 @@ def normalize_img(
             if img_norm.ndim == 4:
                 img_norm[:, :, :, i] = 0
 
-    # 截断处理：确保归一化后的值严格在[0,1]范围内
-    if normalize:
-        img_norm = np.clip(img_norm, 0.0, 1.0)
 
     return img_norm
 

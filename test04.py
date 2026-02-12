@@ -1,216 +1,134 @@
-import os
 import pandas as pd
-import argparse
-from pathlib import Path
-import shutil
+import cv2
+import numpy as np
+import os
+from tqdm import tqdm
 
-
-def copy_file(src_path, dst_path, create_parents=True):
-    """复制文件到目标路径"""
-    if pd.isna(src_path) or not Path(src_path).exists():
-        print(f"  警告: 文件不存在，跳过: {src_path}")
-        return False
-    
-    if create_parents:
-        Path(dst_path).parent.mkdir(parents=True, exist_ok=True)
-    
-    try:
-        shutil.copy2(src_path, dst_path)
-        return True
-    except Exception as e:
-        print(f"  错误: 复制文件失败 {src_path} -> {dst_path}: {e}")
-        return False
-
-
-def extract_files(csv_path, output_dir, preserve_structure=True, filter_split=None, 
-                  filter_indices=None, copy_images=True, copy_masks=True):
+def calculate_stats_full(csv_path, mask_col='mask2_path', 
+                         cell_type_col='cell_type', 
+                         target_type='mEC-25'):
     """
-    从 CSV 文件中提取图像和掩码文件到输出目录
-    
-    参数:
-        csv_path: CSV 文件路径
-        output_dir: 输出目录
-        preserve_structure: 是否保持原始目录结构（True）或扁平化（False）
-        filter_split: 过滤特定的 split 值（如 'train', 'val', 'test'），None 表示不过滤
-        filter_indices: 过滤特定的行索引列表，None 表示不过滤
-        copy_images: 是否复制图像文件
-        copy_masks: 是否复制掩码文件
+    读取 CSV -> 筛选 -> 计算 Global Log1p Max 和 Robust Background
     """
-    # 读取 CSV
-    print(f"正在读取 CSV 文件: {csv_path}")
-    df = pd.read_csv(csv_path)
-    
-    # 检查必要的列
-    if 'image_path' not in df.columns:
-        raise ValueError("CSV 文件中缺少 'image_path' 列")
-    
-    # 过滤数据
-    if filter_split is not None and 'split' in df.columns:
-        df = df[df['split'] == filter_split]
-        print(f"过滤后保留 split='{filter_split}' 的数据: {len(df)} 条")
-    
-    if filter_indices is not None:
-        df = df.iloc[filter_indices]
-        print(f"过滤后保留指定索引的数据: {len(df)} 条")
-    
-    if len(df) == 0:
-        print("警告: 没有数据需要提取")
+    # 1. 基础检查
+    if not os.path.exists(csv_path):
+        print(f"❌ 错误：找不到 CSV 文件: {csv_path}")
         return
+
+    df = pd.read_csv(csv_path)
+    if mask_col not in df.columns or cell_type_col not in df.columns:
+        print(f"❌ 错误：列名不匹配。")
+        return
+
+    # 2. 筛选
+    print(f"🔍 正在筛选 cell_type == '{target_type}' ...")
+    df = df[df[cell_type_col] == target_type].copy()
+    filtered_count = len(df)
     
-    # 创建输出目录
-    output_path = Path(output_dir)
-    output_path.mkdir(parents=True, exist_ok=True)
+    if filtered_count == 0:
+        print(f"❌ 警告：没有找到 '{target_type}' 的数据！")
+        return
+
+    print(f"✅ 筛选完成，剩余 {filtered_count} 张图片。")
+    print(f"🚀 开始全量扫描...")
     
-    # 创建子目录
-    if copy_images:
-        images_dir = output_path / "images"
-        images_dir.mkdir(parents=True, exist_ok=True)
+    # ==========================================
+    # 📊 统计容器
+    # ==========================================
+    global_max_log = 0.0
     
-    if copy_masks:
-        masks_dir = output_path / "masks"
-        masks_dir.mkdir(parents=True, exist_ok=True)
-    
-    # 统计信息
-    copied_images = 0
-    copied_masks = 0
-    failed_images = 0
-    failed_masks = 0
-    
-    print(f"\n开始提取文件到: {output_path}")
-    print(f"总共需要处理 {len(df)} 条记录\n")
-    
-    # 遍历每一行
-    for idx, row in df.iterrows():
-        print(f"处理第 {idx+1}/{len(df)} 条记录...")
+    # 列表用于存储单张图的统计量
+    img_max_logs = []       # 每张图的最大值
+    img_median_logs = []    # 每张图的中位数 (代表背景)
+    img_floor_logs = []     # 每张图的5%分位数 (代表底噪)
+
+    # 3. 遍历扫描
+    for idx, row in tqdm(df.iterrows(), total=len(df), 
+                         desc="Processing", mininterval=0.5, ncols=100):
+        img_path = row[mask_col]
         
-        # 复制图像文件
-        if copy_images and 'image_path' in row:
-            src_image = row['image_path']
-            if preserve_structure:
-                # 保持相对路径结构
-                rel_path = Path(src_image).relative_to(Path(src_image).anchor)
-                dst_image = images_dir / rel_path
-            else:
-                # 扁平化：只保留文件名
-                dst_image = images_dir / Path(src_image).name
+        # 读取 (保持原始位深 uint16/uint8)
+        img = cv2.imread(img_path, cv2.IMREAD_UNCHANGED)
+        
+        if img is None:
+            continue
             
-            if copy_file(src_image, dst_image):
-                copied_images += 1
-            else:
-                failed_images += 1
+        # 转 Log1p
+        img_float = img.astype(np.float32)
+        log_img = np.log1p(img_float)
         
-        # 复制掩码文件
-        if copy_masks and 'mask_path' in row:
-            src_mask = row['mask_path']
-            if not pd.isna(src_mask):
-                if preserve_structure:
-                    # 保持相对路径结构
-                    rel_path = Path(src_mask).relative_to(Path(src_mask).anchor)
-                    dst_mask = masks_dir / rel_path
-                else:
-                    # 扁平化：只保留文件名
-                    dst_mask = masks_dir / Path(src_mask).name
-                
-                if copy_file(src_mask, dst_mask):
-                    copied_masks += 1
-                else:
-                    failed_masks += 1
+        # --------------------------------------
+        # ⚡ 核心计算
+        # --------------------------------------
+        # A. Max (信号峰值)
+        current_max = np.max(log_img)
+        if current_max > global_max_log:
+            global_max_log = current_max
+        img_max_logs.append(current_max)
+        
+        # B. Background (背景主要分布)
+        # 对于稀疏荧光图，中位数(50%)几乎肯定落在背景上
+        current_median = np.median(log_img)
+        img_median_logs.append(current_median)
+        
+        # C. Noise Floor (底噪)
+        # 5% 分位数，代表最暗的那些区域
+        current_floor = np.percentile(log_img, 5)
+        img_floor_logs.append(current_floor)
+
+    if not img_max_logs:
+        print("❌ 未处理任何有效图片。")
+        return
+
+    # ==========================================
+    # 🧮 汇总计算
+    # ==========================================
+    # 1. 信号标尺 (用于归一化)
+    robust_max = np.percentile(img_max_logs, 99.5)
     
-    # 打印统计信息
-    print("\n" + "="*50)
-    print("提取完成！统计信息:")
-    print(f"  成功复制图像: {copied_images} 个")
-    print(f"  成功复制掩码: {copied_masks} 个")
-    if failed_images > 0:
-        print(f"  失败图像: {failed_images} 个")
-    if failed_masks > 0:
-        print(f"  失败掩码: {failed_masks} 个")
-    print("="*50)
-
-
-def get_args():
-    parser = argparse.ArgumentParser(description="从 CSV 文件中提取图像和掩码文件到输出目录")
+    # 2. 背景统计 (用于监控数据质量)
+    # 取所有图片背景值的中位数，代表“典型的背景强度”
+    global_bg_median = np.median(img_median_logs) 
+    global_bg_std = np.std(img_median_logs)
     
-    parser.add_argument("--csv_path", type=str, required=True, 
-                       help="输入的 CSV 文件路径（由 generate_dataset_csv.py 生成）")
-    parser.add_argument("--output_dir", type=str, required=True, 
-                       help="输出目录路径")
-    parser.add_argument("--preserve_structure", action="store_true", default=False,
-                       help="保持原始目录结构（默认：扁平化，只保留文件名）")
-    parser.add_argument("--filter_split", type=str, default=None,
-                       help="只提取指定 split 的数据（如 'train', 'val', 'test'）")
-    parser.add_argument("--filter_indices", type=str, default=None,
-                       help="只提取指定索引的数据，格式：'0,1,2' 或 '0:10' 或 '0:10:2'")
-    parser.add_argument("--no_images", action="store_true",
-                       help="不复制图像文件")
-    parser.add_argument("--no_masks", action="store_true",
-                       help="不复制掩码文件")
+    # 取所有图片底噪的中位数
+    global_floor_median = np.median(img_floor_logs)
+
+    # 还原回线性值 (Raw Intensity) 方便直观理解
+    linear_robust_max = np.expm1(robust_max)
+    linear_bg = np.expm1(global_bg_median)
+    linear_floor = np.expm1(global_floor_median)
+
+    print("\n" + "="*60)
+    print(f"🎯 统计报告 | 细胞类型: {target_type} | 图片数: {len(img_max_logs)}")
+    print("="*60)
     
-    return parser.parse_args()
+    print(f"\n🟢 【信号标尺 (Max)】 -> 用于 Loss 归一化")
+    print(f"   🔹 鲁棒最大值 (Robust Max): {robust_max:.4f}  <-- 🔥 填这个！")
+    print(f"      (对应原始强度: {linear_robust_max:.1f})")
+    print(f"   🔸 绝对最大值 (Global Max): {global_max_log:.4f}")
 
-
-def parse_indices(indices_str):
-    """解析索引字符串，支持 '0,1,2' 或 '0:10' 或 '0:10:2' 格式"""
-    if ',' in indices_str:
-        # 逗号分隔的列表
-        return [int(x.strip()) for x in indices_str.split(',')]
-    elif ':' in indices_str:
-        # 切片格式
-        parts = indices_str.split(':')
-        start = int(parts[0]) if parts[0] else None
-        stop = int(parts[1]) if len(parts) > 1 and parts[1] else None
-        step = int(parts[2]) if len(parts) > 2 and parts[2] else None
-        return list(range(start or 0, stop or 1000000, step or 1))
+    print(f"\n🟡 【背景分析 (Background)】 -> 用于检查数据稳定性")
+    print(f"   🔹 典型背景值 (Median):     {global_bg_median:.4f} ± {global_bg_std:.4f}")
+    print(f"      (对应原始强度: {linear_bg:.1f})")
+    print(f"   🔸 典型底噪值 (5% Pctl):    {global_floor_median:.4f}")
+    print(f"      (对应原始强度: {linear_floor:.1f})")
+    
+    # 简单的稳定性诊断
+    if global_bg_std > 1.0:
+        print(f"\n⚠️ 警告：背景值波动较大 (Std={global_bg_std:.2f})！")
+        print("   说明不同批次的数据光照条件差异很大，模型可能很难学。")
     else:
-        # 单个数字
-        return [int(indices_str)]
-
-
-def main():
-    args = get_args()
-    
-    # 解析索引
-    filter_indices = None
-    if args.filter_indices:
-        filter_indices = parse_indices(args.filter_indices)
-    
-    # 执行提取
-    extract_files(
-        csv_path=args.csv_path,
-        output_dir=args.output_dir,
-        preserve_structure=args.preserve_structure,
-        filter_split=args.filter_split,
-        filter_indices=filter_indices,
-        copy_images=not args.no_images,
-        copy_masks=not args.no_masks
-    )
-
+        print(f"\n✅ 数据质量检查：背景波动较小 (Std={global_bg_std:.2f})，数据很稳。")
+        
+    print("="*60)
 
 if __name__ == "__main__":
-    main()
+    # ================= 配置区域 =================
+    MY_CSV_PATH = "/mnt/disk2/Dataset/csv_dataset/unet_0120.csv"
+    MASK_COL = "mask2_path"
+    TYPE_COL = "cell_type"
+    TARGET_CELL = "mEC-25"
+    # ===========================================
     
-    """
-    使用示例:
-    
-    1. 提取所有数据（扁平化）:
-    python test04.py --csv_path  /mnt/disk2/Dataset/csv_dataset/fine-tune.csv --output_dir /mnt/disk2/Dataset/fine-tune-dataset
-    
-    2. 提取所有数据（保持目录结构）:
-    python test04.py --csv_path dataset.csv --output_dir ./output --preserve_structure
-    
-    3. 只提取训练集:
-    python test04.py --csv_path dataset.csv --output_dir ./output --filter_split train
-    
-    4. 只提取前10条数据:
-    python test04.py --csv_path dataset.csv --output_dir ./output --filter_indices "0:10"
-    
-    5. 只提取指定索引的数据:
-    python test04.py --csv_path dataset.csv --output_dir ./output --filter_indices "0,5,10,15"
-    
-    6. 只复制图像，不复制掩码:
-    python test04.py --csv_path dataset.csv --output_dir ./output --no_masks
-    
-    7. 只复制掩码，不复制图像:
-    python test04.py --csv_path dataset.csv --output_dir ./output --no_images
-    """
-
+    calculate_stats_full(MY_CSV_PATH, MASK_COL, TYPE_COL, TARGET_CELL)

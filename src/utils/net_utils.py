@@ -287,7 +287,7 @@ def run_net_tiled(
     niter = int(np.ceil(Lz))
     ziterator = (
         trange(niter, file=tqdm_out, mininterval=30)
-        if niter > 10 or Lz > 1
+        if niter > 10
         else range(niter)
     )
 

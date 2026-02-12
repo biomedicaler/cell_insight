@@ -543,14 +543,21 @@ if __name__ == "__main__":
     # 自动提取层级信息：huh7 -> cell_type, 2012 -> condition, 0507 -> timing
     # 使用两个 mask（C1 和 C2），不使用 flow
     python new_generate_dataset_csv.py \
-    --data_root /mnt/disk2/Dataset/Incucyte \
-    --output_csv /mnt/disk2/Dataset/csv_dataset/unet_ph_to_nuc.csv \
-    --phase_folder Ph \
+    --data_root /mnt/disk2/Dataset/livecell_dataset/livecell_nuc/image \
+    --output_csv /mnt/disk2/Dataset/csv_dataset/A172.csv \
+    --phase_folder image \
     --mask_folder C1 \
     --mask2_folder C2 \
     --phase_suffix _Ph \
     --mask_suffix _C1 \
     --mask2_suffix _C2 
+
+    python new_generate_dataset_csv.py \
+    --data_root /mnt/disk2/labeled_dataset/temp_data/A172 \
+    --output_csv /mnt/disk2/labeled_dataset/temp_data/A172/A172.csv \
+    --phase_folder image \
+    --mask_folder mask \
+    --no_split
 
     
     """

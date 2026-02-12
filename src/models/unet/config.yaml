@@ -3,7 +3,7 @@ model:
   name: "UnetModel"
   n_channels: 3        
   n_classes: 1         
-  bilinear: false
+  bilinear: true
   device: "cuda"
 
 data:
@@ -11,19 +11,21 @@ data:
 
 csv:
 
-  csv_path: "/mnt/disk2/Dataset/csv_dataset/unet_0120.csv"
+  csv_path: "/mnt/disk2/Dataset/csv_dataset/A172_0209.csv"       # flows2_path
+  # csv_path: "/mnt/disk2/labeled_dataset/20251229/crop_data_1408.csv"
+  # csv_path: "/mnt/disk2/Dataset/csv_dataset/temp_data_0202.csv"
 
   image_key: "image_path"      # CSV中图像路径的列名
-  target_key: "mask2_path"      # CSV中标签路径的列名
+  target_key: "flows2_path"      # CSV中标签路径的列名
   weight_key: "sample_weight"  # CSV中样本权重的列名（可选，如果不存在则使用统一权重）
   data_root: ""
-  label_type: "mask"  # 可选值: "mask"（掩码）或 "flow_labels/flow"
+  label_type: "flow"  # 可选值: "mask"（掩码）或 "flow_labels/flow"
   imread_flag: -1  
   repeat: 1
 
   # 筛选配置（可选，用于过滤CSV中的特定数据）
-  # filter_config:
-  #   cell_type: "cell4"           # 筛选特定细胞类型
+  filter_config:
+    cell_type: ["mEC-25", "A172", "A549"]           # 筛选特定细胞类型
   #   source: ["finetune", "train"] # 筛选多个来源（支持列表）
   #   condition: "control"          # 筛选特定条件
 
@@ -40,7 +42,7 @@ transform:
   rescale: null
   do_flip: true
   rotate: true
-  invert: true
+  invert: false
   skip_file_check: true              # 跳过文件存在性检查，提升训练/推理速度（确保文件已存在）
 
 # 缓存配置（优化IO效率）
@@ -52,7 +54,7 @@ cache:
 # 训练参数
 training:
   epochs: 150
-  batch_size: 8
+  batch_size: 4
   accumulation_steps: 2  
   
   # 混合精度训练（二选一，bfloat16优先）
@@ -60,7 +62,7 @@ training:
   use_amp: false                     # fp16混合精度（需要GradScaler），与bfloat16互斥
   
   # 梯度优化
-  max_grad_norm: null                # 梯度裁剪，建议值：1.0-5.0，有助于稳定训练
+  max_grad_norm: null                 # 梯度裁剪，建议值：1.0-5.0，有助于稳定训练
   
   # torch.compile加速（PyTorch 2.0+）
   use_compile: false                 # 是否启用torch.compile加速，首次编译较慢
@@ -74,7 +76,7 @@ training:
     update_after_step: 0             # 在此步数后开始EMA更新
   
   # DataLoader 性能优化参数
-  num_workers: 4                     # 数据加载工作进程数，建议4-8，不超过CPU核心数
+  num_workers: 8                     # 数据加载工作进程数，建议4-8，不超过CPU核心数
   prefetch_factor: 2                 # 每个worker预取的批次数，建议值：2-4
   persistent_workers: true           # 是否保持worker进程存活，训练时建议True
   
@@ -94,7 +96,7 @@ training:
   
   optimizer:
     type: "adamw"
-    lr: 0.002  
+    lr: 0.0005
     weight_decay: 0.01
     betas: [0.9, 0.999]
 
@@ -102,7 +104,7 @@ lr_scheduler:
   enabled: true  
   type: "cosine"  
   config:
-    T_max: 150              # 余弦退火周期数，设置为总训练epoch数
+    T_max: 100              # 余弦退火周期数，设置为总训练epoch数
     eta_min: 0              # 最小学习率
 
 # 验证配置
@@ -113,7 +115,7 @@ validation:
 
 # 早停配置
 early_stopping:
-  enabled: true  
+  enabled: false  
   patience: 10   
   min_delta: 0.0005  
   monitor: "loss" 
@@ -124,7 +126,7 @@ seed: null
 # 检查点配置
 checkpoint:
   enabled: true
-  save_dir: "/mnt/disk2/Dataset/checkpoint/unet/szbl" 
+  save_dir: "/mnt/disk2/Dataset/checkpoint/unet_cellpose/szbl_0212" 
   save_frequency: 10  
   save_best: true  
   max_checkpoints: 20
@@ -136,13 +138,13 @@ checkpoint:
   # 检查点加载配置（用于恢复训练或微调）
   load_checkpoint:
     enabled: false              # 是否启用检查点加载
-    path: "/mnt/disk2/Dataset/checkpoint/lora/szbl-cell_all/best_model.pth"                    # lora
-    # path: "/mnt/disk2/Dataset/checkpoint/decoder/cell4-v1.0/best_model.pth"                   # decoder only
+    path: "/mnt/disk2/Dataset/checkpoint/unet_cellpose/szbl_0210/best_model.pth"                    # fine-tune
+    # path: "/mnt/disk2/Dataset/checkpoint/unet/szbl_0210/best_model.pth"                   # unet pre-trianed
     load_model: true            # 是否加载模型权重（默认true）
                                 # - true: 加载checkpoint中的模型权重（恢复训练场景）
                                 # - false: 跳过模型权重加载，只加载优化器和lr_scheduler（微调场景，保留预训练权重）
-    load_optimizer: true        # 是否加载优化器状态
-    load_lr_scheduler: true     # 是否加载学习率调度器状态
+    load_optimizer: false        # 是否加载优化器状态
+    load_lr_scheduler: false     # 是否加载学习率调度器状态
 
 
 # Pipeline配置
@@ -158,37 +160,32 @@ pipeline:
 
 # 可视化配置（可选）
 visualization:
-  enabled: false
+  enabled: true
   type: "wandb"
   log_frequency: 1
   log_images: true
   log_metrics: true
   max_images: 8                      
   train_visual_images: 4             
-  val_visual_images: 4               
+  val_visual_images: 8               
   test_visual_images: 4              
 
-# WandB配置（当启用可视化时使用）
+# WandB配置
 wandb:
-  enabled: true                      # 是否启用WandB日志记录（独立于可视化）
+  enabled: true                      
   project: "cellinsight_unet"
-  name: "unet"
+  name: "unet_cellpose_0212"
   entity: "crxc"
   tags: ["unet"]
 
 inference:
-  output_dir: "/mnt/disk2/Dataset/pred_dataset/lora/cell_all"
+  output_dir: "/mnt/disk2/Dataset/pred_dataset/unet_pred_nuc/livecell_nuc"
   datasets:
-    train: false
-    val: false
-    test: false
+    train: flase
+    val: flase
+    test: flase
   # 级联ensemble配置：数据先经过model1，model1的输出再经过cellpose
   ensemble:
-    enabled: false
-    model1_type: "unet"            # 前置模型类型，通过工厂函数创建（如unet、deeplab等）
-    model1_path: ""                # 前置模型权重路径
-    model1_config:                 # 前置模型配置（可选，会覆盖默认配置）
-      n_channels: 1
-      n_classes: 1
-    model1_weight: 0.3             # model1概率图的融合权重
-    model2_weight: 0.7             # cellpose概率图的融合权重
+    enabled: true
+    model1_type: "cellpose"            # 前置模型类型，通过工厂函数创建（如unet、deeplab等）
+    model1_path: "/home/wsy_cellspace/data/cpsam"                # 前置模型权重路径

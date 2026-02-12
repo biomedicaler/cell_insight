@@ -974,7 +974,6 @@ class BasePipeline(ABC):
         
         if self.use_compile:
             try:
-                import torch._dynamo
                 self.logger.info(f"正在编译模型 (mode={self.compile_mode})...")
                 self.model = torch.compile(self.model, mode=self.compile_mode)
                 self.logger.info("模型编译成功，首次前向传播可能较慢")

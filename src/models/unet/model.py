@@ -81,11 +81,30 @@ class UnetModel(BaseModel):
     def load_model(self, model_path: str):
         if os.path.exists(model_path):
             try:
-                checkpoint = torch.load(model_path, map_location=self.device)
+                checkpoint = torch.load(model_path, map_location=self.device, weights_only=False)
+                
+                # 获取要加载的state_dict
+                # 优先使用checkpoint格式中的model_state_dict，否则直接使用整个checkpoint
                 if "model_state_dict" in checkpoint:
-                    self.model.load_state_dict(checkpoint["model_state_dict"])
+                    state_dict = checkpoint["model_state_dict"]
                 else:
-                    self.model.load_state_dict(checkpoint)
+                    state_dict = checkpoint
+                
+                # 处理键名：如果checkpoint保存的是UnetModel的state_dict（有"model."前缀），
+                # 需要去掉"model."前缀以匹配UNet的键名
+                if state_dict and any(key.startswith("model.") for key in state_dict.keys()):
+                    # 去掉"model."前缀
+                    new_state_dict = {}
+                    for key, value in state_dict.items():
+                        if key.startswith("model."):
+                            new_key = key[6:]  # 去掉"model."前缀（6个字符）
+                            new_state_dict[new_key] = value
+                        else:
+                            new_state_dict[key] = value
+                    state_dict = new_state_dict
+                
+                # 加载到self.model（UNet实例）
+                self.model.load_state_dict(state_dict, strict=False)
                 print(f"✅ 模型权重加载成功: {model_path}")
             except Exception as e2:
                 print(f"❌ 模型权重加载失败: {e2}")
