@@ -7,55 +7,92 @@ model:
   device: "cuda"
 
 data:
-  type: "csv"
+  type: "csv"                        # CSVDataManager -> create_dataloader -> CSVDataset
 
 csv:
 
-  csv_path: "/mnt/disk2/Dataset/csv_dataset/A172_0209.csv"       # flows2_path
+  # csv_path: "/mnt/disk2/Dataset/csv_dataset/A172_0209.csv"       # flows2_path
   # csv_path: "/mnt/disk2/labeled_dataset/20251229/crop_data_1408.csv"
-  # csv_path: "/mnt/disk2/Dataset/csv_dataset/temp_data_0202.csv"
+  csv_path: "/mnt/disk2/Dataset/csv_dataset/livecell.csv"
 
-  image_key: "image_path"      # CSV中图像路径的列名
-  target_key: "flows2_path"      # CSV中标签路径的列名
-  weight_key: "sample_weight"  # CSV中样本权重的列名（可选，如果不存在则使用统一权重）
-  data_root: ""
-  label_type: "flow"  # 可选值: "mask"（掩码）或 "flow_labels/flow"
-  imread_flag: -1  
-  repeat: 1
+  # csv_path: "/home/wsy_cellspace/data/aux_dataset.csv"
 
-  # 筛选配置（可选，用于过滤CSV中的特定数据）
-  filter_config:
-    cell_type: ["mEC-25", "A172", "A549"]           # 筛选特定细胞类型
-  #   source: ["finetune", "train"] # 筛选多个来源（支持列表）
-  #   condition: "control"          # 筛选特定条件
+  # 双 CSV 混合（可选；create_dataloader 中 ConcatDataset + WeightedRandomSampler）
+  secondary_csv: null
+  mix_ratio: 1.0
 
-# 只针对normalize_img
+  image_key: "image_path"            # CSV 中图像路径列
+  target_key: "nuc_channel_path"           # 掩码/流场训练时请改为 mask_path 或 flow 对应列
+  weight_key: "sample_weight"        # 可选；无此列则权重全 1；配合 SubsamplingEpochSampler 与 cell_type
+
+  data_root: ""                      # 空：CSV 内为绝对路径；否则路径相对 data_root
+  label_type: "mask"                 # mask / flow / flow_labels
+  imread_flag: -1                    # 与历史 yaml 兼容；CSVDataset 固定 tifffile+cv2，不读该字段
+  repeat: 1                          # 逻辑放大 len(dataset)；repeat>1 建议开 cache
+
+  # 筛选（可选），对应 create_dataset(..., filter_config=...)
+  # filter_config:
+  #   cell_type: ["mEC-25", "A172", "A549"]
+  #   source: ["finetune", "train"]
+  #   condition: "control"
+
+# 仅 normalize_img（见 src/utils/transforms）
 preprocessing:
   normalize: true
   invert: false
 
-# 针对random_rotate_and_resize(augment)
+# 与 CSVDataset._apply_transforms 一致；CSVDataManager 会合并 preprocessing 进 transform_config
 transform:
   target_size: [256, 256]
   enable_augmentation: true
+  enable_cache: true                 # 与顶层 cache.enabled 双开关，见 csv_dataset CSVDataset.__init__
   scale_range: 1.0
   rescale: null
   do_flip: true
   rotate: true
   invert: false
-  skip_file_check: true              # 跳过文件存在性检查，提升训练/推理速度（确保文件已存在）
+  skip_file_check: true              # true：跳过存在性检查以加速 I/O（需确认文件已就绪）
 
-# 缓存配置（优化IO效率）
+  rgb_input_channel_aug:
+    enabled: false
+    single_channel_zero_prob: 0.1
+    rgb_grayscale_prob: 0.1
+
+  channel_augment:
+    enabled: false
+    copy_zero_channels_prob: 0.1
+    brightness_std: 0.2
+    contrast_uniform_low: -2.0
+    contrast_uniform_high: 2.0
+
+  # w_unet 的 prepare_data 未做 batch 级退化，故 batch_level: false 时在 Dataset 内逐样本执行
+  degradation:
+    enabled: false
+    batch_level: false
+    prob: 0.5
+    poisson_noise: true
+    poisson_lam_range: [0.5, 5.0]
+    gaussian_blur: true
+    gaussian_sigma_range: [2.0, 8.0]
+    downsample: true
+    downsample_factor_range: [2.0, 10.0]
+    aniso_blur: true
+    aniso_factor_range: [2.0, 12.0]
+
+# LRU：get_image_cache / get_target_cache
 cache:
-  enabled: true                      # 是否启用LRU图像缓存，repeat>1时强烈建议启用
-  maxsize: 1000                      # 缓存最大条目数
-  memory_mb: 2048                    # 缓存最大内存(MB)
+  enabled: true
+  maxsize: 1000
+  memory_mb: 2048
 
 # 训练参数
 training:
   epochs: 150
-  batch_size: 4
-  accumulation_steps: 2  
+  batch_size: 32
+  accumulation_steps: 1
+  epoch_samples: 6400                  # 每epoch采样总基数N，每个cell_type采样 N×sample_weight 个样本
+                                       # 若cell_type样本不足则有放回重复采样，配合数据增强保证多样性
+                                       # 设为null则回退到旧逻辑（sample_weight×该cell_type样本数）
   
   # 混合精度训练（二选一，bfloat16优先）
   use_bfloat16: true                 # bfloat16混合精度，数值稳定，推荐使用
@@ -76,7 +113,7 @@ training:
     update_after_step: 0             # 在此步数后开始EMA更新
   
   # DataLoader 性能优化参数
-  num_workers: 8                     # 数据加载工作进程数，建议4-8，不超过CPU核心数
+  num_workers: 4                     # 数据加载工作进程数，建议4-8，不超过CPU核心数
   prefetch_factor: 2                 # 每个worker预取的批次数，建议值：2-4
   persistent_workers: true           # 是否保持worker进程存活，训练时建议True
   
@@ -101,11 +138,12 @@ training:
     betas: [0.9, 0.999]
 
 lr_scheduler:
-  enabled: true  
-  type: "cosine"  
+  enabled: true
+  type: "linear_warmup_cosine_decay"
   config:
-    T_max: 100              # 余弦退火周期数，设置为总训练epoch数
-    eta_min: 0              # 最小学习率
+    warmup_epochs: 10       # 线性 warmup 轮数；学习率从 warmup_start_lr 升到 target_lr
+    max_epochs: 150         # 与 training.epochs 一致；超过后学习率保持 min_lr
+    min_lr: 0           
 
 # 验证配置
 validation:
@@ -115,8 +153,8 @@ validation:
 
 # 早停配置
 early_stopping:
-  enabled: false  
-  patience: 10   
+  enabled: true  
+  patience: 100   
   min_delta: 0.0005  
   monitor: "loss" 
   mode: "min"     
@@ -126,7 +164,7 @@ seed: null
 # 检查点配置
 checkpoint:
   enabled: true
-  save_dir: "/mnt/disk2/Dataset/checkpoint/unet_cellpose/szbl_0212" 
+  save_dir: "/home/wsy_cellspace/data/checkpoint/unet_first_stage/0428" 
   save_frequency: 10  
   save_best: true  
   max_checkpoints: 20
@@ -138,13 +176,12 @@ checkpoint:
   # 检查点加载配置（用于恢复训练或微调）
   load_checkpoint:
     enabled: false              # 是否启用检查点加载
-    path: "/mnt/disk2/Dataset/checkpoint/unet_cellpose/szbl_0210/best_model.pth"                    # fine-tune
-    # path: "/mnt/disk2/Dataset/checkpoint/unet/szbl_0210/best_model.pth"                   # unet pre-trianed
-    load_model: true            # 是否加载模型权重（默认true）
-                                # - true: 加载checkpoint中的模型权重（恢复训练场景）
-                                # - false: 跳过模型权重加载，只加载优化器和lr_scheduler（微调场景，保留预训练权重）
-    load_optimizer: false        # 是否加载优化器状态
-    load_lr_scheduler: false     # 是否加载学习率调度器状态
+    path: "/home/wsy_cellspace/data/checkpoint/unet_first_stage/0428/best_model.pth"                    # fine-tune
+    # path: "/home/wsy_cellspace/data/checkpoint/unet_second_stage/0415/checkpoint_epoch_0100.pth"                   # unet pre-trianed
+    load_weight: true            # 是否加载模型权重（与优化器/调度器无关）
+    load_optimizer: false        # 是否加载优化器状态（默认 false；恢复训练请显式 true）
+    load_lr_scheduler: false     # 是否加载学习率调度器（默认 false）
+    resume_epoch: false 
 
 
 # Pipeline配置
@@ -155,6 +192,8 @@ pipeline:
     flow_threshold: 0.4
     cellprob_threshold: 0.0
     normalize: true             # prepare data时候的norm，目前无用
+    # ensemble 时 middle 通道 = alpha * sigmoid(unet_out)，alpha=sigmoid(alpha_logit)，默认可学习；初始 alpha 见下
+    flows_blend_alpha_init: 0.5
     min_size: 15
     stitch_threshold: 0.0
 
@@ -173,19 +212,19 @@ visualization:
 # WandB配置
 wandb:
   enabled: true                      
-  project: "cellinsight_unet"
-  name: "unet_cellpose_0212"
+  project: "unet_first_stage"
+  name: "0428"
   entity: "crxc"
   tags: ["unet"]
 
 inference:
-  output_dir: "/mnt/disk2/Dataset/pred_dataset/unet_pred_nuc/livecell_nuc"
+  output_dir: "/home/wsy_cellspace/data/results/ht_first"
   datasets:
-    train: flase
-    val: flase
-    test: flase
+    train: false
+    val: false
+    test: false
   # 级联ensemble配置：数据先经过model1，model1的输出再经过cellpose
   ensemble:
-    enabled: true
+    enabled: false
     model1_type: "cellpose"            # 前置模型类型，通过工厂函数创建（如unet、deeplab等）
     model1_path: "/home/wsy_cellspace/data/cpsam"                # 前置模型权重路径

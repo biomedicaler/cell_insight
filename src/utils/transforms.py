@@ -3,11 +3,12 @@ Copyright © 2025 Howard Hughes Medical Institute, Authored by Carsen Stringer ,
 """
 
 import logging
+from typing import List, Optional
 
 import cv2
 import numpy as np
 import torch
-from scipy.ndimage import gaussian_filter1d
+from scipy.ndimage import gaussian_filter, gaussian_filter1d
 from torch.fft import fft2, fftshift, ifft2
 
 transforms_logger = logging.getLogger(__name__)
@@ -793,7 +794,7 @@ def random_rotate_and_resize(
             Ly, Lx = X[n].shape[-2:]
             # generate random augmentation parameters
             flip = np.random.rand() > 0.5
-            should_invert = invert and (np.random.rand() > 0.5)
+            should_invert = invert and (np.random.rand() > 0.75)
             theta = np.random.rand() * np.pi * 2 if rotate else 0.0
             if scale_range is None:
                 scale[n] = 2 ** (4 * np.random.rand() - 2)
@@ -904,3 +905,270 @@ def random_rotate_and_resize(
                 lbl[n, -1] = v1 * np.cos(-theta) + v2 * np.sin(-theta)
 
     return imgi, lbl, scale
+
+
+def apply_rgb_input_channel_aug(
+    image: np.ndarray,
+    src_num_channels: int,
+    single_channel_zero_prob: float = 0.0,
+    rgb_grayscale_prob: float = 0.0,
+) -> np.ndarray:
+    """在几何缩放/旋转前对 H×W×3 做与「加载时通道策略」同分布的训练增强（需通过配置开启）。
+
+    Args:
+        image: H×W×3，与 Dataset 中 ``normalize_img`` 之后一致，一般为 float32。
+        src_num_channels: 转为 RGB 前的源通道数（1=单通道 repeat，2/3/…=多通道）；
+            若未知（如旧缓存无元数据）可传 -1，此时用通道间差分启发式粗判单通道/彩色。
+        single_channel_zero_prob: 对源为单通道 repeat 的 RGB，三通道独立置零的伯努利概率（0=关闭）。
+        rgb_grayscale_prob: 对源≥2 通道的图像，以该概率用 RGB 三通道均值灰度化并重复到 3 通道（0=关闭）。
+
+    Returns:
+        同形状 array；灰度化分支为 float 数组。
+    """
+    if image.ndim != 3 or image.shape[2] != 3:
+        return image
+    if single_channel_zero_prob <= 0.0 and rgb_grayscale_prob <= 0.0:
+        return image
+
+    eff_src = int(src_num_channels)
+    if eff_src < 0:
+        max_ptp = float(np.max(np.ptp(image, axis=2)))
+        eff_src = 1 if max_ptp < 1e-2 else 3
+
+    out = image
+    if eff_src == 1 and single_channel_zero_prob > 0.0:
+        out = np.ascontiguousarray(out).copy()
+        drop = np.random.random(3) < float(single_channel_zero_prob)
+        out[:, :, drop] = 0.0
+    elif eff_src >= 2 and rgb_grayscale_prob > 0.0:
+        if float(np.random.random()) < float(rgb_grayscale_prob):
+            rgb = out[:, :, :3].astype(np.float32, copy=False)
+            g = rgb.mean(axis=2, keepdims=True)
+            out = np.repeat(g, 3, axis=2)
+
+    return out
+
+
+def channel_shuffle_color_augment(
+    image: np.ndarray,
+    copy_zero_channels_prob: float = 0.1,
+    brightness_std: float = 0.2,
+    contrast_low: float = -2.0,
+    contrast_high: float = 2.0,
+    seed: Optional[int] = None,
+) -> np.ndarray:
+    """在几何增强之后、退化增强之前：通道重排，再以一定概率用非零通道填充全零通道，再逐通道亮度/对比度扰动。
+
+    Args:
+        image: H×W×C，float32，值域约 [0,1]。
+        copy_zero_channels_prob: 触发「随机非零通道复制到全零通道」的概率。
+        brightness_std: 每通道整体亮度偏移 ~ N(0, brightness_std)。
+        contrast_low/high: 对比度缩放系数，逐通道 out = mean + u * (x - mean)，u ~ U(low, high)。
+        seed: 随机种子；None 时使用全局 ``np.random``。
+
+    Returns:
+        同形状 float32，裁剪到 [0,1]。
+    """
+    out = np.ascontiguousarray(image, dtype=np.float32)
+    if out.ndim != 3 or out.shape[2] != 3:
+        return out
+
+    rng = np.random.RandomState(seed) if seed is not None else None
+
+    def _rand() -> float:
+        return float(rng.rand()) if rng is not None else float(np.random.rand())
+
+    def _permute(n: int) -> np.ndarray:
+        return rng.permutation(n) if rng is not None else np.random.permutation(n)
+
+    def _uniform(a: float, b: float) -> float:
+        return float(rng.uniform(a, b)) if rng is not None else float(np.random.uniform(a, b))
+
+    def _normal(mu: float, sigma: float) -> float:
+        return float(rng.normal(mu, sigma)) if rng is not None else float(np.random.normal(mu, sigma))
+
+    def _choice(arr: np.ndarray) -> int:
+        return int(rng.choice(arr)) if rng is not None else int(np.random.choice(arr))
+
+    perm = _permute(3)
+    out = out[:, :, perm].copy()
+
+    if _rand() < float(copy_zero_channels_prob):
+        eps = 1e-6
+        nonzero_idx = [i for i in range(3) if out[..., i].max() > eps]
+        zero_idx = [i for i in range(3) if out[..., i].max() <= eps]
+        if nonzero_idx and zero_idx:
+            src = _choice(np.array(nonzero_idx, dtype=np.int64))
+            for zi in zero_idx:
+                out[:, :, zi] = out[:, :, src]
+
+    for i in range(3):
+        ch = out[:, :, i]
+        mean = float(ch.mean())
+        cf = _uniform(float(contrast_low), float(contrast_high))
+        ch = mean + cf * (ch - mean)
+        ch = ch + _normal(0.0, float(brightness_std))
+        out[:, :, i] = ch
+
+    return np.clip(out, 0.0, 1.0).astype(np.float32)
+
+
+def _even_partition_1d(ids: np.ndarray, n_groups: int) -> List[np.ndarray]:
+    """将长度为 k 的下标数组均分为 n_groups 段，各段大小至多差 1（前 remainder 段多 1 个）。"""
+    k = len(ids)
+    if n_groups <= 0:
+        return []
+    base = k // n_groups
+    rem = k % n_groups
+    out: List[np.ndarray] = []
+    start = 0
+    for g in range(n_groups):
+        sz = base + (1 if g < rem else 0)
+        out.append(ids[start : start + sz])
+        start += sz
+    return out
+
+
+def build_pixel_degradation_batch_plan(
+    batch_size: int,
+    prob: float,
+    poisson_noise: bool = True,
+    gaussian_blur: bool = True,
+    downsample: bool = True,
+    aniso_blur: bool = True,
+    rng: Optional[np.random.RandomState] = None,
+) -> np.ndarray:
+    """
+    为整 batch 生成退化计划：约 ``prob`` 比例的样本做退化，这些样本在已开启的退化类型间尽量均匀分配。
+
+    Returns:
+        np.ndarray: shape ``(batch,)``，``int64``。-1 表示不退化；否则为 0–3（与 ``random_pixel_degradation`` 分支一致）。
+    """
+    if rng is None:
+        rng = np.random.RandomState()
+    available: List[int] = []
+    if poisson_noise:
+        available.append(0)
+    if gaussian_blur:
+        available.append(1)
+    if downsample:
+        available.append(2)
+    if aniso_blur:
+        available.append(3)
+    plan = np.full(batch_size, -1, dtype=np.int64)
+    if not available:
+        return plan
+    k = int(round(float(batch_size) * float(prob)))
+    k = max(0, min(batch_size, k))
+    if k == 0:
+        return plan
+    chosen = np.arange(batch_size, dtype=np.int64)
+    rng.shuffle(chosen)
+    chosen = chosen[:k]
+    rng.shuffle(chosen)
+    n_t = len(available)
+    parts = _even_partition_1d(chosen, n_t)
+    for gi, part in enumerate(parts):
+        typ = available[gi]
+        if len(part):
+            plan[part] = typ
+    return plan
+
+
+def random_pixel_degradation(
+    image: np.ndarray,
+    prob: float = 0.5,
+    poisson_noise: bool = True,
+    poisson_lam_range: tuple = (0.5, 5.0), # 根据论文测试参数，lambda通常较小以产生大噪声
+    gaussian_blur: bool = True,
+    gaussian_sigma_range: tuple = (2.0, 8.0),
+    downsample: bool = True,
+    downsample_factor_range: tuple = (2.0, 10.0),
+    aniso_blur: bool = True,
+    aniso_factor_range: tuple = (2.0, 12.0),
+    seed: int = None,
+    batch_plan: Optional[int] = None,
+    rng: Optional[np.random.RandomState] = None,
+) -> np.ndarray:
+    if rng is None:
+        if seed is not None:
+            rng = np.random.RandomState(seed)
+        else:
+            rng = np.random.RandomState()
+
+    available = []
+    if poisson_noise:
+        available.append(0)
+    if gaussian_blur:
+        available.append(1)
+    if downsample:
+        available.append(2)
+    if aniso_blur:
+        available.append(3)
+    if not available:
+        return image
+
+    if batch_plan is not None:
+        if batch_plan < 0:
+            return image
+        if batch_plan not in available:
+            return image
+        choice = batch_plan
+    else:
+        if rng.rand() > prob:
+            return image
+        choice = rng.choice(available)
+    h, w = image.shape[:2]
+    out = image.copy()
+
+    # 0 - 泊松噪声 (Shot Noise)
+    if choice == 0:
+        lam = rng.uniform(*poisson_lam_range)
+        noisy = rng.poisson(np.clip(out, 0, None) * lam) / lam
+        out = noisy.astype(np.float32)
+
+    # 1 - 高斯模糊 + 微弱泊松噪声
+    elif choice == 1:
+        sigma = rng.uniform(*gaussian_sigma_range)
+        for c in range(out.shape[2]):
+            out[:, :, c] = gaussian_filter(out[:, :, c], sigma=sigma)
+        out = rng.poisson(np.clip(out, 0, None) * 120.0) / 120.0
+        out = out.astype(np.float32)
+
+    # 2 - 各向同性下采样 
+    elif choice == 2:
+        factor = rng.uniform(*downsample_factor_range)
+        sigma = factor / 2.0  
+        
+        for c in range(out.shape[2]):
+            out[:, :, c] = gaussian_filter(out[:, :, c], sigma=sigma)
+            
+        small_h, small_w = max(1, int(h / factor)), max(1, int(w / factor))
+        small = cv2.resize(out, (small_w, small_h), interpolation=cv2.INTER_AREA)
+        out = cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
+
+    # 3 - 各向异性下采样
+    elif choice == 3:
+        factor = rng.uniform(*aniso_factor_range)
+        sigma = factor / 2.0
+        axis = rng.randint(0, 2)  # 0=垂直(y轴), 1=水平(x轴)
+        
+        for c in range(out.shape[2]):
+            out[:, :, c] = gaussian_filter1d(out[:, :, c], sigma=sigma, axis=axis)
+            
+        if axis == 0:
+            small_h, small_w = max(1, int(h / factor)), w
+        else:
+            small_h, small_w = h, max(1, int(w / factor))
+            
+        small = cv2.resize(out, (small_w, small_h), interpolation=cv2.INTER_AREA)
+        out = cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
+
+    # 1% - 99% 重新归一化
+    p1 = np.percentile(out, 1)
+    p99 = np.percentile(out, 99)
+    if p99 > p1:
+        out = (out - p1) / (p99 - p1)
+    out = np.clip(out, 0, 1).astype(np.float32)
+
+    return out

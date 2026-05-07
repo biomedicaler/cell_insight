@@ -52,7 +52,10 @@ class SeededDataLoader:
         self.dataset = dataloader.dataset
 
     def __iter__(self) -> Iterator:
-        """迭代器，在每个epoch开始时设置epoch"""
+        """迭代器，在每个epoch开始时设置epoch（同步到 sampler 和 dataset）"""
+        if hasattr(self.dataloader.sampler, 'set_epoch'):
+            self.dataloader.sampler.set_epoch(self.current_epoch)
+
         if isinstance(self.dataset, ConcatDataset):
             for ds in self.dataset.datasets:
                 if hasattr(ds, 'set_epoch'):
@@ -129,6 +132,7 @@ class CSVDataManager(BaseDataManager):
 
         self.prefetch_factor = self.loader_config.get("prefetch_factor", 2 if self.num_workers > 0 else None)
         self.persistent_workers = self.loader_config.get("persistent_workers", self.num_workers > 0)
+        self.epoch_samples = self.loader_config.get("epoch_samples", None)
         
         # 缓存配置
         cache_config = config.get("cache", {})
@@ -150,6 +154,8 @@ class CSVDataManager(BaseDataManager):
             logger.info(f"训练集每个样本重复次数 (repeat): {self.repeat}")
             logger.info(f"验证集和测试集 repeat: 1 (每个样本只评估一次)")
             logger.info(f"DataLoader配置: num_workers={self.num_workers}, prefetch_factor={self.prefetch_factor}, persistent_workers={self.persistent_workers}")
+            if self.epoch_samples is not None:
+                logger.info(f"采样配置: epoch_samples={self.epoch_samples} (每个cell_type采样 epoch_samples×sample_weight 个样本)")
             logger.info(f"缓存配置: enabled={self.enable_cache}, maxsize={self.cache_maxsize}, memory_mb={self.cache_memory_mb}")
 
             dataloader_kwargs = {
@@ -167,6 +173,7 @@ class CSVDataManager(BaseDataManager):
                 "is_training": True,
                 "seed": self.seed,
                 "repeat": self.repeat,
+                "epoch_samples": self.epoch_samples,
                 # 缓存配置
                 "enable_cache": self.enable_cache,
                 "cache_maxsize": self.cache_maxsize,
@@ -189,6 +196,7 @@ class CSVDataManager(BaseDataManager):
             val_dataloader_kwargs = dataloader_kwargs.copy()
             val_dataloader_kwargs["is_training"] = False
             val_dataloader_kwargs["repeat"] = 1
+            val_dataloader_kwargs["epoch_samples"] = None
 
             raw_val_loader = create_dataloader(
                 primary_csv_path=self.csv_path,
@@ -206,7 +214,8 @@ class CSVDataManager(BaseDataManager):
 
             test_dataloader_kwargs = dataloader_kwargs.copy()
             test_dataloader_kwargs["is_training"] = False
-            test_dataloader_kwargs["repeat"] = 1 
+            test_dataloader_kwargs["repeat"] = 1
+            test_dataloader_kwargs["epoch_samples"] = None
 
             raw_test_loader = create_dataloader(
                 primary_csv_path=self.csv_path,
@@ -284,7 +293,44 @@ class CSVDataManager(BaseDataManager):
 
     def set_inference_mode(self):
         self.set_training_mode(False)
+        self._rebuild_train_loader_for_inference()
     
+    def _rebuild_train_loader_for_inference(self):
+        """推理时重建 train loader：全量遍历、无子采样、无增强、repeat=1"""
+        inference_kwargs = {
+            "batch_size": self.batch_size,
+            "num_workers": self.num_workers,
+            "prefetch_factor": self.prefetch_factor,
+            "persistent_workers": self.persistent_workers,
+            "transform_config": self.transform_config,
+            "image_key": self.image_key,
+            "target_key": self.target_key,
+            "data_root": self.data_root,
+            "label_type": self.label_type,
+            "weight_key": self.weight_key,
+            "filter_config": self.filter_config,
+            "is_training": False,
+            "seed": self.seed,
+            "repeat": 1,
+            "epoch_samples": None,
+            "enable_cache": self.enable_cache,
+            "cache_maxsize": self.cache_maxsize,
+            "cache_memory_mb": self.cache_memory_mb,
+        }
+        raw_train_loader = create_dataloader(
+            primary_csv_path=self.csv_path,
+            secondary_csv_path=None,
+            mix_ratio=self.mix_ratio,
+            split="train",
+            worker_init_fn=self.worker_init_wrapper if self.seed is not None else None,
+            **inference_kwargs
+        )
+        self.train_loader = SeededDataLoader(raw_train_loader)
+        logger.info(
+            f"已为推理重建 train loader: {len(raw_train_loader.dataset)} 样本, "
+            f"is_training=False, repeat=1, 无子采样"
+        )
+
     def log_cache_stats(self):
         """打印缓存统计信息"""
         if not self.enable_cache:

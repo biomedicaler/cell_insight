@@ -4,16 +4,11 @@
 轻量级训练协调器，具体训练逻辑交给Pipeline处理
 --checkpoint_save_dir /mnt/disk1/cell_space/dataset/Incucyte_data/cell_1/checkpoints
 使用示例:
-    # 基本训练
+    # 基本训练（合并规则：命令行 > 配置文件 > 脚本默认值）
+    python train_models.py --models cellprob unet
+
+    # 命令行覆盖配置中的 training.epochs
     python train_models.py --models cellprob unet --epochs 50
-
-    # 使用随机种子进行可复现训练
-    python train_models.py --models cellprob unet --epochs 50 --seed 42
-
-    # 强制覆盖所有配置
-    python train_models.py --models cellprob --force_config \\
-        --epochs 100 --learning_rate 0.001 --batch_size 16 \\
-        --seed 123
 
     # 查看可用选项
     python train_models.py --list-models
@@ -34,6 +29,11 @@ project_root = Path(__file__).parent
 sys.path.insert(0, str(project_root))
 
 from src.models.auto_factory import AutoModelFactory
+
+# 脚本级默认值：仅当「命令行未传」且「合并后的配置里也未写」时使用（优先级最低）
+DEFAULT_TRAINING_EPOCHS = 100
+DEFAULT_SEED = 1314
+DEFAULT_INFERENCE_DATASETS = ["train", "val", "test"]
 
 
 def load_model_config(model_name: str) -> Dict[str, Any]:
@@ -58,14 +58,11 @@ def load_model_config(model_name: str) -> Dict[str, Any]:
 def merge_configs(
     base_config: Dict[str, Any], model_config: Dict[str, Any]
 ) -> Dict[str, Any]:
-    """合并基础配置和模型配置
+    """合并基础配置和模型配置（仅 YAML 层，不含命令行）。
 
-    Args:
-        base_config: 基础配置
-        model_config: 模型配置
-
-    Returns:
-        Dict[str, Any]: 合并后的配置
+    结果以 model_config（模型目录下 config.yaml）为底，base_config（--config 指定文件）
+    中的键递归覆盖。最终优先级在 train_single_model 内为：
+    命令行参数 > 本合并结果 > 脚本常量 DEFAULT_*。
     """
     # 以模型配置为基础
     merged_config = model_config.copy()
@@ -139,20 +136,20 @@ def train_single_model(
         base_config: 基础配置
         output_dir: 输出目录
         data_dir: 数据目录（覆盖配置文件）
-        force_config: 是否强制使用命令行参数，覆盖配置文件中的所有对应设置
-        epochs: 训练轮数（覆盖配置文件）
-        learning_rate: 学习率（覆盖配置文件）
-        batch_size: 批次大小（覆盖配置文件）
-        device: 训练设备（覆盖配置文件）
-        inference_datasets: 推理数据集列表（覆盖配置文件）
+        force_config: 已弃用，保留仅为兼容；实际优先级固定为 命令行 > 配置 > 脚本默认值
+        epochs: 训练轮数；非 None 时覆盖配置
+        learning_rate: 学习率；非 None 时覆盖配置
+        batch_size: 批次大小；非 None 时覆盖配置
+        device: 训练设备；非 None 时覆盖配置
+        inference_datasets: 推理数据集；非 None 且非空时覆盖配置
         early_stopping: 是否启用早停机制
         patience: 早停耐心值（多少个epoch没有改善就停止）
         min_delta: 早停最小改善阈值
         monitor_metric: 早停监控指标
-        seed: 随机种子（覆盖配置文件，用于可复现的训练）
-        checkpoint_save_dir: 检查点保存目录（覆盖配置文件）
-        save_frequency: 检查点保存频率（覆盖配置文件）
-        checkpoint_monitor: 检查点监控指标（覆盖配置文件）
+        seed: 随机种子；非 None 时覆盖配置，否则用配置或 DEFAULT_SEED
+        checkpoint_save_dir: 检查点目录；非 None 时覆盖配置
+        save_frequency: 保存频率；非 None 时覆盖配置
+        checkpoint_monitor: checkpoint 监控指标；非 None 时覆盖配置
 
     Returns:
         Dict[str, Any]: 训练结果
@@ -165,190 +162,109 @@ def train_single_model(
         # 设置日志
         logger = setup_logging(config, model_name)
 
-        # 处理数据目录
-        if data_dir:
-            if force_config:
-                # 强制覆盖模式：无论配置如何都使用命令行指定的路径
-                if "data" not in config:
-                    config["data"] = {}
-                config["data"]["data_dir"] = data_dir
-                # 如果是COCO格式，也更新coco配置
-                if "coco" in config["data"]:
-                    config["data"]["coco"]["data_dir"] = data_dir
-                logger.info(f"强制使用数据目录: {data_dir}")
-            else:
-                # 智能选择模式：如果配置中没有数据路径，则使用命令行指定的
-                config_data_dir = config.get("data", {}).get("data_dir")
-                if not config_data_dir:
-                    if "data" not in config:
-                        config["data"] = {}
-                    config["data"]["data_dir"] = data_dir
-                    # 如果是COCO格式，也更新coco配置
-                    if "coco" in config["data"]:
-                        config["data"]["coco"]["data_dir"] = data_dir
-                    logger.info(f"配置中未指定数据目录，使用: {data_dir}")
-                else:
-                    logger.info(f"使用配置中的数据目录: {config_data_dir}")
-
-        # 处理训练参数覆盖
         if force_config:
-            # 强制覆盖模式：使用命令行参数覆盖所有对应设置
-            if epochs is not None:
-                if "training" not in config:
-                    config["training"] = {}
-                config["training"]["epochs"] = epochs
-                logger.info(f"强制设置训练轮数: {epochs}")
+            logger.warning(
+                "--force_config 已弃用：参数合并规则固定为 命令行 > 配置文件 > 脚本默认值，无需再传此开关"
+            )
 
-            if learning_rate is not None:
-                if "training" not in config:
-                    config["training"] = {}
-                config["training"]["learning_rate"] = learning_rate
-                # 同时更新optimizer中的lr
-                if "optimizer" not in config["training"]:
-                    config["training"]["optimizer"] = {}
-                config["training"]["optimizer"]["lr"] = learning_rate
-                logger.info(f"强制设置学习率: {learning_rate}")
-
-            if batch_size is not None:
-                if "training" not in config:
-                    config["training"] = {}
-                config["training"]["batch_size"] = batch_size
-                logger.info(f"强制设置批次大小: {batch_size}")
-
-            if device is not None:
-                if "training" not in config:
-                    config["training"] = {}
-                config["training"]["device"] = device
-                logger.info(f"强制设置训练设备: {device}")
-
-            # 早停配置（force_config模式下，如果提供了命令行参数则覆盖）
-            if early_stopping is not None:
-                if "early_stopping" not in config:
-                    config["early_stopping"] = {}
-                config["early_stopping"]["enabled"] = early_stopping
-                config["early_stopping"]["patience"] = patience
-                config["early_stopping"]["min_delta"] = min_delta
-                config["early_stopping"]["monitor"] = monitor_metric
-                config["early_stopping"]["mode"] = "min"  # val_loss越小越好
-                logger.info(
-                    f"强制设置早停配置: enabled={early_stopping}, patience={patience}, min_delta={min_delta}, monitor={monitor_metric}"
-                )
-            else:
-                logger.info("force_config模式下未提供早停参数，使用config文件中的设置")
-
-            # 随机种子配置
-            if seed is not None:
-                config["seed"] = seed
-                logger.info(f"强制设置随机种子: {seed}")
+        # 数据目录：命令行 > 配置
+        if data_dir:
+            if "data" not in config:
+                config["data"] = {}
+            config["data"]["data_dir"] = data_dir
+            if "coco" in config["data"]:
+                config["data"]["coco"]["data_dir"] = data_dir
+            logger.info(f"数据目录（命令行）: {data_dir}")
         else:
-            # 智能选择模式：如果配置中没有设置，则使用命令行参数
-            if epochs is not None and config.get("training", {}).get("epochs") is None:
-                if "training" not in config:
-                    config["training"] = {}
-                config["training"]["epochs"] = epochs
-                logger.info(f"配置中未指定训练轮数，使用: {epochs}")
-
-            if (
-                learning_rate is not None
-                and config.get("training", {}).get("learning_rate") is None
-            ):
-                if "training" not in config:
-                    config["training"] = {}
-                config["training"]["learning_rate"] = learning_rate
-                if "optimizer" not in config["training"]:
-                    config["training"]["optimizer"] = {}
-                config["training"]["optimizer"]["lr"] = learning_rate
-                logger.info(f"配置中未指定学习率，使用: {learning_rate}")
-
-            if (
-                batch_size is not None
-                and config.get("training", {}).get("batch_size") is None
-            ):
-                if "training" not in config:
-                    config["training"] = {}
-                config["training"]["batch_size"] = batch_size
-                logger.info(f"配置中未指定批次大小，使用: {batch_size}")
-
-            if device is not None and config.get("training", {}).get("device") is None:
-                if "training" not in config:
-                    config["training"] = {}
-                config["training"]["device"] = device
-                logger.info(f"配置中未指定训练设备，使用: {device}")
-
-            # 早停配置（智能选择模式）
-            # 只有当config中没有enabled设置，且命令行参数提供了值时，才使用命令行参数
-            if config.get("early_stopping", {}).get("enabled") is None:
-                if early_stopping is not None:
-                    # 命令行参数提供了值，且config中没有设置
-                    if "early_stopping" not in config:
-                        config["early_stopping"] = {}
-                    config["early_stopping"]["enabled"] = early_stopping
-                    config["early_stopping"]["patience"] = patience
-                    config["early_stopping"]["min_delta"] = min_delta
-                    config["early_stopping"]["monitor"] = monitor_metric
-                    config["early_stopping"]["mode"] = "min"  # val_loss越小越好
-                    logger.info(
-                        f"配置中未指定早停设置，使用命令行参数: enabled={early_stopping}, patience={patience}, min_delta={min_delta}, monitor={monitor_metric}"
-                    )
-                else:
-                    # config中没有设置，命令行也没有提供，使用默认值False（禁用）
-                    if "early_stopping" not in config:
-                        config["early_stopping"] = {}
-                    config["early_stopping"]["enabled"] = False
-                    logger.info("配置中未指定早停设置，默认禁用早停")
+            config_data_dir = config.get("data", {}).get("data_dir")
+            if config_data_dir:
+                logger.info(f"数据目录（配置）: {config_data_dir}")
             else:
-                logger.info(f"使用配置中的早停设置: enabled={config.get('early_stopping', {}).get('enabled')}")
+                logger.warning("未设置 data.data_dir，请检查 YAML 或使用 --data_dir")
 
-            # 随机种子配置（智能选择模式）
-            if seed is not None and config.get("seed") is None:
-                config["seed"] = seed
-                logger.info(f"配置中未指定随机种子，使用: {seed}")
-            elif seed is not None:
-                logger.info(f"使用配置中的随机种子设置")
+        # 训练参数：命令行 > 配置 > 脚本默认（仅 epochs、seed 有脚本兜底）
+        if "training" not in config:
+            config["training"] = {}
+        t = config["training"]
+
+        if epochs is not None:
+            t["epochs"] = epochs
+            logger.info(f"训练轮数（命令行）: {epochs}")
+        elif t.get("epochs") is None:
+            t["epochs"] = DEFAULT_TRAINING_EPOCHS
+            logger.info(
+                f"训练轮数（脚本默认，配置未写）: {DEFAULT_TRAINING_EPOCHS}"
+            )
+
+        if learning_rate is not None:
+            t["learning_rate"] = learning_rate
+            if "optimizer" not in t:
+                t["optimizer"] = {}
+            t["optimizer"]["lr"] = learning_rate
+            logger.info(f"学习率（命令行）: {learning_rate}")
+
+        if batch_size is not None:
+            t["batch_size"] = batch_size
+            logger.info(f"批次大小（命令行）: {batch_size}")
+
+        if device is not None:
+            t["device"] = device
+            logger.info(f"训练设备（命令行）: {device}")
+
+        # 早停：命令行 > 配置；若均未启用则默认关闭
+        if early_stopping is not None:
+            if "early_stopping" not in config:
+                config["early_stopping"] = {}
+            config["early_stopping"]["enabled"] = early_stopping
+            config["early_stopping"]["patience"] = patience
+            config["early_stopping"]["min_delta"] = min_delta
+            config["early_stopping"]["monitor"] = monitor_metric
+            config["early_stopping"]["mode"] = "min"
+            logger.info(
+                f"早停（命令行）: enabled={early_stopping}, patience={patience}, "
+                f"min_delta={min_delta}, monitor={monitor_metric}"
+            )
+        elif config.get("early_stopping", {}).get("enabled") is None:
+            if "early_stopping" not in config:
+                config["early_stopping"] = {}
+            config["early_stopping"]["enabled"] = False
+            logger.info("早停（脚本默认）: 未在配置中启用，默认关闭")
+        else:
+            logger.info(
+                f"早停（配置）: enabled={config.get('early_stopping', {}).get('enabled')}"
+            )
+
+        # 随机种子：命令行 > 配置 > DEFAULT_SEED
+        if seed is not None:
+            config["seed"] = seed
+            logger.info(f"随机种子（命令行）: {seed}")
+        elif config.get("seed") is None:
+            config["seed"] = DEFAULT_SEED
+            logger.info(f"随机种子（脚本默认，配置未写）: {DEFAULT_SEED}")
+        else:
+            logger.info(f"随机种子（配置）: {config['seed']}")
 
         # Checkpoint配置覆盖
         if "checkpoint" not in config:
             config["checkpoint"] = {}
 
-        # 处理checkpoint保存目录 - 为每个模型创建子目录
-        if force_config:
-            if checkpoint_save_dir is not None:
-                # 为当前模型创建子目录
-                model_checkpoint_dir = Path(checkpoint_save_dir) / model_name
-                config["checkpoint"]["save_dir"] = str(model_checkpoint_dir)
-                logger.info(f"强制设置检查点保存目录: {model_checkpoint_dir}")
+        # Checkpoint：命令行 > 配置
+        if checkpoint_save_dir is not None:
+            model_checkpoint_dir = Path(checkpoint_save_dir) / model_name
+            config["checkpoint"]["save_dir"] = str(model_checkpoint_dir)
+            logger.info(f"检查点目录（命令行）: {model_checkpoint_dir}")
+        elif config.get("checkpoint", {}).get("save_dir"):
+            logger.info(
+                f"检查点目录（配置）: {config['checkpoint'].get('save_dir')}"
+            )
 
-            if save_frequency is not None:
-                config["checkpoint"]["save_frequency"] = save_frequency
-                logger.info(f"强制设置检查点保存频率: {save_frequency}")
+        if save_frequency is not None:
+            config["checkpoint"]["save_frequency"] = save_frequency
+            logger.info(f"检查点保存频率（命令行）: {save_frequency}")
 
-            if checkpoint_monitor is not None:
-                config["checkpoint"]["monitor"] = checkpoint_monitor
-                logger.info(f"强制设置检查点监控指标: {checkpoint_monitor}")
-        else:
-            # 智能选择模式：如果配置中没有设置，则使用命令行参数
-            if (
-                checkpoint_save_dir is not None
-                and config.get("checkpoint", {}).get("save_dir") is None
-            ):
-                # 为当前模型创建子目录
-                model_checkpoint_dir = Path(checkpoint_save_dir) / model_name
-                config["checkpoint"]["save_dir"] = str(model_checkpoint_dir)
-                logger.info(f"配置中未指定检查点保存目录，使用: {model_checkpoint_dir}")
-
-            if (
-                save_frequency is not None
-                and config.get("checkpoint", {}).get("save_frequency") is None
-            ):
-                config["checkpoint"]["save_frequency"] = save_frequency
-                logger.info(f"配置中未指定检查点保存频率，使用: {save_frequency}")
-
-            if (
-                checkpoint_monitor is not None
-                and config.get("checkpoint", {}).get("monitor") is None
-            ):
-                config["checkpoint"]["monitor"] = checkpoint_monitor
-                logger.info(f"配置中未指定检查点监控指标，使用: {checkpoint_monitor}")
+        if checkpoint_monitor is not None:
+            config["checkpoint"]["monitor"] = checkpoint_monitor
+            logger.info(f"检查点监控指标（命令行）: {checkpoint_monitor}")
 
         # 创建Pipeline
         factory = AutoModelFactory()
@@ -372,27 +288,26 @@ def train_single_model(
         # 设置推理输出目录为 output_dir/model_name
         config["inference"]["output_dir"] = str(output_dir / model_name)
 
-        # 设置推理数据集
-        if inference_datasets is not None:
-            if force_config:
-                # 强制覆盖模式：无论配置如何都使用命令行参数
-                config["inference"]["datasets"] = {
-                    "train": "train" in inference_datasets,
-                    "val": "val" in inference_datasets,
-                    "test": "test" in inference_datasets,
-                }
-                logger.info(f"强制设置推理数据集: {inference_datasets}")
-            else:
-                # 智能选择模式：如果配置中没有设置推理数据集，则使用命令行参数
-                if "datasets" not in config["inference"]:
-                    config["inference"]["datasets"] = {
-                        "train": "train" in inference_datasets,
-                        "val": "val" in inference_datasets,
-                        "test": "test" in inference_datasets,
-                    }
-                    logger.info(f"配置中未指定推理数据集，使用: {inference_datasets}")
-                else:
-                    logger.info(f"使用配置中的推理数据集设置")
+        # 推理数据集：命令行（非空）> 配置 > 脚本默认
+        if inference_datasets:
+            config["inference"]["datasets"] = {
+                "train": "train" in inference_datasets,
+                "val": "val" in inference_datasets,
+                "test": "test" in inference_datasets,
+            }
+            logger.info(f"推理数据集（命令行）: {inference_datasets}")
+        elif "datasets" not in config["inference"] or config["inference"].get(
+            "datasets"
+        ) is None:
+            ids = DEFAULT_INFERENCE_DATASETS
+            config["inference"]["datasets"] = {
+                "train": "train" in ids,
+                "val": "val" in ids,
+                "test": "test" in ids,
+            }
+            logger.info(f"推理数据集（脚本默认，配置未写）: {ids}")
+        else:
+            logger.info("推理数据集（配置）: 使用 inference.datasets")
 
         # 开始训练
         logger.info("开始训练...")
@@ -504,13 +419,13 @@ def main():
         "--data_dir",
         type=str,
         default=None,
-        help="数据目录（智能模式：如果配置中未指定则使用此路径）",
+        help="数据目录；传入则覆盖配置中的 data.data_dir",
     )
     parser.add_argument(
         "--force_config",
         action="store_true",
-        default=True,
-        help="强制模式：使用命令行参数覆盖配置文件中的所有对应设置",
+        default=False,
+        help="已弃用。合并规则固定为：命令行 > 配置文件 > 脚本默认值。传入时仅打印弃用提示。",
     )
     parser.add_argument(
         "--output_dir",
@@ -521,7 +436,11 @@ def main():
 
     # 训练参数
     parser.add_argument(
-        "--epochs", type=int, default=100, help="训练轮数（覆盖配置文件设置）"
+        "--epochs",
+        type=int,
+        default=None,
+        help="训练轮数。传入则覆盖配置；不传则用配置中的 training.epochs；配置也未写则用 %s"
+        % DEFAULT_TRAINING_EPOCHS,
     )
     parser.add_argument(
         "--learning_rate", type=float, default=None, help="学习率（覆盖配置文件设置）"
@@ -577,17 +496,20 @@ def main():
     parser.add_argument(
         "--seed",
         type=int,
-        default=1314,
-        help="随机种子（覆盖配置文件设置，用于可复现的训练）",
+        default=None,
+        help="随机种子；传入则覆盖配置。不传则用配置 seed；配置未写则用 %s"
+        % DEFAULT_SEED,
     )
 
     # 推理参数
     parser.add_argument(
         "--inference_datasets",
-        nargs="+",
+        nargs="*",
         choices=["train", "val", "test"],
-        default=["train", "val", "test"],
-        help="指定推理数据集（默认：train val test）",
+        default=None,
+        metavar="SPLIT",
+        help="推理数据集；传入则覆盖配置。不传则用配置 inference.datasets；"
+        "配置未写则用 %s" % " ".join(DEFAULT_INFERENCE_DATASETS),
     )
 
     parser.add_argument(

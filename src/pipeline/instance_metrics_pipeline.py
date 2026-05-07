@@ -1,83 +1,112 @@
 """
-instance_pipeline.py
-新逻辑：适用于实例分割 (Object-level)
-针对 Cellpose 输出的 Label Maps (整数 ID)
+instance_metrics_pipeline.py
+
+实例分割专用指标 Pipeline（针对 label-map 输出：0=背景, 1..N=实例 ID）。
+
+指标采用标准定义：
+
+- 检测：precision / recall / f1_score（IoU >= iou_threshold 贪心匹配）
+- 全景：PQ / SQ / RQ（Kirillov et al. 2019）
+      SQ = sum(IoU of matched) / TP
+      RQ = TP / (TP + 0.5*FP + 0.5*FN)  == F1
+      PQ = SQ * RQ
+- AP@0.5：COCO 风格 AP，需要 per-instance 置信度（来自 cellprob 的均值）
+- jaccard_50：TP/(TP+FP+FN) @ IoU=0.5（cellpose 原论文里叫 "AP"，保留做兼容/参考）
+- paper_ap：TP/(TP+FP+FN) @ IoU=0.5，先逐图计算再求平均（论文风格）
+- error_rate：(FP+FN)/(TP+FN) @ IoU=0.5，分母为 GT 实例总数，先逐图计算再求平均
+
+默认输出为**整批数据微平均（global aggregation）**作为主指标，
+另外给出逐图宏平均的 mean/std（键名带 _mean / _std）用于观察样本分布。
+paper_ap 和 error_rate 的主指标直接使用逐图宏平均。
 """
-import torch
-import numpy as np
+
 import logging
-from typing import Dict, Any, Optional, Union, Tuple
 from pathlib import Path
-import tifffile
+from typing import Any, Dict, Optional, Tuple, Union
+
 import cv2
+import numpy as np
+import tifffile
+import torch
 from PIL import Image
+
 from .base_pipeline import BasePipeline
 
 
 class InstanceMetricPipeline(BasePipeline):
-    """
-    实例分割专用 Pipeline
-    """
+    """实例分割指标 Pipeline"""
 
+    # ------------------------------------------------------------------ #
+    #  Init
+    # ------------------------------------------------------------------ #
     def __init__(self, config: Dict[str, Any]):
         super().__init__(config)
         self.metric_config = config.get("metrics", {})
         self.enable_metrics = self.metric_config.get("enabled", True)
 
-        # 匹配阈值
         self.iou_threshold = float(self.metric_config.get("iou_threshold", 0.5))
-        self.min_pixels = int(self.metric_config.get("min_pixels",10))
+        self.min_pixels = int(self.metric_config.get("min_pixels", 10))
+        # AP@0.5 始终在 IoU=0.5 匹配；jaccard_50 也一样
+        self.ap_iou = 0.5
 
         self.reset()
-        self.logger.info(f"Instance Pipeline Init (IoU Thr: {self.iou_threshold}, Min Pixels: {self.min_pixels})")
+        self.logger.info(
+            f"Instance Metric Pipeline Init "
+            f"(iou_threshold={self.iou_threshold}, ap_iou={self.ap_iou}, "
+            f"min_pixels={self.min_pixels})"
+        )
 
     def reset(self):
-        """重置状态"""
-        self.stats = {
-            "ap_50": [],
+        """重置状态（整批数据级聚合 + 逐图分布）"""
+        # 逐图分布：用于 *_mean / *_std
+        self.per_image_stats: Dict[str, list] = {
             "precision": [],
             "recall": [],
             "f1_score": [],
             "pq": [],
             "sq": [],
-            "rq": []
+            "rq": [],
+            "jaccard_50": [],
+            "ap_50": [],
+            "paper_ap": [],
+            "error_rate": [],
         }
 
-    def validate_epoch(self, val_loader) -> Dict[str, float]:
-        """
-        执行验证循环 - 针对实例分割优化
-        """
-        if not self.enable_metrics:
-            return {}
+        # 整批数据级聚合（主指标口径）
+        self.global_tp = 0          # @ iou_threshold
+        self.global_fp = 0
+        self.global_fn = 0
+        self.global_iou_sum = 0.0   # matched IoU sum @ iou_threshold
 
-        self.model.eval()
-        self.reset()
+        self.global_tp_50 = 0       # @ 0.5（用于 jaccard_50）
+        self.global_fp_50 = 0
+        self.global_fn_50 = 0
 
-        with torch.no_grad():
-            for i, batch in enumerate(val_loader):
-                processed = self.prepare_data(batch)
-                inputs = processed["input"].to(self.device)
-                targets = processed["targets"]
-                preds = self.model(inputs)
-                preds_np = self._to_numpy_label(preds)
-                targets_np = self._to_numpy_label(targets['mask'] if isinstance(targets, dict) else targets)
-                batch_size = len(preds_np)
-                for b in range(batch_size):
-                    self.update(preds_np[b], targets_np[b])
+        # 全图 (score, is_tp) 列表 + 全图 GT 总数，用于全局 AP@0.5
+        self.ap_scores: list = []   # list of (float score, int is_tp)
+        self.total_gt_50 = 0
 
-        return self.compute()
+        self.num_images_used = 0
 
-    def update(self, pred_map: np.ndarray, gt_map: np.ndarray, cellprob: Optional[np.ndarray] = None):
+    # ================================================================== #
+    #  核心：单张图更新
+    # ================================================================== #
+    def update(
+        self,
+        pred_map: np.ndarray,
+        gt_map: np.ndarray,
+        cellprob: Optional[np.ndarray] = None,
+    ):
+        """更新一张图的统计量
+
+        Args:
+            pred_map: (H, W) int, 0=背景, 1..N=预测实例 ID
+            gt_map:   (H, W) int, 0=背景, 1..N=GT 实例 ID
+            cellprob: (H, W) float, 可选；提供则计算标准 AP@0.5
         """
-        计算单张图的实例分割指标
-        输入: 
-            pred_map: (H, W) int32 数组, 0=背景, 1..N=细胞ID
-            gt_map: (H, W) int32 数组, 0=背景, 1..N=细胞ID
-            cellprob: (H, W) float32 数组, 可选的细胞概率图，用于计算 AP@0.5
-        """
-        p_ids = np.unique(pred_map);
+        p_ids = np.unique(pred_map)
         p_ids = p_ids[p_ids != 0]
-        g_ids = np.unique(gt_map);
+        g_ids = np.unique(gt_map)
         g_ids = g_ids[g_ids != 0]
 
         p_ids = self._filter_small_instances(pred_map, p_ids)
@@ -85,105 +114,170 @@ class InstanceMetricPipeline(BasePipeline):
 
         n_p, n_g = len(p_ids), len(g_ids)
 
-        # 边界情况处理
-        if n_g == 0 and n_p == 0:
-            self.stats["ap_50"].append(1.0)
-            self.stats["precision"].append(1.0)
-            self.stats["recall"].append(1.0)
-            self.stats["f1_score"].append(1.0)
-            self.stats["pq"].append(1.0)
-            self.stats["sq"].append(1.0)
-            self.stats["rq"].append(1.0)
-            return
-        
-        if n_g == 0 or n_p == 0:
-            self.stats["ap_50"].append(0.0)
-            self.stats["precision"].append(0.0)
-            self.stats["recall"].append(0.0)
-            self.stats["f1_score"].append(0.0)
-            self.stats["pq"].append(0.0)
-            self.stats["sq"].append(0.0)
-            self.stats["rq"].append(0.0)
+        # 空图：两边都空时没有信息，跳过（不再记 1.0 抬高整体分数）
+        if n_p == 0 and n_g == 0:
             return
 
-        iou_matrix = self._compute_iou_matrix(pred_map, gt_map, p_ids, g_ids)
+        # 构造 IoU 矩阵（允许其中一边为 0）
+        if n_p > 0 and n_g > 0:
+            iou_matrix = self._compute_iou_matrix(pred_map, gt_map, p_ids, g_ids)
+        else:
+            iou_matrix = np.zeros((n_p, n_g), dtype=np.float32)
 
-        tp = 0
-        matched_p = set()  
-        matched_g = set()  
+        # ---- 主阈值下的贪心匹配（支持 P/R/F1/PQ/SQ/RQ）----
+        tp, fp, fn, iou_sum, _ = self._greedy_match(iou_matrix, self.iou_threshold)
 
-        row_indices, col_indices = np.where(iou_matrix >= self.iou_threshold)
-        iou_values = iou_matrix[row_indices, col_indices]
-        
-        sort_indices = np.argsort(iou_values)[::-1]
-        matches = [(iou_values[i], row_indices[i], col_indices[i]) for i in sort_indices]
-
-        for iou_val, row_idx, col_idx in matches:
-            if row_idx not in matched_p and col_idx not in matched_g:
-                tp += 1
-                matched_p.add(row_idx)
-                matched_g.add(col_idx)
-
-        fp = n_p - tp
-        fn = n_g - tp
-
-        eps = 1e-6
-        precision = tp / (tp + fp + eps)
-        recall = tp / (tp + fn + eps)
-        f1_score = 2 * precision * recall / (precision + recall + eps)
-
-        pq_tp, pq_matched_iou_sum = self._compute_pq_with_greedy(
-            iou_matrix, self.iou_threshold
+        # 逐图指标
+        eps = 1e-12
+        precision = tp / (tp + fp) if (tp + fp) > 0 else 0.0
+        recall = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+        f1 = (
+            2.0 * tp / (2.0 * tp + fp + fn) if (2.0 * tp + fp + fn) > 0 else 0.0
         )
-        
-        sq = pq_matched_iou_sum / (pq_tp + eps)  # Segmentation Quality: 平均匹配 IoU
-        rq = f1_score  # Recognition Quality: F1 Score (使用贪心策略的 F1)
-        pq = sq * rq  # Panoptic Quality: SQ * RQ
+        sq = iou_sum / tp if tp > 0 else 0.0
+        rq = f1  # 在此统计口径下 RQ 与 F1 数值恒等
+        pq = sq * rq
 
-        ap_50_tp = 0
-        ap_50_matched_p = set()
-        ap_50_matched_g = set()
-        
-        ap_50_row_indices, ap_50_col_indices = np.where(iou_matrix >= 0.5)
-        ap_50_iou_values = iou_matrix[ap_50_row_indices, ap_50_col_indices]
-        
-        ap_50_sort_indices = np.argsort(ap_50_iou_values)[::-1]
-        ap_50_matches = [(ap_50_iou_values[i], ap_50_row_indices[i], ap_50_col_indices[i]) 
-                         for i in ap_50_sort_indices]
+        # ---- IoU=0.5 下的独立匹配（支持 jaccard_50 / ap_50）----
+        tp50, fp50, fn50, _, _ = self._greedy_match(iou_matrix, self.ap_iou)
+        jaccard_50 = (
+            tp50 / (tp50 + fp50 + fn50) if (tp50 + fp50 + fn50) > 0 else 0.0
+        )
 
-        for iou_val, row_idx, col_idx in ap_50_matches:
-            if row_idx not in ap_50_matched_p and col_idx not in ap_50_matched_g:
-                ap_50_tp += 1
-                ap_50_matched_p.add(row_idx)
-                ap_50_matched_g.add(col_idx)
-
-        ap_50_fp = n_p - ap_50_tp
-        ap_50 = ap_50_tp / (ap_50_tp + ap_50_fp + eps)
-
-        if cellprob is not None and n_p > 0:
-            ap_50 = self._compute_ap_with_cellprob(
-                pred_map, gt_map, p_ids, g_ids, cellprob, iou_threshold=0.5
+        # ---- AP@0.5（需要 cellprob）----
+        if cellprob is not None and n_p > 0 and n_g > 0:
+            per_image_ap, per_pred_scores, per_pred_is_tp = (
+                self._compute_ap_at_iou(
+                    pred_map, iou_matrix, p_ids, cellprob, n_g, iou_thr=self.ap_iou
+                )
             )
+            # 全局累计
+            for s, t in zip(per_pred_scores, per_pred_is_tp):
+                self.ap_scores.append((float(s), int(t)))
+        elif n_p == 0 and n_g > 0:
+            per_image_ap = 0.0  # 漏检全 GT
+        elif n_p > 0 and n_g == 0:
+            per_image_ap = 0.0  # 全是 FP
+            # 仍然把这些 FP 贡献到全局 AP（score 未知时用 jaccard 式近似）
+            if cellprob is not None:
+                for p_id in p_ids:
+                    m = pred_map == p_id
+                    s = float(np.mean(cellprob[m])) if np.any(m) else 0.0
+                    self.ap_scores.append((s, 0))
+        else:
+            # cellprob 缺失：回退为 jaccard_50
+            per_image_ap = jaccard_50
 
-        self.stats["ap_50"].append(ap_50)
-        self.stats["precision"].append(precision)
-        self.stats["recall"].append(recall)
-        self.stats["f1_score"].append(f1_score)
-        self.stats["pq"].append(pq)
-        self.stats["sq"].append(sq)
-        self.stats["rq"].append(rq)
+        # ---- 记录逐图 ----
+        self.per_image_stats["precision"].append(precision)
+        self.per_image_stats["recall"].append(recall)
+        self.per_image_stats["f1_score"].append(f1)
+        self.per_image_stats["sq"].append(sq)
+        self.per_image_stats["rq"].append(rq)
+        self.per_image_stats["pq"].append(pq)
+        self.per_image_stats["jaccard_50"].append(jaccard_50)
+        self.per_image_stats["ap_50"].append(per_image_ap)
+        self.per_image_stats["paper_ap"].append(jaccard_50)
+        n_gt_50 = tp50 + fn50  # == n_g
+        error_rate = (fp50 + fn50) / n_gt_50 if n_gt_50 > 0 else 0.0
+        self.per_image_stats["error_rate"].append(error_rate)
 
-    def compute_inference_metrics(self, inference_results: Dict[str, Any]) -> Optional[Dict[str, float]]:
-        """计算推理metrics（重写BasePipeline方法）
+        # ---- 记录全局 ----
+        self.global_tp += tp
+        self.global_fp += fp
+        self.global_fn += fn
+        self.global_iou_sum += iou_sum
+
+        self.global_tp_50 += tp50
+        self.global_fp_50 += fp50
+        self.global_fn_50 += fn50
+
+        self.total_gt_50 += n_g
+        self.num_images_used += 1
+
+    # ================================================================== #
+    #  聚合
+    # ================================================================== #
+    def compute(self) -> Dict[str, float]:
+        """整批数据聚合，返回主指标（micro）+ 逐图分布（macro mean/std）"""
+        res: Dict[str, float] = {}
+
+        # ---- micro（主指标）----
+        gtp, gfp, gfn = self.global_tp, self.global_fp, self.global_fn
+        precision = gtp / (gtp + gfp) if (gtp + gfp) > 0 else 0.0
+        recall = gtp / (gtp + gfn) if (gtp + gfn) > 0 else 0.0
+        f1 = (
+            2.0 * gtp / (2.0 * gtp + gfp + gfn)
+            if (2.0 * gtp + gfp + gfn) > 0
+            else 0.0
+        )
+        sq = self.global_iou_sum / gtp if gtp > 0 else 0.0
+        rq = f1
+        pq = sq * rq
+
+        tp50, fp50, fn50 = (
+            self.global_tp_50,
+            self.global_fp_50,
+            self.global_fn_50,
+        )
+        jaccard_50 = (
+            tp50 / (tp50 + fp50 + fn50) if (tp50 + fp50 + fn50) > 0 else 0.0
+        )
+
+        # 全局 AP@0.5
+        if self.ap_scores and self.total_gt_50 > 0:
+            ap_50 = self._compute_global_ap(self.ap_scores, self.total_gt_50)
+        else:
+            # 没有 cellprob 时，退化使用 jaccard_50 作为 ap_50
+            if not self.ap_scores and self.num_images_used > 0:
+                self.logger.warning(
+                    "未提供 cellprob，ap_50 退化为 jaccard_50（非标准 COCO AP）"
+                )
+            ap_50 = jaccard_50
+
+        res.update(
+            {
+                "precision": precision,
+                "recall": recall,
+                "f1_score": f1,
+                "sq": sq,
+                "rq": rq,
+                "pq": pq,
+                "jaccard_50": jaccard_50,
+                "ap_50": ap_50,
+            }
+        )
+
+        # ---- paper_ap / error_rate（主指标即 per-image 宏平均）----
+        pa_vals = self.per_image_stats.get("paper_ap", [])
+        er_vals = self.per_image_stats.get("error_rate", [])
+        res["paper_ap"] = float(np.mean(pa_vals)) if pa_vals else 0.0
+        res["error_rate"] = float(np.mean(er_vals)) if er_vals else 0.0
+
+        # ---- macro（逐图分布）----
+        for k, values in self.per_image_stats.items():
+            if values:
+                res[f"{k}_mean"] = float(np.mean(values))
+                res[f"{k}_std"] = float(np.std(values))
+            else:
+                res[f"{k}_mean"] = 0.0
+                res[f"{k}_std"] = 0.0
+
+        return res
+
+    # ================================================================== #
+    #  推理入口：消费 cellpose_pipeline_v2.inference_dataset 的返回
+    # ================================================================== #
+    def compute_inference_metrics(
+        self, inference_results: Dict[str, Any]
+    ) -> Optional[Dict[str, float]]:
+        """计算推理 metrics
 
         Args:
-            inference_results: 推理结果字典，包含：
-                - pred_mask: List[np.ndarray] - 预测的masks列表
-                - cell_probability: List[np.ndarray] - 细胞概率列表
-                - gt_mask: List[Union[str, Path]] - 真实mask路径列表
-
-        Returns:
-            Optional[Dict[str, float]]: 计算得到的metrics字典，如果没有计算则返回None
+            inference_results: 需包含
+                - pred_mask: List[np.ndarray]           # 预测实例 label map
+                - gt_mask:   List[Union[str, Path, np.ndarray]]
+                - cell_probability: Optional[List[np.ndarray]]  # 可选，用于 AP
         """
         if not self.enable_metrics:
             return None
@@ -195,11 +289,10 @@ class InstanceMetricPipeline(BasePipeline):
         cellprob_list = inference_results.get("cell_probability")
 
         if pred_mask_list is None:
-            self.logger.warning("results中缺少pred_mask")
+            self.logger.warning("results 中缺少 pred_mask")
             return None
-
         if gt_mask_list is None:
-            self.logger.warning("results中缺少gt_mask")
+            self.logger.warning("results 中缺少 gt_mask")
             return None
 
         if not isinstance(pred_mask_list, list):
@@ -212,15 +305,17 @@ class InstanceMetricPipeline(BasePipeline):
         if len(pred_mask_list) == 0:
             self.logger.warning("没有可用的预测结果")
             return None
-
         if len(pred_mask_list) != len(gt_mask_list):
-            self.logger.warning(f"pred_mask和gt_mask列表长度不匹配: pred={len(pred_mask_list)}, gt={len(gt_mask_list)}")
+            self.logger.warning(
+                f"pred_mask 和 gt_mask 长度不匹配: "
+                f"pred={len(pred_mask_list)}, gt={len(gt_mask_list)}"
+            )
             return None
 
-        failed_samples = 0
-        skipped_samples = 0
-        
-        for idx, (pred_mask, gt_mask) in enumerate(zip(pred_mask_list, gt_mask_list)):
+        failed, skipped = 0, 0
+        for idx, (pred_mask, gt_mask) in enumerate(
+            zip(pred_mask_list, gt_mask_list)
+        ):
             try:
                 gt_mask = self._load_mask_if_needed(gt_mask)
                 pred_mask = self._to_numpy_label(pred_mask)
@@ -231,8 +326,10 @@ class InstanceMetricPipeline(BasePipeline):
                     gt_mask = gt_mask.squeeze()
 
                 if pred_mask.ndim != 2 or gt_mask.ndim != 2:
-                    self.logger.warning(f"样本 {idx}: pred_mask或gt_mask的维度不正确: pred={pred_mask.ndim}, gt={gt_mask.ndim}")
-                    skipped_samples += 1
+                    self.logger.warning(
+                        f"样本 {idx}: 维度不正确 pred={pred_mask.ndim}, gt={gt_mask.ndim}"
+                    )
+                    skipped += 1
                     continue
 
                 cellprob = None
@@ -240,271 +337,289 @@ class InstanceMetricPipeline(BasePipeline):
                     cellprob = cellprob_list[idx]
                     if isinstance(cellprob, torch.Tensor):
                         cellprob = cellprob.detach().cpu().numpy()
-                    cellprob = np.array(cellprob)
+                    cellprob = np.asarray(cellprob)
                     if cellprob.ndim > 2:
                         cellprob = cellprob.squeeze()
                     if cellprob.shape != pred_mask.shape:
-                        self.logger.warning(f"样本 {idx}: cellprob形状与pred_mask不匹配，跳过使用cellprob")
+                        self.logger.warning(
+                            f"样本 {idx}: cellprob shape 与 pred 不匹配，忽略 cellprob"
+                        )
                         cellprob = None
 
                 self.update(pred_mask, gt_mask, cellprob=cellprob)
 
             except Exception as e:
-                failed_samples += 1
+                failed += 1
                 self.logger.warning(f"处理样本 {idx} 时出错: {e}")
-                continue
 
-        # 记录处理统计信息
-        total_samples = len(pred_mask_list)
-        successful_samples = total_samples - failed_samples - skipped_samples
-        
-        if failed_samples > 0 or skipped_samples > 0:
+        total = len(pred_mask_list)
+        successful = total - failed - skipped
+        if failed or skipped:
             self.logger.info(
-                f"样本处理统计: 总计={total_samples}, "
-                f"成功={successful_samples}, "
-                f"失败={failed_samples}, "
-                f"跳过={skipped_samples}"
+                f"样本处理统计: 总计={total}, 成功={successful}, "
+                f"失败={failed}, 跳过={skipped}"
             )
 
-        if successful_samples == 0:
-            self.logger.warning("没有成功处理的样本，无法计算metrics")
+        if successful == 0:
+            self.logger.warning("没有成功处理的样本，无法计算 metrics")
             return None
 
         return self.compute()
 
-    def _load_mask_if_needed(self, mask: Union[np.ndarray, str, Path]) -> np.ndarray:
-        """如果需要，从文件路径加载mask
+    # ================================================================== #
+    #  已废弃路径：通用 validate_epoch 假设模型直接输出 label map
+    # ------------------------------------------------------------------
+    #  对 Cellpose/UNet 等输出 flow/logits 的模型不适用，
+    #  请在子类中重写（或直接走 compute_inference_metrics）。
+    # ================================================================== #
+    def validate_epoch(self, val_loader) -> Dict[str, float]:
+        if not self.enable_metrics:
+            return {}
+        self.logger.warning(
+            "InstanceMetricPipeline.validate_epoch 默认假设 model(inputs) 直接输出 "
+            "label map，对 Cellpose/UNet 等模型不适用。请在子类中重写。"
+        )
+        self.model.eval()
+        self.reset()
+        with torch.no_grad():
+            for batch in val_loader:
+                processed = self.prepare_data(batch)
+                inputs = processed["input"].to(self.device)
+                targets = processed["targets"]
+                preds = self.model(inputs)
+                preds_np = self._to_numpy_label(preds)
+                gt_np = self._to_numpy_label(
+                    targets["mask"] if isinstance(targets, dict) else targets
+                )
+                for b in range(len(preds_np)):
+                    self.update(preds_np[b], gt_np[b])
+        return self.compute()
 
-        Args:
-            mask: mask数组、文件路径字符串或Path对象
+    # ================================================================== #
+    #  匹配 & AP 工具
+    # ================================================================== #
+    def _greedy_match(
+        self, iou_matrix: np.ndarray, iou_threshold: float
+    ) -> Tuple[int, int, int, float, set]:
+        """按 IoU 从大到小贪心匹配（不依赖 confidence）
 
         Returns:
-            np.ndarray: mask数组
-        """
-        if isinstance(mask, np.ndarray):
-            return mask
-
-        mask_path = Path(mask) if isinstance(mask, str) else mask
-
-        if not mask_path.exists():
-            raise FileNotFoundError(f"Mask文件不存在: {mask_path}")
-
-        try:
-            suffix = mask_path.suffix.lower()
-            if suffix in [".tif", ".tiff"]:
-                mask_array = tifffile.imread(str(mask_path))
-            elif suffix == ".npy":
-                mask_array = np.load(mask_path)
-            elif suffix in [".png", ".jpg", ".jpeg"]:
-                mask_array = np.array(Image.open(mask_path))
-            else:
-                mask_array = cv2.imread(str(mask_path), cv2.IMREAD_UNCHANGED)
-                if mask_array is None:
-                    raise ValueError(f"不支持的文件格式: {suffix}")
-
-            if mask_array.ndim > 2:
-                mask_array = mask_array.squeeze()
-                if mask_array.ndim == 3:
-                    mask_array = mask_array[:, :, 0]
-
-            return mask_array.astype(np.int32)
-
-        except Exception as e:
-            raise RuntimeError(f"加载mask文件失败 {mask_path}: {e}")
-
-
-    def compute(self) -> Dict[str, float]:
-        """计算平均值和标准差
-        
-        Returns:
-            Dict[str, float]: 包含以下格式的字典：
-                - {metric_name}: mean值（向后兼容）
-                - {metric_name}_mean: mean值
-                - {metric_name}_std: std值
-        """
-        res = {}
-        for k, v_list in self.stats.items():
-            if v_list:
-                mean_val = float(np.mean(v_list))
-                std_val = float(np.std(v_list))
-                res[k] = mean_val 
-                res[f"{k}_mean"] = mean_val  
-                res[f"{k}_std"] = std_val    
-            else:
-                res[k] = 0.0
-                res[f"{k}_mean"] = 0.0
-                res[f"{k}_std"] = 0.0
-        return res
-
-    def _compute_pq_with_greedy(
-        self,
-        iou_matrix: np.ndarray,
-        iou_threshold: float
-    ) -> Tuple[int, float]:
-        """
-        使用贪心策略计算匹配，用于 PQ 计算
-        
-        Args:
-            iou_matrix: (n_p, n_g) IoU 矩阵
-            iou_threshold: IoU 阈值
-            
-        Returns:
-            tuple: (tp数量, 匹配的IoU总和)
+            tp, fp, fn, matched_iou_sum, matched_pred_indices
         """
         n_p, n_g = iou_matrix.shape
-        
         if n_p == 0 or n_g == 0:
-            return 0, 0.0
-        
-        tp = 0
-        matched_iou_sum = 0.0
-        matched_p = set()
-        matched_g = set()
-        
-        row_indices, col_indices = np.where(iou_matrix >= iou_threshold)
-        iou_values = iou_matrix[row_indices, col_indices]
-        
-        sort_indices = np.argsort(iou_values)[::-1]
-        
-        for i in sort_indices:
-            row_idx = row_indices[i]
-            col_idx = col_indices[i]
-            if row_idx not in matched_p and col_idx not in matched_g:
-                tp += 1
-                matched_p.add(row_idx)
-                matched_g.add(col_idx)
-                matched_iou_sum += iou_values[i]
-        
-        return tp, matched_iou_sum
+            return 0, n_p, n_g, 0.0, set()
 
-    def _compute_ap_with_cellprob(
-        self, 
-        pred_map: np.ndarray, 
-        gt_map: np.ndarray, 
-        p_ids: np.ndarray, 
-        g_ids: np.ndarray, 
-        cellprob: np.ndarray,
-        iou_threshold: float = 0.5
-    ) -> float:
-        """
-        使用 cellprob 计算 AP@0.5
-        
-        Args:
-            pred_map: 预测mask
-            gt_map: 真实mask
-            p_ids: 预测实例ID列表
-            g_ids: 真实实例ID列表
-            cellprob: 细胞概率图
-            iou_threshold: IoU阈值（默认0.5）
-            
-        Returns:
-            AP@0.5 值
-        """
-        n_p, n_g = len(p_ids), len(g_ids)
-        
-        if n_p == 0:
-            return 0.0
-        if n_g == 0:
-            return 0.0
-        
-        pred_confidences = []
-        for p_id in p_ids:
-            mask = (pred_map == p_id)
-            if np.any(mask):
-                conf = np.mean(cellprob[mask])
-                pred_confidences.append(conf)
-            else:
-                pred_confidences.append(0.0)
-        
-        pred_confidences = np.array(pred_confidences)
-        
-        iou_matrix = self._compute_iou_matrix(pred_map, gt_map, p_ids, g_ids)
-        
-        sorted_indices = np.argsort(pred_confidences)[::-1]
-        
+        rows, cols = np.where(iou_matrix >= iou_threshold)
+        if len(rows) == 0:
+            return 0, n_p, n_g, 0.0, set()
+
+        ious = iou_matrix[rows, cols]
+        order = np.argsort(ious)[::-1]
+
+        matched_p: set = set()
+        matched_g: set = set()
+        matched_iou_sum = 0.0
         tp = 0
-        fp = 0
-        matched_g = set()
-        precisions = []
-        recalls = []
-        
-        for pred_idx in sorted_indices:
-            matched_gt_indices = np.where(iou_matrix[pred_idx, :] >= iou_threshold)[0]
-            
-            best_match = None
-            best_iou = 0.0
-            for gt_idx in matched_gt_indices:
-                if gt_idx not in matched_g:
-                    iou_val = iou_matrix[pred_idx, gt_idx]
-                    if iou_val > best_iou:
-                        best_iou = iou_val
-                        best_match = gt_idx
-            
-            if best_match is not None:
+
+        for k in order:
+            r, c = int(rows[k]), int(cols[k])
+            if r not in matched_p and c not in matched_g:
+                matched_p.add(r)
+                matched_g.add(c)
+                matched_iou_sum += float(ious[k])
                 tp += 1
-                matched_g.add(best_match)
+
+        fp = n_p - tp
+        fn = n_g - tp
+        return tp, fp, fn, matched_iou_sum, matched_p
+
+    def _compute_ap_at_iou(
+        self,
+        pred_map: np.ndarray,
+        iou_matrix: np.ndarray,
+        p_ids: np.ndarray,
+        cellprob: np.ndarray,
+        n_g: int,
+        iou_thr: float = 0.5,
+    ) -> Tuple[float, np.ndarray, np.ndarray]:
+        """单张图 COCO 风格 AP@iou_thr
+
+        每个预测实例的置信度 = cellprob 在该实例像素上的均值；
+        按置信度降序，每个预测匹配到 IoU >= iou_thr 的最佳未匹配 GT。
+
+        Returns:
+            ap: float, 该图 AP
+            scores: (n_p,) 每个预测的 confidence
+            is_tp:  (n_p,) 是否被匹配（1/0）
+        """
+        n_p = len(p_ids)
+        if n_p == 0 or n_g == 0:
+            return 0.0, np.zeros(0), np.zeros(0, dtype=np.int32)
+
+        scores = np.zeros(n_p, dtype=np.float64)
+        for i, p_id in enumerate(p_ids):
+            m = pred_map == p_id
+            if np.any(m):
+                scores[i] = float(np.mean(cellprob[m]))
+
+        order = np.argsort(scores)[::-1]
+
+        is_tp = np.zeros(n_p, dtype=np.int32)
+        matched_g: set = set()
+        tp_cum = 0
+        fp_cum = 0
+        precisions, recalls = [], []
+
+        for idx in order:
+            # 为该预测挑 IoU>=阈值的未匹配 GT 里 IoU 最大的一个
+            ious_row = iou_matrix[idx]
+            cand = np.where(ious_row >= iou_thr)[0]
+            best_gt = -1
+            best_iou = 0.0
+            for g in cand:
+                if g in matched_g:
+                    continue
+                if ious_row[g] > best_iou:
+                    best_iou = float(ious_row[g])
+                    best_gt = int(g)
+            if best_gt >= 0:
+                tp_cum += 1
+                matched_g.add(best_gt)
+                is_tp[idx] = 1
             else:
-                fp += 1
-            precision = tp / (tp + fp + 1e-6)
-            recall = tp / (n_g + 1e-6)
-            precisions.append(precision)
-            recalls.append(recall)
-        
-        if len(precisions) == 0:
+                fp_cum += 1
+            precisions.append(tp_cum / (tp_cum + fp_cum))
+            recalls.append(tp_cum / n_g)
+
+        ap = self._integrate_pr(precisions, recalls)
+        return ap, scores, is_tp
+
+    def _compute_global_ap(self, ap_scores: list, total_gt: int) -> float:
+        """整批数据 COCO 风格 AP@iou_thr
+
+        ap_scores: [(score, is_tp), ...]，每条来自单张图内部的 confidence 匹配
+        total_gt: 整批数据 GT 实例总数
+        """
+        if total_gt == 0 or not ap_scores:
             return 0.0
-        
-        max_precision = 0.0
-        for i in range(len(precisions) - 1, -1, -1):
-            max_precision = max(max_precision, precisions[i])
-            precisions[i] = max_precision
-        
-        ap = 0.0
-        for i in range(len(recalls) - 1):
-            ap += (recalls[i + 1] - recalls[i]) * precisions[i + 1]
-        
+
+        arr = sorted(ap_scores, key=lambda x: x[0], reverse=True)
+        tp_cum, fp_cum = 0, 0
+        precisions, recalls = [], []
+        for _, t in arr:
+            if t:
+                tp_cum += 1
+            else:
+                fp_cum += 1
+            precisions.append(tp_cum / (tp_cum + fp_cum))
+            recalls.append(tp_cum / total_gt)
+        return self._integrate_pr(precisions, recalls)
+
+    @staticmethod
+    def _integrate_pr(precisions: list, recalls: list) -> float:
+        """All-points AP：monotone precision + step 积分（VOC/COCO 风格）"""
+        if not precisions:
+            return 0.0
+        p = np.asarray(precisions, dtype=np.float64)
+        r = np.asarray(recalls, dtype=np.float64)
+
+        # monotone：从右到左取累计最大值
+        for i in range(len(p) - 2, -1, -1):
+            if p[i] < p[i + 1]:
+                p[i] = p[i + 1]
+
+        # step 积分：从 recall=0 起第一个台阶也算上
+        ap = float(p[0] * r[0])
+        for i in range(1, len(r)):
+            dr = r[i] - r[i - 1]
+            if dr > 0:
+                ap += float(p[i] * dr)
         return ap
 
-    def _compute_iou_matrix(self, pred, gt, p_ids, g_ids):
-        """使用 bincount 加速计算 IoU 矩阵"""
+    # ================================================================== #
+    #  IoU / 杂项
+    # ================================================================== #
+    def _compute_iou_matrix(
+        self,
+        pred: np.ndarray,
+        gt: np.ndarray,
+        p_ids: np.ndarray,
+        g_ids: np.ndarray,
+    ) -> np.ndarray:
+        """用 hash+bincount 快速算 IoU 矩阵"""
         n_p, n_g = len(p_ids), len(g_ids)
         matrix = np.zeros((n_p, n_g), dtype=np.float32)
 
-        mask = (pred > 0) & (gt > 0)
-        if not np.any(mask): return matrix
+        overlap = (pred > 0) & (gt > 0)
+        if not np.any(overlap):
+            return matrix
 
-        p_sub = pred[mask]
-        g_sub = gt[mask]
+        p_sub = pred[overlap]
+        g_sub = gt[overlap]
 
-        scale = g_ids.max() + 1
+        scale = int(g_ids.max()) + 1
         hashed = p_sub.astype(np.int64) * scale + g_sub.astype(np.int64)
-
         u_hashes, counts = np.unique(hashed, return_counts=True)
 
-        p_map = {id: i for i, id in enumerate(p_ids)}
-        g_map = {id: i for i, id in enumerate(g_ids)}
+        p_map = {int(pid): i for i, pid in enumerate(p_ids)}
+        g_map = {int(gid): j for j, gid in enumerate(g_ids)}
 
         p_areas = np.bincount(pred.ravel())
         g_areas = np.bincount(gt.ravel())
 
         for h, intersect in zip(u_hashes, counts):
-            pid, gid = divmod(h, scale)
+            pid, gid = divmod(int(h), scale)
             if pid in p_map and gid in g_map:
                 r, c = p_map[pid], g_map[gid]
-                union = p_areas[pid] + g_areas[gid] - intersect
-                matrix[r, c] = intersect / union
-
+                union = int(p_areas[pid]) + int(g_areas[gid]) - int(intersect)
+                if union > 0:
+                    matrix[r, c] = intersect / union
         return matrix
 
-    def _filter_small_instances(self, mask: np.ndarray, instance_ids: np.ndarray) -> np.ndarray:
+    def _filter_small_instances(
+        self, mask: np.ndarray, instance_ids: np.ndarray
+    ) -> np.ndarray:
         if len(instance_ids) == 0:
             return instance_ids
-        
         areas = np.bincount(mask.ravel())
-        valid_mask = (instance_ids < len(areas)) & (areas[instance_ids] >= self.min_pixels)
-        return instance_ids[valid_mask]
+        valid = (instance_ids < len(areas)) & (areas[instance_ids] >= self.min_pixels)
+        return instance_ids[valid]
 
-    def _to_numpy_label(self, x):
-        """辅助：转为 numpy int32"""
+    def _to_numpy_label(self, x) -> np.ndarray:
         if isinstance(x, torch.Tensor):
             return x.detach().cpu().numpy().astype(np.int32)
-        return np.array(x).astype(np.int32)
+        return np.asarray(x).astype(np.int32)
+
+    # ------------------------------------------------------------------ #
+    #  GT mask 加载：支持 .tif/.tiff/.npy/.png/.jpg
+    # ------------------------------------------------------------------ #
+    def _load_mask_if_needed(
+        self, mask: Union[np.ndarray, str, Path]
+    ) -> np.ndarray:
+        if isinstance(mask, np.ndarray):
+            return mask
+        mask_path = Path(mask) if isinstance(mask, str) else mask
+        if not mask_path.exists():
+            raise FileNotFoundError(f"Mask 文件不存在: {mask_path}")
+
+        try:
+            suffix = mask_path.suffix.lower()
+            if suffix in (".tif", ".tiff"):
+                arr = tifffile.imread(str(mask_path))
+            elif suffix == ".npy":
+                arr = np.load(mask_path)
+            elif suffix in (".png", ".jpg", ".jpeg"):
+                arr = np.array(Image.open(mask_path))
+            else:
+                arr = cv2.imread(str(mask_path), cv2.IMREAD_UNCHANGED)
+                if arr is None:
+                    raise ValueError(f"不支持的文件格式: {suffix}")
+
+            if arr.ndim > 2:
+                arr = arr.squeeze()
+                if arr.ndim == 3:
+                    arr = arr[:, :, 0]
+            return arr.astype(np.int32)
+        except Exception as e:
+            raise RuntimeError(f"加载 mask 文件失败 {mask_path}: {e}")

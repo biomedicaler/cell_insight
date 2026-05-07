@@ -14,6 +14,7 @@ import os
 from ..base_model import BaseModel
 from ..registry import register_model
 from .vit_sam import Transformer
+from .hiera_sam import HieraTransformer
 
 
 @register_model("cellpose", "cellpose/config.yaml")
@@ -43,11 +44,18 @@ class CellposeModel(BaseModel):
         self.device = torch.device(device_str)
         self.use_bfloat16 = config.get("use_bfloat16", True)
 
-        # TransformerMP 模型参数
+        # 网络类型: "vit_sam" (默认, 向后兼容) 或 "hiera_sam"
+        self.net_type = config.get("net_type", "vit_sam")
+        self.bsize = config.get("bsize", 256)
+
+        # vit_sam 专用参数
         self.backbone = config.get("backbone", "vit_l")
         self.patch_size = config.get("patch_size", 8)
-        self.bsize = config.get("bsize", 256)
         self.rdrop = config.get("rdrop", 0.4)
+
+        # hiera_sam 专用参数
+        self.hiera_config_file = config.get("hiera_config_file", "configs/sam2.1/sam2.1_hiera_b+.yaml")
+        self.hiera_checkpoint = config.get("hiera_checkpoint", "/home/wsy_cellspace/data/sam2.1_hiera_base_plus.pt")
 
         # 初始化模型
         self._build_model()
@@ -73,13 +81,19 @@ class CellposeModel(BaseModel):
 
     def _build_model(self) -> None:
         """构建模型架构"""
-        # 使用 TransformerMP 作为真正的 Cellpose 模型
-        self.net = Transformer(
-            backbone=self.backbone,
-            ps=self.patch_size,
-            bsize=self.bsize,
-            rdrop=self.rdrop,
-        )
+        if self.net_type == "hiera_sam":
+            self.net = HieraTransformer(
+                config_file=self.hiera_config_file,
+                checkpoint=self.hiera_checkpoint,
+                bsize=self.bsize,
+            )
+        else:
+            self.net = Transformer(
+                backbone=self.backbone,
+                ps=self.patch_size,
+                bsize=self.bsize,
+                rdrop=self.rdrop,
+            )
 
         # 将模型移动到指定设备
         self.net = self.net.to(self.device)
@@ -113,12 +127,21 @@ class CellposeModel(BaseModel):
                 "pretrained_model": self.pretrained_model,
                 "diam_mean": self.diam_mean,
                 "use_bfloat16": self.use_bfloat16,
-                "backbone": self.backbone,
-                "patch_size": self.patch_size,
+                "net_type": self.net_type,
                 "bsize": self.bsize,
-                "rdrop": self.rdrop,
             }
         )
+        if self.net_type == "hiera_sam":
+            info.update({
+                "hiera_config_file": self.hiera_config_file,
+                "hiera_checkpoint": self.hiera_checkpoint,
+            })
+        else:
+            info.update({
+                "backbone": self.backbone,
+                "patch_size": self.patch_size,
+                "rdrop": self.rdrop,
+            })
         return info
 
     def load_model(self, model_path: str) -> None:

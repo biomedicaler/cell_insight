@@ -1,481 +1,463 @@
 import os
+import re
+import json
 import argparse
 import pandas as pd
 import numpy as np
 from pathlib import Path
 from sklearn.model_selection import train_test_split
 
-def get_args():
-    parser = argparse.ArgumentParser(description="统一数据集索引生成工具 (支持灵活目录结构和层级信息提取)")
 
-    # --- 核心路径 ---
+def get_args():
+    parser = argparse.ArgumentParser(
+        description="统一数据集索引生成工具 (灵活列定义 + 孔板坐标 cell_type)",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+使用示例:
+  # 三列 (phase, mask, mask2)，通过孔板坐标确定 cell_type
+  python new_generate_dataset_csv.py \
+    --data_root "/mnt/disk2/Dataset/livecell_dataset/livecell_nuc/A172" \
+    --output_csv "/home/wsy_cellspace/data/test_csv/A172.csv" \
+    --column flows:flows_nuc \
+    --column nuc_channel:nuc \
+    --column mask:mask \
+    --column image:image \
+    --default_cell_type livecell_A549
+
+
+python new_generate_dataset_csv.py \
+    --data_root "/mnt/disk2/Dataset/livecell_dataset/livecell_nuc/SKOV3" \
+    --output_csv "/home/wsy_cellspace/data/test_csv/skov3.csv" \
+    --column image:image \
+    --column mask:mask \
+    --no_split \
+    --default_cell_type livecell_SKOV3
+
+列定义格式:  name:folder[:suffix]
+  - name:   输出 CSV 中的列名前缀 (生成 name_path 列)
+  - folder: 对应的文件夹名
+  - suffix: 可选，文件名后缀 (用于文件名匹配)
+  第一个 --column 为锚定列 (主扫描列)
+
+# 第一、Phase 有 suffix, 若其他列有 suffix, 则用替换
+  第二、Phase 无 suffix, 其他列有suffix, 其他列在 stem 后拼接 suffix
+  第三、Phase 与目标列 stem 相同，不需要 suffix
+
+ python new_generate_dataset_csv.py \
+    --data_root "/mnt/disk2/szbl_dataset/dataset/gt" \
+    --output_csv "/home/wsy_cellspace/data/gt.csv" \
+    --column image:image \
+    --column mask:mask \
+    --no_split
+
+
+
+  # 两列 (image, mask)，不划分，固定 cell_type
+  python new_generate_dataset_csv.py \\
+    --data_root /mnt/disk2/labeled_dataset/temp_data/A172 \\
+    --output_csv A172.csv \\
+    --column image:image \\
+    --column mask:mask \\
+    --default_cell_type A172 \\
+    --no_split
+
+  # 单列，仅收集图像路径
+  python new_generate_dataset_csv.py \\
+    --data_root /path/to/data \\
+    --output_csv images_only.csv \\
+    --column phase:Ph \\
+    --default_cell_type HeLa
+
+  # 四列，替换模式
+  python new_generate_dataset_csv.py \\
+    --data_root /path/to/data \\
+    --output_csv full.csv \\
+    --column phase:Ph:_Ph \\
+    --column mask:C1:_C1 \\
+    --column mask2:C2:_C2 \\
+    --column flow:flows:_flow \\
+    --replace_mode
+
+
+孔板坐标 cell_type:
+  JSON 格式: {"cell_type名": ["坐标标识", ...]}
+  标识支持三种格式:
+    - 组合坐标: "C7"  匹配特定孔位 (C行7列)
+    - 单行字母: "C"   匹配整行
+    - 单列数字: "7"   匹配整列
+  示例: '{"A172": ["C7","A7"], "HeLa": ["C","D"]}'
+  也可传入 JSON 文件路径
+
+  支持多种文件命名格式 (自动从文件名中定位孔板坐标):
+    B10-1-Ph_T001.tif        -> B行 10列
+    Phase_B10_xxxx.tif       -> B行 10列
+    A172_Phase_B10_xxxx.tif  -> B行 10列 (不会误匹配 A172)
+        """
+    )
+
     parser.add_argument("--data_root", type=str, required=True, help="数据根目录")
     parser.add_argument("--output_csv", type=str, required=True, help="输出 CSV 路径")
 
-    # --- 文件夹匹配 ---
-    parser.add_argument("--phase_folder", type=str, default="images", 
-                        help="图像文件夹名 (例如: 'images' 或 'Ph')")
-    parser.add_argument("--mask_folder", type=str, default="masks", 
-                        help="掩码文件夹名 (例如: 'masks')")
-    parser.add_argument("--mask2_folder", type=str, default=None, 
-                        help="第二个掩码文件夹名 (可选)")
-    parser.add_argument("--flow_folder", type=str, default="flows", 
-                        help="流场文件夹名 (可选)")
+    parser.add_argument("--column", action="append", required=True,
+                        help="列定义，格式: name:folder[:suffix]。第一个为锚定列。"
+                             "示例: --column phase:Ph:-Ph --column mask:C1:-C1")
+    parser.add_argument("--replace_mode", action="store_true",
+                        help="启用替换模式：将锚定列后缀直接替换为目标列后缀")
 
-    # --- 文件名后缀清理 ---
-    parser.add_argument("--phase_suffix", type=str, default=None, help="Phase文件名需移除的后缀")
-    parser.add_argument("--mask_suffix", type=str, default=None, help="Mask文件名隐含的后缀")
-    parser.add_argument("--mask2_suffix", type=str, default=None, help="第二个Mask文件名后缀 (可选)")
-    parser.add_argument("--flow_suffix", type=str, default=None, 
-                        help="Flow文件名后缀 (如果指定，flow将基于phase文件名独立匹配)")
-    parser.add_argument("--replace_mode", action="store_true", 
-                        help="启用替换模式：将phase文件名中的phase_suffix替换为mask_suffix")
+    parser.add_argument("--well_cell_type", type=str, default=None,
+                        help='通过孔板坐标定义 cell_type (JSON 字符串或 JSON 文件路径)。'
+                             '示例: \'{"A172": ["A","B"], "HeLa": ["C","D"]}\'')
+    parser.add_argument("--well_regex", type=str,
+                        default=r'(?:^|[_\-])([A-H])(\d{1,2})(?=[_\-.]|$)',
+                        help="从文件名提取孔板坐标的正则 (默认自动匹配 A-H + 1-2位数字，"
+                             "支持 B10-xxx / Phase_B10_xxx / A172_Phase_B10_xxx 等命名)")
+    parser.add_argument("--default_cell_type", type=str, default="mixed",
+                        help="默认 cell_type (无法从孔板坐标确定时使用)")
 
-    # --- Cell Type 确定方式 ---
-    parser.add_argument("--parse_cell_type", action="store_true", 
-                        help="是否从文件名解析 Cell Type (例如: SHSY5Y_Phase_... -> SHSY5Y)")
-    parser.add_argument("--cell_type_from_dir", action="store_true",
-                        help="是否从 data_root 下一级目录名获取 cell_type (优先级低于 parse_cell_type)")
-    parser.add_argument("--default_cell_type", type=str, default="mixed", 
-                        help="默认填写的 cell_type (当两种方式都未启用时使用)")
-
-    # --- 层级列名映射 (可选) ---
     parser.add_argument("--hierarchy_cols", type=str, default=None,
-                        help="层级列名映射，用逗号分隔，例如: 'cell_type,condition,timing' (按从根到叶的顺序)")
+                        help="目录层级列名映射，逗号分隔 (如: 'condition,timing')")
 
-    # --- 划分与权重 ---
-    parser.add_argument("--no_split", action="store_true", 
-                        help="强制不进行划分 (如果检测到预划分的 train/val/test，会自动忽略此参数)")
-    parser.add_argument("--split_ratio", type=str, default="0.8,0.1,0.1", 
-                        help="Train,Val,Test 比例 (仅当未检测到预划分时使用)")
+    parser.add_argument("--no_split", action="store_true", help="不进行 train/val/test 划分")
+    parser.add_argument("--split_ratio", type=str, default="0.8,0.1,0.1",
+                        help="Train,Val,Test 比例 (默认: 0.8,0.1,0.1)")
     parser.add_argument("--seed", type=int, default=42, help="随机种子")
-    parser.add_argument("--calc_weights", action="store_true", help="是否计算类内平衡权重")
+    parser.add_argument("--calc_weights", action="store_true", help="计算类内平衡权重")
 
     return parser.parse_args()
 
+
+# ---------------------------------------------------------------------------
+# 列定义解析
+# ---------------------------------------------------------------------------
+
+def parse_column_defs(column_args):
+    """解析 --column 参数列表，返回 [{name, folder, suffix}, ...]"""
+    columns = []
+    seen_names = set()
+    for col_str in column_args:
+        parts = col_str.split(':')
+        if len(parts) < 2:
+            raise ValueError(
+                f"无效列定义: '{col_str}'，格式应为 name:folder[:suffix]\n"
+                f"示例: --column phase:Ph:-Ph"
+            )
+        name = parts[0]
+        if name in seen_names:
+            raise ValueError(f"列名重复: '{name}'")
+        seen_names.add(name)
+        columns.append({
+            'name': name,
+            'folder': parts[1],
+            'suffix': parts[2] if len(parts) >= 3 else None,
+        })
+    return columns
+
+
+# ---------------------------------------------------------------------------
+# 文件名工具
+# ---------------------------------------------------------------------------
+
 def get_stem(filename, suffix=None):
+    """获取文件名 stem，可选去除尾部 suffix"""
     stem = Path(filename).stem
     if suffix and stem.endswith(suffix):
         stem = stem[:-len(suffix)]
     return stem
 
-def extract_hierarchy_from_path(phase_dir, root, hierarchy_cols=None, exclude_split_dir=False):
+
+# ---------------------------------------------------------------------------
+# 孔板坐标 -> cell_type
+# ---------------------------------------------------------------------------
+
+def parse_well_coordinate(filename, well_regex):
+    """从文件名提取孔板坐标，返回 (row_letter, col_number_str) 或 (None, None)
+    使用 re.search 在文件名任意位置查找匹配，支持多种命名格式：
+      B10-1-Ph_T001  /  Phase_B10_xxxx  /  A172_Phase_B10_xxxx
     """
-    从路径中提取层级信息
-    
-    例如: 
-    - data_root/huh7/2012/0507/images -> 提取: huh7, 2012, 0507
-    - data_root/train/huh7/images (exclude_split_dir=True) -> 提取: huh7
-    
-    参数:
-        phase_dir: phase 文件夹路径
-        root: 根目录
-        hierarchy_cols: 列名映射，用逗号分隔
-        exclude_split_dir: 是否排除 split 目录（train/val/test）
-    
-    返回: dict，包含层级信息
+    match = re.search(well_regex, Path(filename).stem)
+    if match:
+        return match.group(1), match.group(2)
+    return None, None
+
+
+def get_cell_type_from_well(filename, well_map, well_regex):
+    """根据孔板坐标和映射 dict 确定 cell_type，未匹配返回 None
+    支持三种 identifier 格式:
+      - 组合坐标: "C7" -> 同时匹配行+列
+      - 单行字母: "C"  -> 匹配整行
+      - 单列数字: "7"  -> 匹配整列
+    """
+    row, col = parse_well_coordinate(filename, well_regex)
+    if row is None:
+        return None
+    well_coord = (row + col).upper()
+    for cell_type, identifiers in well_map.items():
+        for ident in identifiers:
+            s = str(ident).strip().upper()
+            if s == well_coord or s == row.upper() or s == col:
+                return cell_type
+    return None
+
+
+def load_well_map(well_cell_type_arg):
+    """加载孔板映射，支持 JSON 字符串或 JSON 文件路径"""
+    if os.path.isfile(well_cell_type_arg):
+        with open(well_cell_type_arg, 'r') as f:
+            return json.load(f)
+    return json.loads(well_cell_type_arg)
+
+
+# ---------------------------------------------------------------------------
+# 目录层级信息提取
+# ---------------------------------------------------------------------------
+
+def extract_hierarchy_from_path(anchor_dir, root, hierarchy_cols=None, exclude_split_dir=False):
+    """
+    从 anchor_dir 相对于 root 的路径中提取层级信息。
+    返回 dict，key 为列名，value 为路径部分。
     """
     try:
-        # 定义 split 目录名
         split_names = {'train', 'val', 'test', 'training', 'validation', 'valid', 'testing'}
-        
-        # 计算相对路径
-        relative_path = phase_dir.relative_to(root)
+        relative_path = anchor_dir.relative_to(root)
         path_parts = list(relative_path.parts)
-        
-        # 移除最后的文件夹名（phase_folder）
-        if path_parts and path_parts[-1] == phase_dir.name:
+
+        # 移除末尾的 folder 名（锚定列文件夹本身）
+        if path_parts and path_parts[-1] == anchor_dir.name:
             path_parts = path_parts[:-1]
-        
-        # 如果启用 exclude_split_dir，排除 split 目录
+
         if exclude_split_dir:
             path_parts = [p for p in path_parts if p.lower() not in split_names]
-        
-        # 如果没有层级信息，返回空字典
+
         if not path_parts:
             return {}
-        
-        # 如果指定了列名映射，使用指定的列名
+
         if hierarchy_cols:
             col_names = [c.strip() for c in hierarchy_cols.split(',')]
-            # 检查是否有重复的列名
-            if len(col_names) != len(set(col_names)):
-                duplicates = [name for name in set(col_names) if col_names.count(name) > 1]
-                print(f"   警告: hierarchy_cols 中有重复的列名: {duplicates}")
-                print(f"   后面的值会覆盖前面的值，可能导致数据丢失")
-            
             result = {}
             for i, part in enumerate(path_parts):
-                if i < len(col_names):
-                    col_name = col_names[i]
-                    # 如果列名已存在，使用 level_i 命名避免覆盖
-                    if col_name in result:
-                        result[f"level_{i}"] = part
-                        print(f"   警告: 列名 '{col_name}' 重复，使用 'level_{i}' 代替")
-                    else:
-                        result[col_name] = part
-                else:
-                    # 如果层级深度超过列名数量，使用通用命名
-                    result[f"level_{i}"] = part
+                key = col_names[i] if i < len(col_names) else f"level_{i}"
+                if key in result:
+                    key = f"{key}_{i}"
+                result[key] = part
             return result
         else:
-            # 默认映射：根据层级深度使用标准列名
-            result = {}
-            if len(path_parts) >= 1:
-                result["cell_type"] = path_parts[0]
-            if len(path_parts) >= 2:
-                result["condition"] = path_parts[1]
-            if len(path_parts) >= 3:
-                result["timing"] = path_parts[2]
-            # 如果还有更多层级，使用 level_N 命名
-            for i in range(3, len(path_parts)):
-                result[f"level_{i}"] = path_parts[i]
-            return result
+            return {f"level_{i}": part for i, part in enumerate(path_parts)}
     except Exception as e:
-        print(f"   警告: 提取层级信息失败 ({phase_dir}): {e}")
+        print(f"   警告: 提取层级信息失败 ({anchor_dir}): {e}")
         return {}
 
-def match_files(phase_dir, mask_dir, mask2_dir, flow_dir, root, metadata, args, exts):
-    """通用的文件匹配逻辑（基于 generate_dataset_csv.py 的逻辑）"""
+
+# ---------------------------------------------------------------------------
+# 灵活文件匹配
+# ---------------------------------------------------------------------------
+
+SCAN_EXTS = {".tif", ".tiff", ".png", ".jpg", ".jpeg", ".npy", ".bmp"}
+
+
+def match_files_flexible(anchor_dir, column_dirs, metadata, columns, anchor_col,
+                         exts, replace_mode, well_map, well_regex):
+    """
+    以锚定列文件为基准，匹配所有其他列的对应文件。
+    所有列统一搜索相同的扩展名集合。
+    """
     samples = []
-    
-    # 扫描 Phase 文件
-    phase_files = []
+
+    anchor_files = []
     for ext in exts:
-        phase_files.extend(phase_dir.glob(f"*{ext}"))
-        
-    for p_path in phase_files:
-        phase_stem = Path(p_path.name).stem
+        anchor_files.extend(anchor_dir.glob(f"*{ext}"))
+
+    for a_path in sorted(anchor_files):
+        anchor_stem = a_path.stem
         entry = metadata.copy()
-        
-        # Cell Type 确定优先级：
-        # 1. 从文件名解析 (parse_cell_type)
-        # 2. 从目录层级提取 (cell_type_from_dir 或默认层级提取)
-        # 3. 默认值
-        if args.parse_cell_type:
-            try:
-                extracted_type = p_path.name.split('_')[0]
-                entry["cell_type"] = extracted_type
-            except IndexError:
-                pass  # 解析失败则保留 metadata 中的值
-        
-        # 保存绝对路径
-        entry["image_path"] = str(p_path.resolve())
-            
-        # 匹配 Mask（使用 generate_dataset_csv.py 的逻辑）
-        entry["mask_path"] = np.nan
-        if mask_dir and mask_dir.exists():
-            # 根据模式选择匹配策略
-            if args.replace_mode and args.phase_suffix and args.mask_suffix:
-                # 替换模式：将phase文件名中的phase_suffix替换为mask_suffix
-                # 例如: B2-1_Ph_T001 -> B2-1_Mask_T001
-                if args.phase_suffix in phase_stem:
-                    target_stem = phase_stem.replace(args.phase_suffix, args.mask_suffix)
-                else:
-                    # 如果找不到phase_suffix，尝试追加模式
-                    match_stem = get_stem(p_path.name, args.phase_suffix)
-                    target_stem = match_stem + args.mask_suffix
-            else:
-                # 追加模式：如果phase_suffix在文件名中，替换它；否则去除末尾的phase_suffix后追加mask_suffix
-                if args.phase_suffix and args.mask_suffix and args.phase_suffix in phase_stem:
-                    # phase_suffix在中间或任意位置，直接替换（向后兼容：如果suffix在末尾，get_stem会处理）
-                    target_stem = phase_stem.replace(args.phase_suffix, args.mask_suffix)
-                else:
-                    # 传统模式：去除末尾的phase_suffix后追加mask_suffix
-                    match_stem = get_stem(p_path.name, args.phase_suffix)
-                    target_stem = match_stem + (args.mask_suffix if args.mask_suffix else "")
-            
+        entry[f"{anchor_col['name']}_path"] = str(a_path.resolve())
+
+        # 孔板坐标 -> cell_type
+        if well_map:
+            ct = get_cell_type_from_well(a_path.name, well_map, well_regex)
+            if ct:
+                entry["cell_type"] = ct
+
+        # 匹配其余各列
+        for col in columns:
+            if col['name'] == anchor_col['name']:
+                continue
+
+            col_key = f"{col['name']}_path"
+            entry[col_key] = np.nan
+
+            col_dir = column_dirs.get(col['name'])
+            if not (col_dir and col_dir.exists()):
+                continue
+
+            target_stem = _build_target_stem(
+                anchor_stem, a_path.name, anchor_col['suffix'], col['suffix'], replace_mode
+            )
+
             for ext in exts:
-                candidate = mask_dir / f"{target_stem}{ext}"
+                candidate = col_dir / f"{target_stem}{ext}"
                 if candidate.exists():
-                    # 保存绝对路径
-                    entry["mask_path"] = str(candidate.resolve())
+                    entry[col_key] = str(candidate.resolve())
                     break
-        
-        # 匹配第二个 Mask（复用第一个 mask 的匹配逻辑）
-        entry["mask2_path"] = np.nan
-        if mask2_dir and mask2_dir.exists():
-            # 根据模式选择匹配策略
-            if args.replace_mode and args.phase_suffix and args.mask2_suffix:
-                # 替换模式
-                if args.phase_suffix in phase_stem:
-                    target_stem = phase_stem.replace(args.phase_suffix, args.mask2_suffix)
-                else:
-                    match_stem = get_stem(p_path.name, args.phase_suffix)
-                    target_stem = match_stem + args.mask2_suffix
-            else:
-                # 追加模式：如果phase_suffix在文件名中，替换它；否则去除末尾的phase_suffix后追加mask2_suffix
-                if args.phase_suffix and args.mask2_suffix and args.phase_suffix in phase_stem:
-                    # phase_suffix在中间或任意位置，直接替换（向后兼容：如果suffix在末尾，get_stem会处理）
-                    target_stem = phase_stem.replace(args.phase_suffix, args.mask2_suffix)
-                else:
-                    # 传统模式：去除末尾的phase_suffix后追加mask2_suffix
-                    match_stem = get_stem(p_path.name, args.phase_suffix)
-                    target_stem = match_stem + (args.mask2_suffix if args.mask2_suffix else "")
-            
-            for ext in exts:
-                candidate = mask2_dir / f"{target_stem}{ext}"
-                if candidate.exists():
-                    # 保存绝对路径
-                    entry["mask2_path"] = str(candidate.resolve())
-                    break
-        
-        # 匹配 Flow（使用 generate_dataset_csv.py 的逻辑）
-        # 命名规则：如果指定了flow_suffix则独立匹配，否则使用mask命名规则
-        entry["flow_path"] = np.nan
-        if flow_dir and flow_dir.exists():
-            # 如果指定了 flow_suffix，使用独立的命名规则（基于 phase 文件名）
-            if args.flow_suffix is not None:
-                match_stem = get_stem(p_path.name, args.phase_suffix)
-                target_stem = match_stem + args.flow_suffix
-            else:
-                # 否则使用与 mask 相同的命名规则（向后兼容）
-                if args.replace_mode and args.phase_suffix and args.mask_suffix:
-                    if args.phase_suffix in phase_stem:
-                        target_stem = phase_stem.replace(args.phase_suffix, args.mask_suffix)
-                    else:
-                        match_stem = get_stem(p_path.name, args.phase_suffix)
-                        target_stem = match_stem + args.mask_suffix
-                else:
-                    match_stem = get_stem(p_path.name, args.phase_suffix)
-                    target_stem = match_stem + (args.mask_suffix if args.mask_suffix else "")
-            
-            candidate = flow_dir / f"{target_stem}.npy"
-            if candidate.exists():
-                # 保存绝对路径
-                entry["flow_path"] = str(candidate.resolve())
-        
+
         samples.append(entry)
     return samples
 
-def scan_unified(args):
-    """
-    统一的目录结构扫描函数
-    
-    支持的结构：
-    1. data_root/train/{images/masks/flows}  (预划分，强制 no_split)
-    2. data_root/val/{images/masks/flows}    (预划分，强制 no_split)
-    3. data_root/test/{images/masks/flows}   (预划分，强制 no_split)
-    4. data_root/xxxx/{images/masks/flows}   (未划分，允许 no_split 参数)
-    5. data_root/xxxx/yyyy/zzzz/{images/masks/flows}  (多层级，未划分)
-    
-    其中 xxxx 可以是任意层级结构
-    """
+
+def _build_target_stem(anchor_stem, anchor_filename, anchor_suffix, target_suffix, replace_mode):
+    """根据锚定文件名和后缀规则，构建目标文件的 stem"""
+    if replace_mode and anchor_suffix and target_suffix:
+        if anchor_suffix in anchor_stem:
+            return anchor_stem.replace(anchor_suffix, target_suffix)
+        return get_stem(anchor_filename, anchor_suffix) + target_suffix
+
+    if anchor_suffix and target_suffix and anchor_suffix in anchor_stem:
+        return anchor_stem.replace(anchor_suffix, target_suffix)
+
+    match_stem = get_stem(anchor_filename, anchor_suffix)
+    return match_stem + (target_suffix if target_suffix else "")
+
+
+# ---------------------------------------------------------------------------
+# 统一扫描
+# ---------------------------------------------------------------------------
+
+def scan_unified(args, columns):
     root = Path(args.data_root)
-    print(f"-> [统一扫描模式] 正在扫描: {root} ...")
-    
-    if args.parse_cell_type:
-        print("-> [Info] 已启用文件名 Cell Type 解析")
-    if args.cell_type_from_dir:
-        print("-> [Info] 已启用从目录名获取 Cell Type")
-    
-    # 定义 split 映射关键词
+    anchor_col = columns[0]
+
+    print(f"-> [统一扫描] 锚定列: {anchor_col['name']} (文件夹: {anchor_col['folder']})")
+    col_info = ', '.join(c['name'] + ':' + c['folder'] for c in columns)
+    print(f"   所有列: {col_info}")
+    print(f"   扫描根目录: {root}")
+
+    # 加载孔板映射
+    well_map = None
+    if args.well_cell_type:
+        try:
+            well_map = load_well_map(args.well_cell_type)
+            print(f"-> [孔板映射] cell_type 定义:")
+            for ct, ids in well_map.items():
+                print(f"     {ct}: {ids}")
+        except (json.JSONDecodeError, FileNotFoundError) as e:
+            print(f"   错误: well_cell_type 解析失败: {e}")
+            return pd.DataFrame()
+
     split_map = {
         'train': 'train', 'training': 'train',
         'val': 'val', 'validation': 'val', 'valid': 'val',
-        'test': 'test', 'testing': 'test'
+        'test': 'test', 'testing': 'test',
     }
-    
-    exts = {".tif", ".tiff", ".png", ".jpg", ".jpeg", ".npy", ".bmp"}
+
     all_samples = []
-    
-    # 使用 rglob 递归查找所有 phase_folder 目录
-    phase_dirs = [p for p in root.rglob(args.phase_folder) if p.is_dir()]
-    
-    if not phase_dirs:
-        print(f"   错误: 未找到任何 '{args.phase_folder}' 文件夹")
-        return pd.DataFrame(all_samples)
-    
-    # 检查是否有预划分的 train/val/test 结构
-    # 方法：检查 phase_dirs 路径中是否包含 split 目录
-    def find_split_in_path(path, root, split_map):
-        """在路径中查找 split 目录，返回 (split_name, split_dir)"""
+    anchor_dirs = sorted(p for p in root.rglob(anchor_col['folder']) if p.is_dir())
+
+    if not anchor_dirs:
+        print(f"   错误: 未找到任何 '{anchor_col['folder']}' 文件夹")
+        return pd.DataFrame()
+
+    print(f"   找到 {len(anchor_dirs)} 个 '{anchor_col['folder']}' 目录")
+
+    # 检测预划分
+    def find_split_in_path(path):
         try:
-            relative_path = path.relative_to(root)
-            parts = relative_path.parts
-            for i, part in enumerate(parts):
+            for part in path.relative_to(root).parts:
                 if part.lower() in split_map:
-                    split_name = split_map[part.lower()]
-                    # 构建到 split 目录的路径
-                    split_path = root
-                    for j in range(i + 1):
-                        split_path = split_path / parts[j]
-                    return split_name, split_path
-        except:
+                    return split_map[part.lower()]
+        except ValueError:
             pass
-        return None, None
-    
-    has_predefined_split = False
-    for phase_dir in phase_dirs:
-        split_name, _ = find_split_in_path(phase_dir, root, split_map)
-        if split_name:
-            has_predefined_split = True
-            break
-    
+        return None
+
+    has_predefined_split = any(find_split_in_path(d) for d in anchor_dirs)
     if has_predefined_split:
-        # 情况1：检测到预划分结构，强制 no_split
-        print("-> 检测到 train/val/test 预划分结构，将强制 no_split")
-        args.no_split = True  # 强制设置
-        
-        for phase_dir in phase_dirs:
-            split_name, split_dir = find_split_in_path(phase_dir, root, split_map)
-            
-            if not split_name:
-                # 如果路径中没有 split 目录，跳过
-                continue
-            
-            # 提取层级信息（排除 split 目录本身）
-            # 例如: data_root/train/huh7/images -> 提取 huh7
-            hierarchy = extract_hierarchy_from_path(phase_dir, root, args.hierarchy_cols, exclude_split_dir=True)
-            
-            # 构建 metadata
-            metadata = {
-                "split": split_name,  # 预定义的 split
-                "cell_type": args.default_cell_type,
-                "condition": "default",
-                "timing": "default"
-            }
-            
-            # 更新层级信息
-            metadata.update(hierarchy)
-            
-            # Cell Type 确定逻辑（与未划分情况一致）：
-            # 1. 如果层级中有 cell_type，使用它
-            # 2. 如果启用 cell_type_from_dir 但层级中没有 cell_type，尝试从路径获取
-            # 3. 否则使用 default_cell_type（后续在 match_files 中可能被文件名解析覆盖）
-            if "cell_type" in hierarchy:
-                metadata["cell_type"] = hierarchy["cell_type"]
-            elif args.cell_type_from_dir:
-                try:
-                    relative_path = phase_dir.relative_to(root)
-                    path_parts = list(relative_path.parts)
-                    # 移除最后的 phase_folder 和 split 目录
-                    if path_parts and path_parts[-1] == phase_dir.name:
-                        path_parts = path_parts[:-1]
-                    # 移除 split 目录
-                    path_parts = [p for p in path_parts if p.lower() not in {'train', 'val', 'test', 'training', 'validation', 'valid', 'testing'}]
-                    if path_parts:
-                        metadata["cell_type"] = path_parts[0]
-                except:
-                    pass
-            
-            # 查找对应的 mask、mask2 和 flow 目录
-            # mask、mask2 和 flow 应该在 phase_dir 的同一父目录下
-            parent_dir = phase_dir.parent
-            mask_dir = parent_dir / args.mask_folder
-            mask2_dir = parent_dir / args.mask2_folder if args.mask2_folder else None
-            flow_dir = parent_dir / args.flow_folder
-            
-            samples = match_files(phase_dir, mask_dir, mask2_dir, flow_dir, root, metadata, args, exts)
-            if samples:
-                print(f"   处理 {split_name} 集: {split_dir.name} -> {len(samples)} 个样本")
-            all_samples.extend(samples)
-    else:
-        # 情况2：未检测到预划分结构，使用统一扫描逻辑
-        print("-> 未检测到 train/val/test 预划分结构，使用统一扫描逻辑")
-        
-        for phase_dir in phase_dirs:
-            # 提取层级信息
-            hierarchy = extract_hierarchy_from_path(phase_dir, root, args.hierarchy_cols)
-            
-            # 构建 metadata
-            metadata = {
-                "split": np.nan,  # 待划分
-                "cell_type": args.default_cell_type,
-                "condition": "default",
-                "timing": "default"
-            }
-            
-            # 更新层级信息
-            metadata.update(hierarchy)
-            
-            # Cell Type 确定逻辑：
-            # 1. 如果层级中有 cell_type，使用它（这是从路径中提取的，即 data_root 下一级）
-            # 2. 如果启用 cell_type_from_dir 但层级中没有 cell_type，尝试从 data_root 下一级获取
-            # 3. 否则使用 default_cell_type（后续在 match_files 中可能被文件名解析覆盖）
-            if "cell_type" in hierarchy:
-                # 层级中已有 cell_type，直接使用
-                metadata["cell_type"] = hierarchy["cell_type"]
-            elif args.cell_type_from_dir:
-                # 尝试从 data_root 下一级获取
-                try:
-                    relative_path = phase_dir.relative_to(root)
-                    path_parts = list(relative_path.parts)
-                    if len(path_parts) > 1:
-                        # 移除最后的 phase_folder，取第一级
-                        if path_parts[-1] == phase_dir.name:
-                            path_parts = path_parts[:-1]
-                        if path_parts:
-                            metadata["cell_type"] = path_parts[0]
-                except:
-                    pass
-            
-            # 查找对应的 mask、mask2 和 flow 目录
-            # mask、mask2 和 flow 应该在 phase_dir 的同一父目录下
-            parent_dir = phase_dir.parent
-            mask_dir = parent_dir / args.mask_folder
-            mask2_dir = parent_dir / args.mask2_folder if args.mask2_folder else None
-            flow_dir = parent_dir / args.flow_folder
-            
-            samples = match_files(phase_dir, mask_dir, mask2_dir, flow_dir, root, metadata, args, exts)
-            all_samples.extend(samples)
-        
-        if all_samples:
-            print(f"   扫描到 {len(all_samples)} 个样本，将在后续步骤中处理 split")
-    
+        print("-> 检测到 train/val/test 预划分，强制 no_split")
+        args.no_split = True
+
+    for anchor_dir in anchor_dirs:
+        split_name = find_split_in_path(anchor_dir) if has_predefined_split else None
+        if has_predefined_split and not split_name:
+            continue
+
+        hierarchy = extract_hierarchy_from_path(
+            anchor_dir, root, args.hierarchy_cols,
+            exclude_split_dir=has_predefined_split,
+        )
+
+        metadata = {
+            "split": split_name or np.nan,
+            "cell_type": args.default_cell_type,
+        }
+        metadata.update(hierarchy)
+
+        parent_dir = anchor_dir.parent
+        column_dirs = {
+            c['name']: parent_dir / c['folder']
+            for c in columns if c['name'] != anchor_col['name']
+        }
+
+        samples = match_files_flexible(
+            anchor_dir, column_dirs, metadata, columns, anchor_col,
+            SCAN_EXTS, args.replace_mode, well_map, args.well_regex,
+        )
+
+        if samples:
+            label = f"{split_name} 集" if split_name else anchor_dir.parent.name
+            print(f"   {label}: {len(samples)} 个样本")
+        all_samples.extend(samples)
+
+    print(f"   总计: {len(all_samples)} 个样本")
     return pd.DataFrame(all_samples)
 
+
+# ---------------------------------------------------------------------------
+# 数据处理 (划分 & 权重)
+# ---------------------------------------------------------------------------
+
 def process_data(df, args):
-    """处理数据：划分和权重计算"""
-    if len(df) == 0: 
+    if len(df) == 0:
         return df
-    
-    # 确保 split 列存在
+
     if 'split' not in df.columns:
         df['split'] = np.nan
-    
-    # 1. 划分逻辑
-    if df['split'].isnull().any():
-        # 如果有任何 split 是空的，且用户没说不划分，那就执行划分
-        if not args.no_split:
-            print("-> 检测到 split 为空，执行自动划分...")
-            print("   当前 Cell Type 分布:", df['cell_type'].value_counts().to_dict())
-            
-            ratios = [float(x) for x in args.split_ratio.split(",")]
-            if len(ratios) != 3 or sum(ratios) != 1.0: 
-                ratios = [0.8, 0.1, 0.1]
-            train_r, val_r, test_r = ratios
-            
-            # 尝试基于 cell_type 分层
-            df['stratify'] = df['cell_type'].astype(str)
-            try:
-                train_df, rest = train_test_split(df, train_size=train_r, stratify=df['stratify'], random_state=args.seed)
-                val_rel = val_r / (val_r + test_r)
-                val_df, test_df = train_test_split(rest, train_size=val_rel, stratify=rest['stratify'], random_state=args.seed)
-                print("   [Info] 成功执行分层采样 (Stratified Split)")
-            except ValueError as e:
-                print(f"   [Warn] 分层采样失败 (可能是某类样本太少): {e}")
-                print("   退回随机采样")
-                train_df, rest = train_test_split(df, train_size=train_r, random_state=args.seed)
-                val_rel = val_r / (val_r + test_r)
-                val_df, test_df = train_test_split(rest, train_size=val_rel, random_state=args.seed)
-            
-            df.loc[train_df.index, 'split'] = 'train'
-            if len(val_df) > 0: 
-                df.loc[val_df.index, 'split'] = 'val'
-            if len(test_df) > 0: 
-                df.loc[test_df.index, 'split'] = 'test'
-            if 'stratify' in df.columns: 
-                df = df.drop(columns=['stratify'])
-        else:
-            print("-> 保留原始 split (或全量保留)")
-    else:
-        print("-> 检测到预定义 split，跳过自动划分。")
+
+    if df['split'].isnull().any() and not args.no_split:
+        print("-> 执行自动划分...")
+        if 'cell_type' in df.columns:
+            print("   Cell Type 分布:", df['cell_type'].value_counts().to_dict())
+
+        ratios = [float(x) for x in args.split_ratio.split(",")]
+        if len(ratios) != 3 or abs(sum(ratios) - 1.0) > 1e-6:
+            ratios = [0.8, 0.1, 0.1]
+        train_r, val_r, test_r = ratios
+
+        try:
+            stratify = df['cell_type'].astype(str) if 'cell_type' in df.columns else None
+            train_df, rest = train_test_split(
+                df, train_size=train_r, stratify=stratify, random_state=args.seed,
+            )
+            val_rel = val_r / (val_r + test_r)
+            rest_strat = rest['cell_type'].astype(str) if 'cell_type' in rest.columns else None
+            val_df, test_df = train_test_split(
+                rest, train_size=val_rel, stratify=rest_strat, random_state=args.seed,
+            )
+            print("   [Info] 成功执行分层采样")
+        except ValueError as e:
+            print(f"   [Warn] 分层采样失败: {e}，退回随机采样")
+            train_df, rest = train_test_split(df, train_size=train_r, random_state=args.seed)
+            val_rel = val_r / (val_r + test_r)
+            val_df, test_df = train_test_split(rest, train_size=val_rel, random_state=args.seed)
+
+        df.loc[train_df.index, 'split'] = 'train'
+        if len(val_df) > 0:
+            df.loc[val_df.index, 'split'] = 'val'
+        if len(test_df) > 0:
+            df.loc[test_df.index, 'split'] = 'test'
+    elif not df['split'].isnull().any():
+        print("-> 检测到预定义 split，跳过自动划分")
         print("   Split 分布:", df['split'].value_counts().to_dict())
-        print("   Cell Type 分布:", df['cell_type'].value_counts().to_dict())
-    
-    # 2. 权重计算
-    if args.calc_weights:
+    else:
+        print("-> no_split 模式，保留原始状态")
+
+    if args.calc_weights and 'cell_type' in df.columns:
         print("-> 计算类内样本权重...")
         class_counts = df['cell_type'].value_counts()
         if len(class_counts) > 1:
@@ -488,76 +470,62 @@ def process_data(df, args):
             df['sample_weight'] = 1.0
     else:
         df['sample_weight'] = 1.0
-    
+
     return df
+
+
+# ---------------------------------------------------------------------------
+# main
+# ---------------------------------------------------------------------------
 
 def main():
     args = get_args()
-    
-    # 使用统一的扫描函数
-    df = scan_unified(args)
-    
+    columns = parse_column_defs(args.column)
+
+    print("=" * 60)
+    print("列定义:")
+    for i, col in enumerate(columns):
+        role = "锚定" if i == 0 else "匹配"
+        sfx = f", suffix='{col['suffix']}'" if col['suffix'] else ""
+        print(f"  [{role}] {col['name']}_path <- 文件夹 '{col['folder']}'{sfx}")
+    print("=" * 60)
+
+    df = scan_unified(args, columns)
+
     if len(df) == 0:
         print("未找到数据，请检查路径和设置。")
         return
-        
-    print(f"-> 总计扫描到 {len(df)} 个样本")
-    
+
     df = process_data(df, args)
-    
-    # 确保 split 列存在
+
     if 'split' not in df.columns:
         df['split'] = np.nan
-    
-    # 确定最终列顺序
-    # 路径列
-    path_cols = ['image_path', 'mask_path', 'mask2_path', 'flow_path']
-    # 元数据列（按常见顺序）
-    metadata_cols = ['split', 'sample_weight', 'cell_type', 'condition', 'timing']
-    # 其他可能的层级列
-    other_cols = [c for c in df.columns if c not in path_cols + metadata_cols and c.startswith('level_')]
-    
+
+    # 整理列顺序: 路径列 -> 元信息列 -> 层级列 -> 其余
+    path_cols = [f"{col['name']}_path" for col in columns]
+    meta_cols = ['split', 'sample_weight', 'cell_type']
+    level_cols = sorted(c for c in df.columns if c.startswith('level_'))
+    ordered = path_cols + meta_cols + level_cols
+    extra_cols = [c for c in df.columns if c not in set(ordered)]
+
     final_cols = []
-    # 添加存在的列
-    for col_list in [path_cols, metadata_cols, sorted(other_cols)]:
-        for col in col_list:
-            if col in df.columns:
-                final_cols.append(col)
-    
-    # 确保 split 列总是存在
-    if 'split' not in final_cols:
-        df['split'] = np.nan
-        final_cols.insert(len(path_cols), 'split')
-    
+    for col in ordered + extra_cols:
+        if col in df.columns and col not in final_cols:
+            final_cols.append(col)
+
     df = df[final_cols]
-    
-    # 保存
+
     Path(args.output_csv).parent.mkdir(parents=True, exist_ok=True)
     df.to_csv(args.output_csv, index=False, na_rep='')
-    print(f"-> 成功生成: {args.output_csv}")
+
+    print(f"\n-> 成功生成: {args.output_csv}")
     print(f"   列: {list(df.columns)}")
+    print(f"   样本数: {len(df)}")
+    if 'cell_type' in df.columns:
+        print(f"   Cell Type: {df['cell_type'].value_counts().to_dict()}")
+    if 'split' in df.columns and not df['split'].isnull().all():
+        print(f"   Split: {df['split'].value_counts().to_dict()}")
+
 
 if __name__ == "__main__":
     main()
-    """
-    # 自动提取层级信息：huh7 -> cell_type, 2012 -> condition, 0507 -> timing
-    # 使用两个 mask（C1 和 C2），不使用 flow
-    python new_generate_dataset_csv.py \
-    --data_root /mnt/disk2/Dataset/livecell_dataset/livecell_nuc/image \
-    --output_csv /mnt/disk2/Dataset/csv_dataset/A172.csv \
-    --phase_folder image \
-    --mask_folder C1 \
-    --mask2_folder C2 \
-    --phase_suffix _Ph \
-    --mask_suffix _C1 \
-    --mask2_suffix _C2 
-
-    python new_generate_dataset_csv.py \
-    --data_root /mnt/disk2/labeled_dataset/temp_data/A172 \
-    --output_csv /mnt/disk2/labeled_dataset/temp_data/A172/A172.csv \
-    --phase_folder image \
-    --mask_folder mask \
-    --no_split
-
-    
-    """

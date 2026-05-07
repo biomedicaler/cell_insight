@@ -4,7 +4,7 @@ import pandas as pd
 import cv2
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Union, Callable, Tuple
-from torch.utils.data import Dataset, DataLoader, ConcatDataset, WeightedRandomSampler
+from torch.utils.data import Dataset, DataLoader, ConcatDataset, WeightedRandomSampler, Sampler
 from PIL import Image
 import logging
 import tifffile
@@ -12,7 +12,13 @@ from functools import lru_cache
 import threading
 from collections import OrderedDict
 
-from ..utils.transforms import random_rotate_and_resize, normalize_img
+from ..utils.transforms import (
+    random_rotate_and_resize,
+    normalize_img,
+    random_pixel_degradation,
+    channel_shuffle_color_augment,
+    apply_rgb_input_channel_aug,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -35,23 +41,38 @@ class ThreadSafeLRUCache:
         self.hits = 0
         self.misses = 0
     
-    def _estimate_size(self, value: np.ndarray) -> int:
+    def _estimate_size(self, value) -> int:
         if isinstance(value, np.ndarray):
             return value.nbytes
+        if (
+            isinstance(value, tuple)
+            and len(value) >= 1
+            and isinstance(value[0], np.ndarray)
+        ):
+            return value[0].nbytes
         return 0
     
-    def get(self, key: str) -> Optional[np.ndarray]:
+    def get(self, key: str) -> Optional[Union[np.ndarray, Tuple[np.ndarray, int]]]:
         with self.lock:
             if key in self.cache:
                 self.cache.move_to_end(key)
                 self.hits += 1
-                return self.cache[key].copy()  # 返回副本避免修改缓存
+                v = self.cache[key]
+                if isinstance(v, tuple):
+                    return (v[0].copy(), int(v[1]))
+                return v.copy()
             self.misses += 1
             return None
     
-    def put(self, key: str, value: np.ndarray):
+    def put(self, key: str, value: Union[np.ndarray, Tuple[np.ndarray, int]]):
         with self.lock:
-            value_size = self._estimate_size(value)
+            if isinstance(value, tuple) and len(value) == 2:
+                arr, meta = value
+                value_to_store = (arr.copy(), int(meta))
+                value_size = arr.nbytes
+            else:
+                value_to_store = value.copy()  # type: ignore[union-attr]
+                value_size = self._estimate_size(value)
             
             if value_size > self.max_memory_bytes * 0.1:  
                 return
@@ -63,7 +84,7 @@ class ThreadSafeLRUCache:
                 oldest_key, oldest_value = self.cache.popitem(last=False)
                 self.current_memory -= self._estimate_size(oldest_value)
             
-            self.cache[key] = value.copy()
+            self.cache[key] = value_to_store
             self.current_memory += value_size
     
     def clear(self):
@@ -179,8 +200,6 @@ class CSVDataset(Dataset):
         self.seed = seed
         self.repeat = repeat
 
-        self.current_epoch = 0
-
         if image_key not in self.df.columns:
             raise ValueError(f"Required column '{image_key}' not found in DataFrame")
         if target_key not in self.df.columns:
@@ -250,12 +269,15 @@ class CSVDataset(Dataset):
             raise FileNotFoundError(f"File not found: {full_path}")
         return full_path, full_path_str
 
-    def _load_image(self, rel_path: Union[str, Path, float]) -> np.ndarray:
+    def _load_image(self, rel_path: Union[str, Path, float]) -> Tuple[np.ndarray, int]:
+        """返回 (图像, 转为 RGB 前的源通道数)，供训练时 ``rgb_input_channel_aug`` 使用。"""
         full_path, full_path_str = self._resolve_path(rel_path)
         if self._enable_cache and self._image_cache is not None:
             cached = self._image_cache.get(full_path_str)
             if cached is not None:
-                return cached
+                if isinstance(cached, tuple):
+                    return cached[0], int(cached[1])
+                return cached, -1
         
         suffix = full_path.suffix.lower()
         if suffix in [".tif", ".tiff"]:
@@ -269,29 +291,48 @@ class CSVDataset(Dataset):
                 raise IOError(f"cv2.imread 无法加载图像: {full_path}")
             if len(image.shape) == 3 and image.shape[2] >= 3:
                 image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-        
+
+        if len(image.shape) == 2:
+            src_num_channels = 1
+        else:
+            src_num_channels = int(image.shape[2])
         image = self._normalize_image_channels(image)
+
+        if image.dtype != np.float32:
+            image = image.astype(np.float32, copy=False)
+        image = normalize_img(
+            image,
+            normalize=self._normalize,
+            invert=self._invert_preprocessing,
+            axis=-1,
+        )
         
         if self._enable_cache and self._image_cache is not None:
-            self._image_cache.put(full_path_str, image)
+            self._image_cache.put(full_path_str, (image, src_num_channels))
         
-        return image
+        return image, src_num_channels
     
     def _normalize_image_channels(self, image: np.ndarray) -> np.ndarray:
+        """确定性转为 H×W×3 RGB；随机增强见 ``apply_rgb_input_channel_aug``。"""
         if len(image.shape) == 2:
-            image = np.stack([image, np.zeros_like(image), np.zeros_like(image)], axis=-1)
-        elif len(image.shape) == 3:
-            num_channels = image.shape[2]
-            if num_channels < 3:
-                h, w = image.shape[:2]
-                result = np.zeros((h, w, 3), dtype=image.dtype)
-                result[:, :, :num_channels] = image
-                image = result
-            elif num_channels > 3:
-                image = image[:, :, :3]
-        else:
+            image = image[..., np.newaxis]
+        if len(image.shape) != 3:
             raise ValueError(f"不支持的图像维度: {image.shape}")
-        
+
+        num_channels = image.shape[2]
+        if num_channels == 1:
+            image = np.repeat(image, 3, axis=2)
+        elif num_channels == 2:
+            c0, c1 = image[:, :, 0], image[:, :, 1]
+            if np.issubdtype(image.dtype, np.integer):
+                third = ((c0.astype(np.int32) + c1.astype(np.int32)) // 2).astype(
+                    image.dtype
+                )
+            else:
+                third = (c0 + c1) * 0.5
+            image = np.stack([c0, c1, third], axis=2)
+        else:
+            image = image[:, :, :3]
         return image
 
     def _load_target(self, rel_path: Union[str, Path, float]) -> np.ndarray:
@@ -334,8 +375,7 @@ class CSVDataset(Dataset):
             self,
             image: np.ndarray,
             label: np.ndarray,
-            epoch: int = 0,
-            idx: int = 0,
+            image_src_c: int = 3,
     ) -> Tuple[np.ndarray, np.ndarray]:
 
         if self._target_size is None:
@@ -345,6 +385,16 @@ class CSVDataset(Dataset):
             return image, label
 
         if self.is_training:
+            ica = self.transform_config.get("rgb_input_channel_aug", {})
+            if ica.get("enabled", False):
+                image = apply_rgb_input_channel_aug(
+                    image,
+                    image_src_c,
+                    single_channel_zero_prob=float(
+                        ica.get("single_channel_zero_prob", 0.0)
+                    ),
+                    rgb_grayscale_prob=float(ica.get("rgb_grayscale_prob", 0.0)),
+                )
             scale_range = self.transform_config.get("scale_range", 1.0)
             do_flip = self.transform_config.get("do_flip", True)
             rotate = self.transform_config.get("rotate", True)
@@ -367,11 +417,6 @@ class CSVDataset(Dataset):
         else:
             label_transposed = label
 
-        if self.seed is not None:
-            combined_seed = (self.seed + epoch * 50000 + idx) % (2 ** 32)
-        else:
-            combined_seed = None
-
         imgi, lbl, scale = random_rotate_and_resize(
             X=[image_transposed],
             Y=[label_transposed],
@@ -382,7 +427,6 @@ class CSVDataset(Dataset):
             rescale=rescale,
             random_per_image=True,
             invert=invert,
-            seed=combined_seed,
         )
 
         if imgi[0].shape[0] == 3:
@@ -392,6 +436,37 @@ class CSVDataset(Dataset):
 
         label = lbl[0]
 
+        if self.is_training:
+            ch_cfg = self.transform_config.get("channel_augment", {})
+            if ch_cfg.get("enabled", False):
+                image = channel_shuffle_color_augment(
+                    image,
+                    copy_zero_channels_prob=float(
+                        ch_cfg.get("copy_zero_channels_prob", 0.1)
+                    ),
+                    brightness_std=float(ch_cfg.get("brightness_std", 0.2)),
+                    contrast_low=float(ch_cfg.get("contrast_uniform_low", -2.0)),
+                    contrast_high=float(ch_cfg.get("contrast_uniform_high", 2.0)),
+                    seed=None,
+                )
+
+            degradation_config = self.transform_config.get("degradation", {})
+            if degradation_config.get("enabled", False) and not degradation_config.get(
+                "batch_level", False
+            ):
+                image = random_pixel_degradation(
+                    image,
+                    prob=degradation_config.get("prob", 0.5),
+                    poisson_noise=degradation_config.get("poisson_noise", True),
+                    poisson_lam_range=tuple(degradation_config.get("poisson_lam_range", (0.5, 5.0))),
+                    gaussian_blur=degradation_config.get("gaussian_blur", True),
+                    gaussian_sigma_range=tuple(degradation_config.get("gaussian_sigma_range", (2.0, 8.0))),
+                    downsample=degradation_config.get("downsample", True),
+                    downsample_factor_range=tuple(degradation_config.get("downsample_factor_range", (2.0, 10.0))),
+                    aniso_blur=degradation_config.get("aniso_blur", True),
+                    aniso_factor_range=tuple(degradation_config.get("aniso_factor_range", (2.0, 12.0))),
+                )
+
         return image, label
 
     def set_training_mode(self, is_training: bool):
@@ -399,8 +474,8 @@ class CSVDataset(Dataset):
         logger.info(f"数据集训练模式已设置为: {'训练' if is_training else '推理'}")
 
     def set_epoch(self, epoch: int):
-        """设置当前epoch，用于生成可复现的随机种子"""
-        self.current_epoch = epoch
+        """保留接口兼容（增强已改为完全随机，不再依赖epoch）"""
+        pass
 
     def __len__(self) -> int:
         return len(self.df) * self.repeat
@@ -426,20 +501,12 @@ class CSVDataset(Dataset):
 
         flows_pred_path = label_path.replace('/flows/', '/flows_pred/', 1) if label_path and '/flows/' in label_path else ""
 
-        image = self._load_image(image_rel_path)
-        
-        if image.dtype != np.float32:
-            image = image.astype(np.float32, copy=False)
-        
-        image = normalize_img(
-            image,
-            normalize=self._normalize,
-            invert=self._invert_preprocessing,
-            axis=-1,
-        )
+        image, image_src_c = self._load_image(image_rel_path)
 
         label = self._load_target(target_rel_path)
-        image, label = self._apply_transforms(image, label, self.current_epoch, idx)
+        image, label = self._apply_transforms(
+            image, label, image_src_c=image_src_c
+        )
         
         if not image.flags['C_CONTIGUOUS']:
             image = np.ascontiguousarray(image)
@@ -514,6 +581,124 @@ class CSVDataset(Dataset):
                 f"标签缓存: size={tgt_stats['size']}, memory={tgt_stats['memory_mb']:.1f}MB, "
                 f"hit_rate={tgt_stats['hit_rate']:.2%} (hits={tgt_stats['hits']}, misses={tgt_stats['misses']})"
             )
+
+
+class SubsamplingEpochSampler(Sampler):
+    """按 cell_type 的 sample_weight 和 epoch_samples 对训练集做采样。
+
+    采样语义：
+        给定 epoch_samples=N，对每个 cell_type 采样 round(N * sample_weight) 个样本。
+        若该 cell_type 的实际样本数少于所需采样数，则有放回地重复采样。
+        重复的样本通过数据增强 (random_rotate_and_resize, channel_shuffle_color_augment, random_pixel_degradation 当 degradation.batch_level 为 false 时)
+        产生不同的变换，保证训练多样性。
+
+        若未指定 epoch_samples，则回退到旧逻辑：按 sample_weight × 该cell_type样本数 采样。
+
+    每个 epoch 重新随机采样以保证训练多样性。
+    """
+
+    def __init__(self, dataset: CSVDataset, epoch_samples: Optional[int] = None, seed: Optional[int] = None):
+        super().__init__(dataset)
+        self.dataset = dataset
+        self.seed = seed
+        self.epoch = 0
+        self.n_base = len(dataset.df)
+        self.repeat = dataset.repeat
+        self.epoch_samples = epoch_samples
+
+        df = dataset.df
+        weight_key = dataset.weight_key
+
+        self._groups: Dict[str, tuple] = {}
+        if 'cell_type' in df.columns and weight_key in df.columns:
+            for ct in df['cell_type'].unique():
+                ct_mask = df['cell_type'] == ct
+                ct_indices = np.where(ct_mask)[0]
+                rate = float(df.loc[ct_mask, weight_key].iloc[0])
+                if pd.isna(rate):
+                    rate = 1.0
+                rate = max(rate, 0.0)
+                self._groups[ct] = (ct_indices, rate)
+        else:
+            self._groups['_all'] = (np.arange(self.n_base), 1.0)
+
+        total_sampled = self._count_sampled()
+        if epoch_samples is not None:
+            logger.info(
+                f"SubsamplingEpochSampler: epoch_samples={epoch_samples}, "
+                f"~{total_sampled} sampled/epoch, repeat={self.repeat}"
+            )
+            for ct, (indices, rate) in sorted(self._groups.items()):
+                n = self._group_count(len(indices), rate)
+                replace_hint = " (with replacement)" if n > len(indices) else ""
+                logger.info(
+                    f"  {ct}: {len(indices)} available, weight={rate:.2f}, "
+                    f"{epoch_samples}×{rate:.2f}={n}/epoch{replace_hint}"
+                )
+        else:
+            total_base = sum(len(idx) for idx, _ in self._groups.values())
+            logger.info(
+                f"SubsamplingEpochSampler (legacy): {total_base} base → "
+                f"~{total_sampled} sampled/epoch ({total_sampled / max(total_base, 1) * 100:.1f}%), "
+                f"repeat={self.repeat}"
+            )
+            for ct, (indices, rate) in sorted(self._groups.items()):
+                n = self._group_count(len(indices), rate)
+                logger.info(f"  {ct}: {len(indices)} × {rate:.0%} → {n}/epoch")
+
+    def _group_count(self, n_available: int, rate: float) -> int:
+        if rate <= 0:
+            return 0
+        if self.epoch_samples is not None:
+            return max(1, round(self.epoch_samples * rate))
+        else:
+            if rate >= 1.0:
+                return n_available
+            return max(1, round(n_available * rate))
+
+    def _count_sampled(self) -> int:
+        total = sum(
+            self._group_count(len(idx), r) for idx, r in self._groups.values()
+        )
+        return total if total > 0 else self.n_base
+
+    def set_epoch(self, epoch: int):
+        self.epoch = epoch
+
+    def __iter__(self):
+        rng = np.random.RandomState(
+            (self.seed + self.epoch * 31397) % (2 ** 32)
+            if self.seed is not None else None
+        )
+
+        active: List[np.ndarray] = []
+        for ct, (indices, rate) in self._groups.items():
+            n = self._group_count(len(indices), rate)
+            if n == 0:
+                continue
+            replace = n > len(indices)
+            active.append(rng.choice(indices, size=n, replace=replace))
+
+        if not active:
+            logger.warning(
+                "SubsamplingEpochSampler: 所有 cell_type 采样率为 0，回退到全量采样"
+            )
+            base_indices = np.arange(self.n_base)
+        else:
+            base_indices = np.concatenate(active)
+
+        if self.repeat > 1:
+            all_indices = np.concatenate([
+                base_indices + r * self.n_base for r in range(self.repeat)
+            ])
+        else:
+            all_indices = base_indices
+
+        rng.shuffle(all_indices)
+        return iter(all_indices.tolist())
+
+    def __len__(self) -> int:
+        return self._count_sampled() * self.repeat
 
 
 def create_dataset(
@@ -606,9 +791,17 @@ def create_dataloader(
         enable_cache: bool = True,
         cache_maxsize: int = 1000,
         cache_memory_mb: float = 2048.0,
+        epoch_samples: Optional[int] = None,
         **kwargs
 ) -> DataLoader:
     """创建高性能 DataLoader
+
+    采样参数：
+        epoch_samples: 每epoch采样总基数N（仅训练时生效）
+                      - 设定后，每个cell_type采样 round(N × sample_weight) 个样本
+                      - 若cell_type实际样本数不足，则有放回地重复采样
+                      - 重复样本通过数据增强产生不同变换，保证训练多样性
+                      - 设为 None 则回退到旧逻辑（sample_weight × 该cell_type样本数）
     
     性能优化参数：
         prefetch_factor: 每个 worker 预取的批次数
@@ -672,6 +865,23 @@ def create_dataloader(
             )
 
     if secondary_csv_path is None:
+        use_subsampling = (
+            is_training
+            and ds_primary._sample_weights is not None
+            and 'cell_type' in ds_primary.df.columns
+        )
+        if use_subsampling:
+            sampler = SubsamplingEpochSampler(ds_primary, epoch_samples=epoch_samples, seed=seed)
+            return DataLoader(
+                ds_primary,
+                batch_size=batch_size,
+                sampler=sampler,
+                num_workers=num_workers,
+                pin_memory=True,
+                worker_init_fn=worker_init_fn,
+                prefetch_factor=prefetch_factor if num_workers > 0 else None,
+                persistent_workers=persistent_workers and num_workers > 0
+            )
         return DataLoader(
             ds_primary,
             batch_size=batch_size,

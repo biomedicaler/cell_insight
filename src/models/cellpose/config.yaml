@@ -2,14 +2,19 @@
 model:
   name: "CellposeModel"
   pretrained_model: "/home/wsy_cellspace/data/cpsam"
-#  pretrained_model: "C:\\Users\\CellS\\wsy_py\\test\\weights\\cpsam"
   diam_mean: 30.0
   device: "cuda"
   use_bfloat16: false
+  net_type: "vit_sam"              # 网络类型: "vit_sam" (ViT-SAM) 或 "hiera_sam" (Hiera-SAM2)
+  bsize: 256
+  # vit_sam 参数
   backbone: "vit_l"
   patch_size: 8
-  bsize: 256
   rdrop: 0.4
+  # hiera_sam 参数 (net_type为hiera_sam时生效)
+  hiera_config_file: "configs/sam2.1/sam2.1_hiera_b+.yaml"
+  hiera_checkpoint: "/home/wsy_cellspace/data/sam2.1_hiera_base_plus.pt"
+
   use_adapter: true
   freeze_encoder: true
   freeze_head: false
@@ -20,13 +25,10 @@ data:
 
 csv:
 
-  # csv_path: "/mnt/disk2/Dataset/csv_dataset/A172_0209.csv"
-  # csv_path: "/mnt/disk2/labeled_dataset/20251229/20251229.csv"
-  # csv_path: "/mnt/disk2/labeled_dataset/20251229/crop_data_1408.csv"
-  csv_path: "/mnt/disk2/labeled_dataset/temp_data/A172/A172.csv"
-  # csv_path: "/mnt/disk2/Dataset/csv_dataset/unet_0120.csv"
-
-  # secondary_csv: "/mnt/disk2/Dataset/csv_dataset/livecell.csv" 
+  csv_path: "/mnt/disk2/Dataset/csv_dataset/livecell.csv"
+  # csv_path: "/home/wsy_cellspace/data/gt.csv"
+  
+  # csv_path: "/home/wsy_cellspace/data/sam2_train1.csv"
 
   mix_ratio: 1.0 
 
@@ -40,9 +42,9 @@ csv:
 
   # 筛选配置（可选，用于过滤CSV中的特定数据）
   # filter_config:
-  #   cell_type: ["mEC-25", "A172", "A549"]           # 筛选特定细胞类型
-  #   source: ["finetune", "train"] # 筛选多个来源（支持列表）
-  #   condition: "control"          # 筛选特定条件
+  #   cell_type: ["mEC-25"]
+    # cell_type: ["mEC-25", "SKOV3", "A549", "MDA-MB-231", "HT1080"]
+
 
 # 只针对normalize_img
 preprocessing:
@@ -53,12 +55,40 @@ preprocessing:
 transform:
   target_size: [256, 256]
   enable_augmentation: true
-  scale_range: 1.0
+  scale_range: null
   rescale: null
   do_flip: true
   rotate: true
-  invert: false
+  invert: true
   skip_file_check: true              # 跳过文件存在性检查，提升训练/推理速度（确保文件已存在）
+
+  # 与「加载时通道策略」同分布的训练增强（几何缩放/旋转之前；仅 is_training 且 enable_augmentation）
+  rgb_input_channel_aug:
+    enabled: true
+    single_channel_zero_prob: 0.1   # 源为单通道 repeat 的 RGB：各通道独立置零概率；0=关
+    rgb_grayscale_prob: 0.1          # 源≥2 通道：以该概率做 RGB 灰度化（三通道均值 repeat）；0=关
+
+  # 通道重排 + 概率复制非零通道到全零通道 + 逐通道亮度/对比度（位于 random_rotate_and_resize 与退化之间）
+  channel_augment:
+    enabled: true
+    copy_zero_channels_prob: 0.1     # 触发「用随机非零通道填满全零通道」的概率
+    brightness_std: 0.2              # 每通道亮度偏移 N(0, ·)
+    contrast_uniform_low: -2.0     # 对比度系数均匀分布下界
+    contrast_uniform_high: 2.0     # 对比度系数均匀分布上界
+
+  # 像素级退化增强（仅训练时生效；batch_level=true 时在 w_cellpose.prepare_data 内对整 batch 逐样本施加）
+  degradation:
+    enabled: true
+    batch_level: true                # true：Dataset 中不调用，在 CellposePipeline.prepare_data 中调用
+    prob: 0.5                        # batch_level=true：整 batch 中约该比例样本做退化，并在已开启的退化类型间均匀分配；否则为逐样本独立伯努利概率
+    poisson_noise: true              # 泊松噪声
+    poisson_lam_range: [0.5, 5.0]    # 泊松缩放因子范围（越小噪声越强）
+    gaussian_blur: true              # 高斯模糊
+    gaussian_sigma_range: [2.0, 8.0] # 高斯模糊 sigma 范围
+    downsample: true                 # 各向同性下采样（含前置光学模糊）
+    downsample_factor_range: [2.0, 10.0] # 下采样倍率范围
+    aniso_blur: true                 # 各向异性模糊 + 单轴下采样
+    aniso_factor_range: [2.0, 12.0]  # 各向异性下采样倍率范围（sigma = factor/2）
 
 # 缓存配置（优化IO效率）
 cache:
@@ -68,9 +98,12 @@ cache:
 
 # 训练参数
 training:
-  epochs: 150
-  batch_size: 1
-  accumulation_steps: 8  
+  epochs: 1500
+  batch_size: 64
+  accumulation_steps: 1
+  epoch_samples: 6400                  # 每epoch采样总基数N，每个cell_type采样 N×sample_weight 个样本
+                                       # 若cell_type样本不足则有放回重复采样，配合数据增强保证多样性
+                                       # 设为null则回退到旧逻辑（sample_weight×该cell_type样本数）
   
   # 混合精度训练（二选一，bfloat16优先）
   use_bfloat16: true                 # bfloat16混合精度，数值稳定，推荐使用
@@ -111,16 +144,23 @@ training:
   
   optimizer:
     type: "adamw"
-    lr: 0.0002  
-    weight_decay: 0.00001
+    lr: 5.0e-5
+    weight_decay: 0.1
     betas: [0.9, 0.999]
+
+    differential_lr:
+      enabled: true
+      encoder: 5.0e-5
+      decoder: 1.0e-4
 
 lr_scheduler:
   enabled: true  
-  type: "cellpose"  
+  type: "diff_warmup_cosine"  
   config:
-    warmup_epochs: 1   
-    max_epochs: 150
+    warmup_epochs: 10   
+    max_epochs: 1500
+    min_lr_ratio: 0.01
+    warmup_start_factor: 0.0
 
 # 验证配置
 validation:
@@ -131,7 +171,7 @@ validation:
 # 早停配置
 early_stopping:
   enabled: true  
-  patience: 10   
+  patience: 500   
   min_delta: 0.0005  
   monitor: "loss" 
   mode: "min"     
@@ -141,8 +181,8 @@ seed: null
 # 检查点配置
 checkpoint:
   enabled: true
-  save_dir: "/mnt/disk2/Dataset/checkpoint/lora/szbl-cell-all" 
-  save_frequency: 10  
+  save_dir: "/home/wsy_cellspace/data/checkpoint/cellpose_hiera/0423-dual-div" 
+  save_frequency: 50  
   save_best: true  
   max_checkpoints: 20
   iou_threshold: 0.5  
@@ -153,13 +193,12 @@ checkpoint:
   # 检查点加载配置（用于恢复训练或微调）
   load_checkpoint:
     enabled: false              # 是否启用检查点加载
-    path: "/mnt/disk2/Dataset/checkpoint/lora/szbl-cell_all/best_model.pth"                    # lora
+    path: "/home/wsy_cellspace/data/checkpoint/cellpose_hiera/0423-dual-div/best_model.pth"                    # lora
     # path: "/mnt/disk2/Dataset/checkpoint/decoder/cell4-v1.0/best_model.pth"                   # decoder only
-    load_model: true            # 是否加载模型权重（默认true）
-                                # - true: 加载checkpoint中的模型权重（恢复训练场景）
-                                # - false: 跳过模型权重加载，只加载优化器和lr_scheduler（微调场景，保留预训练权重）
-    load_optimizer: true        # 是否加载优化器状态
-    load_lr_scheduler: true     # 是否加载学习率调度器状态
+    load_weight: true            # 是否加载模型权重
+    load_optimizer: true        # 恢复训练时加载优化器状态
+    load_lr_scheduler: true       # 恢复训练时加载调度器状态
+    # resume_epoch 省略时：因 opt/sched 为 true，会自动从 checkpoint 续 epoch
 
 # 损失函数配置
 loss:
@@ -169,7 +208,7 @@ loss:
 
 # Pipeline配置
 pipeline:
-  type: "wandb_cellpose" # 可选: "cellpose" 或 "wandb_cellpose" 或 "w_cellpose"
+  type: "cellpose_v2" # 可选: "cellpose" 或 "wandb_cellpose" 或 "w_cellpose" 或 "cellpose_v2"
   config:
     diameter: 30.0
     flow_threshold: 0.4
@@ -177,33 +216,37 @@ pipeline:
     normalize: true             # prepare data时候的norm，目前无用
     min_size: 15
     stitch_threshold: 0.0
+    div_reg:
+      lambda: 0.1
+      eps: 0.15
 
-# 可视化配置（可选）
+# 可视化配置（可选，需同时启用 wandb.enabled）
 visualization:
-  enabled: false
+  enabled: true
   type: "wandb"
-  log_frequency: 1
+  log_frequency: 20                   # 每隔 N 个 epoch 可视化一次（w_cellpose pipeline 使用）
   log_images: true
   log_metrics: true
-  max_images: 8                      # 每次可视化的最大图片数
+  max_images: 4                      # 每次可视化的最大样本数
   train_visual_images: 4             # 训练集可视化样本数
   val_visual_images: 4               # 验证集可视化样本数
   test_visual_images: 4              # 测试集可视化样本数
 
 # WandB配置（当启用可视化时使用）
 wandb:
-  enabled: false                      # 是否启用WandB日志记录（独立于可视化）
-  project: "cellinsight_0210"
-  name: "unet_nuc"
+  enabled: true                      # 是否启用WandB日志记录（独立于可视化）
+  project: "cellpose_hiera_inference"
+  name: "0428_nuc_livecell"
   entity: "crxc"
-  tags: ["cellpose"]
+  tags: ["hiera"]
 
 inference:
-  output_dir: "/mnt/disk2/labeled_dataset/temp_data/A172/unet_nuc"
+  output_dir: "/home/wsy_cellspace/data/results/mec_test"
+  save_results: false          # 是否将推理 mask 保存到硬盘（false 则仅计算 metrics，不写 cv2.imwrite）
   datasets:
-    train: true
+    train: false
     val: false
-    test: false
+    test: true
   # 级联ensemble配置：数据先经过model1，model1的输出再经过cellpose
   ensemble:
     enabled: true

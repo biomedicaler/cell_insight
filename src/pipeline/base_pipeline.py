@@ -213,10 +213,12 @@ class BasePipeline(ABC):
 
     def _load_pending_checkpoint(self):
         """加载待处理的检查点
-        
-        根据配置中的 load_model 参数决定是否加载模型权重：
-        - load_model=True: 加载checkpoint中的模型权重（恢复训练场景）
-        - load_model=False: 跳过模型权重加载，只加载优化器和lr_scheduler（微调场景，保留预训练权重）
+
+        load_checkpoint 下各项相互独立：
+        - load_weight（兼容旧键 load_model）：是否加载模型权重
+        - load_optimizer：是否加载优化器状态（默认 false，需恢复训练时显式打开）
+        - load_lr_scheduler：是否加载调度器状态（默认 false）
+        - resume_epoch：是否用 checkpoint 的 epoch 续训（默认 None=自动：仅当 load_optimizer 或 load_lr_scheduler 为 true 时续 epoch；仅加载权重时从 0 开始，避免 LR 调度错位）
         """
         if (
             not hasattr(self, "_pending_checkpoint_load")
@@ -226,33 +228,56 @@ class BasePipeline(ABC):
 
         load_config = self._pending_checkpoint_load
         checkpoint_path = load_config.get("path")
-        load_model_weights = load_config.get("load_model", True)
+        load_weights = load_config.get(
+            "load_weight", load_config.get("load_model", True)
+        )
+        load_opt = load_config.get("load_optimizer", False)
+        load_sched = load_config.get("load_lr_scheduler", False)
+        resume_epoch_cfg = load_config.get("resume_epoch", None)
+        if resume_epoch_cfg is None:
+            resume_epoch = bool(load_opt or load_sched)
+        else:
+            resume_epoch = bool(resume_epoch_cfg)
 
         try:
             checkpoint_data = self.load_checkpoint(
                 filepath=checkpoint_path,
-                load_optimizer=load_config.get("load_optimizer", True),
-                load_lr_scheduler=load_config.get("load_lr_scheduler", True),
-                load_model=load_model_weights,
+                load_optimizer=load_opt,
+                load_lr_scheduler=load_sched,
+                load_weight=load_weights,
             )
 
             epoch = checkpoint_data.get("epoch", 0)
             metrics = checkpoint_data.get("metrics", {})
             self.logger.info(f"检查点加载成功: {checkpoint_path}")
-            if load_model_weights:
+            if load_weights:
                 self.logger.info(f"模型权重: 已加载")
             else:
                 self.logger.info(f"模型权重: 已跳过（保留预训练权重）")
+            self.logger.info(
+                f"优化器状态: {'已加载' if load_opt else '已跳过'}"
+            )
+            self.logger.info(
+                f"学习率调度器: {'已加载' if load_sched else '已跳过'}"
+            )
             self.logger.info(f"训练轮数: {epoch}")
             if metrics:
                 self.logger.info(f"训练指标: {metrics}")
             
-            if isinstance(epoch, int):
-                self.start_epoch = epoch + 1  # 从下一个epoch开始训练
-                self.logger.info(f"将从epoch {self.start_epoch}继续训练")
+            if resume_epoch:
+                if isinstance(epoch, int):
+                    self.start_epoch = epoch + 1
+                    self.logger.info(f"将从 epoch {self.start_epoch} 继续训练（与 checkpoint 对齐）")
+                else:
+                    self.logger.warning(
+                        f"检查点中的 epoch 不是整数类型: {epoch}，将从 epoch 0 开始训练"
+                    )
+                    self.start_epoch = 0
             else:
-                self.logger.warning(f"检查点中的epoch不是整数类型: {epoch}，将从epoch 0开始训练")
                 self.start_epoch = 0
+                self.logger.info(
+                    "未续接 checkpoint 的 epoch 计数，从 epoch 0 开始（仅权重微调或已显式关闭 resume_epoch）"
+                )
 
             delattr(self, "_pending_checkpoint_load")
 
@@ -334,19 +359,19 @@ class BasePipeline(ABC):
         )
 
     def load_checkpoint(
-        self, 
-        filepath: str, 
-        load_optimizer: bool = True, 
-        load_lr_scheduler: bool = True,
-        load_model: bool = True
+        self,
+        filepath: str,
+        load_optimizer: bool = False,
+        load_lr_scheduler: bool = False,
+        load_weight: bool = True,
     ) -> Dict[str, Any]:
         """加载检查点
 
         Args:
             filepath: 检查点文件路径
-            load_optimizer: 是否加载优化器状态
-            load_lr_scheduler: 是否加载学习率调度器状态
-            load_model: 是否加载模型权重（默认 True）。如果为 False，只加载优化器和lr_scheduler状态
+            load_optimizer: 是否加载优化器状态（默认 False，与权重加载无关）
+            load_lr_scheduler: 是否加载学习率调度器状态（默认 False）
+            load_weight: 是否加载模型权重（默认 True）
 
         Returns:
             Dict[str, Any]: 检查点数据，包含以下字段：
@@ -366,7 +391,7 @@ class BasePipeline(ABC):
             model=self.model,
             optimizer=self.optimizer if load_optimizer else None,
             lr_scheduler=self.lr_scheduler if load_lr_scheduler else None,
-            load_model=load_model,
+            load_weight=load_weight,
         )
 
     def step_lr_scheduler(
@@ -985,23 +1010,48 @@ class BasePipeline(ABC):
         lr = opt_config.get("lr", 0.001)
         weight_decay = opt_config.get("weight_decay", 0.0001)
 
+        diff_lr_config = opt_config.get("differential_lr", None)
+        diff_lr_enabled = diff_lr_config is not None and diff_lr_config.get("enabled", False)
+
+        if not diff_lr_enabled:
+            trainable_params = self.model.parameters()
+        else:
+            lr_encoder = diff_lr_config.get("encoder", lr * 0.1) 
+            lr_decoder = diff_lr_config.get("decoder", lr)
+
+            encoder_params = []
+            decoder_params = []
+
+            for name, param in self.model.named_parameters():
+                if not param.requires_grad:
+                    continue
+                if name.startswith("net.encoder."):
+                    encoder_params.append(param)
+                else:
+                    decoder_params.append(param)
+            trainable_params = [
+                {"params": decoder_params, "lr": lr_decoder},
+                {"params": encoder_params, "lr": lr_encoder}
+            ]
+            self.logger.info(f"启用差分学习率 -> Decoder LR: {lr_decoder}, Encoder LR: {lr_encoder}")
+
         if opt_type.lower() == "adam":
             self.optimizer = torch.optim.Adam(
-                self.model.parameters(),
+                trainable_params,
                 lr=lr,
                 weight_decay=weight_decay,
                 betas=opt_config.get("betas", [0.9, 0.999]),
             )
         elif opt_type.lower() == "adamw":
             self.optimizer = torch.optim.AdamW(
-                self.model.parameters(),
+                trainable_params,
                 lr=lr,
                 weight_decay=weight_decay,
                 betas=opt_config.get("betas", [0.9, 0.999]),
             )
         elif opt_type.lower() == "sgd":
             self.optimizer = torch.optim.SGD(
-                self.model.parameters(),
+                trainable_params,
                 lr=lr,
                 weight_decay=weight_decay,
                 momentum=opt_config.get("momentum", 0.9),
@@ -1134,9 +1184,9 @@ class BasePipeline(ABC):
             
             self.load_checkpoint(
                 checkpoint_path,
-                load_model=True,
-                load_optimizer=False,  # inference时不需要优化器
-                load_lr_scheduler=False  # inference时不需要lr_scheduler
+                load_weight=True,
+                load_optimizer=False,
+                load_lr_scheduler=False,
             )
 
         if self.data_manager:

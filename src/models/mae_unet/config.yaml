@@ -1,0 +1,127 @@
+model:
+  name: "MaeUnetModel"
+  n_channels: 3
+  out_channels: 3
+  bilinear: true
+  style_dim: 256
+  img_size: 256
+  patch_size: 16
+  mask_ratio: 0.25
+  device: "cuda"
+  pretrained_model: null
+
+data:
+  type: "csv"
+
+csv:
+  csv_path: "/mnt/disk2/Dataset/csv_dataset/livecell.csv"
+  secondary_csv: null
+  mix_ratio: 1.0
+  image_key: "image_path"
+  target_key: "nuc_channel_path"
+  weight_key: "sample_weight"
+  data_root: ""
+  label_type: "mask"
+  imread_flag: -1
+  repeat: 1
+
+preprocessing:
+  normalize: true
+  invert: false
+
+transform:
+  target_size: [256, 256]
+  enable_augmentation: true
+  enable_cache: true
+  scale_range: 1.0
+  rescale: null
+  do_flip: true
+  rotate: true
+  invert: false
+  skip_file_check: true
+
+cache:
+  enabled: true
+  maxsize: 1000
+  memory_mb: 2048
+
+training:
+  epochs: 100
+  batch_size: 16
+  accumulation_steps: 1
+  epoch_samples: null
+  use_bfloat16: true
+  use_amp: false
+  max_grad_norm: null
+  use_compile: false
+  compile_mode: "reduce-overhead"
+  ema:
+    enabled: false
+    decay: 0.999
+    warmup_steps: 100
+    update_after_step: 0
+  num_workers: 4
+  prefetch_factor: 2
+  persistent_workers: true
+  optimizer:
+    type: "adamw"
+    lr: 0.0003
+    weight_decay: 0.01
+    betas: [0.9, 0.999]
+
+lr_scheduler:
+  enabled: true
+  type: "linear_warmup_cosine_decay"
+  config:
+    warmup_epochs: 5
+    max_epochs: 100
+    min_lr: 0
+
+validation:
+  frequency: 1
+  validate_train: false
+  validate_val: true
+
+early_stopping:
+  enabled: true
+  patience: 30
+  min_delta: 0.0001
+  monitor: "loss"
+  mode: "min"
+
+seed: null
+
+checkpoint:
+  enabled: true
+  save_dir: "./checkpoints/mae_unet"
+  save_frequency: 10
+  save_best: true
+  max_checkpoints: 10
+  monitor: "loss"
+  monitor_mode: "min"
+  load_checkpoint:
+    enabled: false
+    path: ""
+    load_weight: true
+    load_optimizer: false
+    load_lr_scheduler: false
+    resume_epoch: false
+
+pipeline:
+  type: "mae_unet"
+  config:
+    normalize_input: false
+
+wandb:
+  enabled: false
+  project: "mae_unet"
+  name: "run1"
+  entity: null
+  tags: ["mae_unet"]
+
+inference:
+  output_dir: "./results/mae_unet"
+  datasets:
+    train: false
+    val: false
+    test: false

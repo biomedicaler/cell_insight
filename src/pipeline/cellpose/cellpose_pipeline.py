@@ -9,6 +9,9 @@ import numpy as np
 from typing import Dict, Any, Optional
 from tqdm import trange, tqdm
 import time
+import threading
+import queue
+import os
 
 from src.models.cellpose import dynamics, utils, plot
 from src.utils import net_utils, tta
@@ -17,7 +20,11 @@ from ...models.registry import register_pipeline
 from ...evaluation.segmentation_metrics import InstanceSegMetricsTorch
 import logging
 from scipy.special import expit
-from src.utils.transforms import normalize_img
+from src.utils.transforms import (
+    build_pixel_degradation_batch_plan,
+    normalize_img,
+    random_pixel_degradation,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +47,10 @@ class CellposePipeline(BasePipeline):
         self.niter = pipeline_config.get("niter", 200)
         self.stitch_threshold = pipeline_config.get("stitch_threshold", 0.0)
         self.do_3D = pipeline_config.get("do_3D", False)
+
+        transform_cfg = config.get("transform", {})
+        self._degradation_cfg = transform_cfg.get("degradation", {})
+        self._degradation_batch_level = bool(self._degradation_cfg.get("batch_level", False))
 
     def _loss_fn_seg(
         self, lbl: torch.Tensor, y: torch.Tensor, device: torch.device
@@ -124,12 +135,58 @@ class CellposePipeline(BasePipeline):
             mask = label[:, 0:1]  
             flow = label[:, 1:3] 
         else:  
-            # mask = self._normalize99_torch(label)
-            mask = label
+            mask = self._normalize99_torch(label)
+            # mask = label
             flow = data.get("flow", None) 
 
         if not isinstance(image, torch.Tensor):
             raise ValueError(f"数据应该是 torch.Tensor，但得到 {type(image)}。请检查 DataLoader 配置。")
+        if image.ndim == 3:
+            image = image.unsqueeze(0)
+        if (
+            self.model is not None
+            and self.model.training
+            and self._degradation_batch_level
+            and self._degradation_cfg.get("enabled", False)
+        ):
+            deg = self._degradation_cfg
+            deg_rng = np.random.RandomState()
+            plan = build_pixel_degradation_batch_plan(
+                image.shape[0],
+                prob=float(deg.get("prob", 0.5)),
+                poisson_noise=bool(deg.get("poisson_noise", True)),
+                gaussian_blur=bool(deg.get("gaussian_blur", True)),
+                downsample=bool(deg.get("downsample", True)),
+                aniso_blur=bool(deg.get("aniso_blur", True)),
+                rng=deg_rng,
+            )
+            ims = []
+            for b in range(image.shape[0]):
+                hwc = (
+                    image[b].permute(1, 2, 0).contiguous().numpy().astype(np.float32)
+                )
+                hwc = random_pixel_degradation(
+                    hwc,
+                    prob=float(deg.get("prob", 0.5)),
+                    poisson_noise=bool(deg.get("poisson_noise", True)),
+                    poisson_lam_range=tuple(deg.get("poisson_lam_range", (0.5, 5.0))),
+                    gaussian_blur=bool(deg.get("gaussian_blur", True)),
+                    gaussian_sigma_range=tuple(
+                        deg.get("gaussian_sigma_range", (2.0, 8.0))
+                    ),
+                    downsample=bool(deg.get("downsample", True)),
+                    downsample_factor_range=tuple(
+                        deg.get("downsample_factor_range", (2.0, 10.0))
+                    ),
+                    aniso_blur=bool(deg.get("aniso_blur", True)),
+                    aniso_factor_range=tuple(deg.get("aniso_factor_range", (2.0, 12.0))),
+                    seed=None,
+                    batch_plan=int(plan[b]),
+                    rng=deg_rng,
+                )
+                ims.append(torch.from_numpy(hwc).permute(2, 0, 1).contiguous())
+            image = torch.stack(ims, dim=0).float()
+
         image = image.to(self.device, non_blocking=True).float()
         mask = mask.to(self.device, non_blocking=True).float()
         
@@ -228,7 +285,6 @@ class CellposePipeline(BasePipeline):
 
         if flow_target is not None:
             # 准备标签数据 (cellprob, flowsY, flowsX)
-            # 注意：Cellpose的标签格式是 [cellprob, flowsY, flowsX]
             lbl = torch.cat(
                 [
                     mask_target,  # cellprob
@@ -284,22 +340,18 @@ class CellposePipeline(BasePipeline):
         return results
 
     def inference_dataset(self, dataset_name: str, data_loader, output_dir) -> Optional[Dict[str, Any]]:
-        """对指定数据集进行推理（Cellpose特定实现）
+        """对指定数据集进行推理
+        Stage A (主线程-GPU):  prepare_data + run_net_tiled / _cascade_inference
+                               → 产出 cell_prob, dP → 放入 PostProcess_Queue
+        Stage B (多线程-CPU):  _compute_masks（多个worker并行处理）
+                               → 产出 masks → 放入 IO_Queue
+        Stage C (单线程-I/O):  save_inference_results → cv2.imwrite 写磁盘
         Args:
             dataset_name: 数据集名称 ("train", "val", "test")
             data_loader: 数据加载器
             output_dir: 输出目录
         Returns:
-            Optional[Dict[str, Any]]: 推理结果字典，包含：
-                - results: List[Dict[str, Any]] - 每个批次的预测结果
-                    - pred_masks: np.ndarray - 预测的masks
-                    - cell_probability: np.ndarray - 细胞概率
-                    - binary_mask: np.ndarray - 二值化mask
-                    - flow_y: np.ndarray - Y方向流场
-                    - flow_x: np.ndarray - X方向流场
-                - targets: List[Dict[str, Any]] - 每个批次的ground truth
-                    - mask: torch.Tensor - 真实mask
-                如果未实现metrics计算，返回None
+            Optional[Dict[str, Any]]: 推理结果字典
         """
         self.model.eval()
         self.logger.info(f"开始推理 {dataset_name} 数据集...")
@@ -315,99 +367,245 @@ class CellposePipeline(BasePipeline):
         elif hasattr(dataset, '_target_size'):
             original_target_size = dataset._target_size
             dataset._target_size = None
+
         results = {
             'pred_mask': [],
             'cell_probability': [],
             'gt_mask': []
         }
+        results_lock = threading.Lock()
+
+        total_batches = len(data_loader)
+        postprocess_done = [0]
+        io_done = [0]
+        counter_lock = threading.Lock()
+
+        num_cpu_workers = min(os.cpu_count() or 4, 4)
+        postprocess_queue = queue.Queue(maxsize=num_cpu_workers * 2)
+        io_queue = queue.Queue(maxsize=num_cpu_workers * 2)
+
+        error_event = threading.Event()
+        worker_errors = []
+        errors_lock = threading.Lock()
+
+        save_results = self.inference_config.get("save_results", True)
+
+        self.logger.info(
+            f"流水线配置: CPU后处理线程={num_cpu_workers}, "
+            f"PostProcess队列={num_cpu_workers * 2}, IO队列={num_cpu_workers * 2}"
+        )
+
+        # ------------------------------------------------------------------ #
+        #  Stage B: CPU 后处理 workers — _compute_masks                       #
+        # ------------------------------------------------------------------ #
+        def _postprocess_worker():
+            while True:
+                if error_event.is_set():
+                    return
+                try:
+                    item = postprocess_queue.get(timeout=2.0)
+                except queue.Empty:
+                    continue
+                if item is None:
+                    return
+
+                try:
+                    batch_idx, cell_prob, dP, mask_path, image_paths, shape = item
+
+                    masks = self._compute_masks(
+                        shape, dP, cell_prob,
+                        flow_threshold=self.flow_threshold,
+                        cellprob_threshold=self.cellprob_threshold,
+                        min_size=self.min_size,
+                        max_size_fraction=self.max_size_fraction,
+                        niter=self.niter,
+                        stitch_threshold=self.stitch_threshold,
+                        do_3D=self.do_3D,
+                        method='Euler'
+                    )
+
+                    with results_lock:
+                        if masks.ndim == 3:
+                            bs = masks.shape[0]
+                            mp = mask_path if isinstance(mask_path, (list, tuple)) else [mask_path] * bs
+                            results['pred_mask'].extend([masks[i] for i in range(bs)])
+                            results['cell_probability'].extend([cell_prob[i] for i in range(bs)])
+                            results['gt_mask'].extend([
+                                mp[i] if i < len(mp) else mp[0]
+                                for i in range(bs)
+                            ])
+                        else:
+                            results['pred_mask'].append(masks)
+                            results['cell_probability'].append(cell_prob)
+                            results['gt_mask'].append(
+                                mask_path[0] if isinstance(mask_path, (list, tuple)) and mask_path
+                                else mask_path
+                            )
+
+                    with counter_lock:
+                        postprocess_done[0] += 1
+
+                    while not error_event.is_set():
+                        try:
+                            io_queue.put(
+                                ({'image_path': image_paths}, masks, batch_idx),
+                                timeout=2.0
+                            )
+                            break
+                        except queue.Full:
+                            continue
+
+                except Exception as e:
+                    with errors_lock:
+                        worker_errors.append(e)
+                    error_event.set()
+                    logger.exception(f"Stage B 后处理错误 (batch {batch_idx})")
+                    return
+
+        # ------------------------------------------------------------------ #
+        #  Stage C: I/O 存储 worker — save_inference_results                  #
+        # ------------------------------------------------------------------ #
+        def _io_worker():
+            while True:
+                if error_event.is_set():
+                    return
+                try:
+                    item = io_queue.get(timeout=2.0)
+                except queue.Empty:
+                    continue
+                if item is None:
+                    return
+
+                try:
+                    batch_dict, masks, batch_idx = item
+                    if save_results:
+                        self.save_inference_results(batch_dict, masks, output_dir, batch_idx)
+                    with counter_lock:
+                        io_done[0] += 1
+                except Exception as e:
+                    with errors_lock:
+                        worker_errors.append(e)
+                    error_event.set()
+                    logger.exception(f"Stage C I/O错误 (batch {batch_idx})")
+                    return
+
+        # ---- 启动 Stage B & Stage C 线程 ----
+        b_threads = [
+            threading.Thread(target=_postprocess_worker, daemon=True, name=f"postprocess-{i}")
+            for i in range(num_cpu_workers)
+        ]
+        for t in b_threads:
+            t.start()
+
+        c_thread = threading.Thread(target=_io_worker, daemon=True, name="io-consumer")
+        c_thread.start()
 
         try:
+            # ------------------------------------------------------------ #
+            #  Stage A: GPU 生产者（主线程）                                  #
+            #  prepare_data → run_net_tiled / _cascade_inference             #
+            #  产出 cell_prob, dP → 放入 PostProcess_Queue                   #
+            # ------------------------------------------------------------ #
             with torch.no_grad():
-                total_batches = len(data_loader)
                 pbar = tqdm(
-                    enumerate(data_loader),
-                    total=total_batches,
-                    desc=f"推理 {dataset_name}",
-                    unit="batch",
-                    leave=True,
-                    mininterval=2.0
+                    enumerate(data_loader), total=total_batches,
+                    desc=f"推理 {dataset_name}", unit="batch",
+                    leave=True, mininterval=2.0
                 )
-                
+
                 for batch_idx, batch in pbar:
+                    if error_event.is_set():
+                        break
+
                     processed_data = self.prepare_data(batch)
                     inputs = processed_data["input"]
                     mask = processed_data["targets"]["mask"]
-                    
+
                     if self.ensemble_enabled and self.model1 is not None:
                         predictions = self._cascade_inference(inputs, data_loader.batch_size)
                     else:
                         inputs_np = inputs.cpu().contiguous().numpy()
-                        # mask = mask.cpu().contiguous().numpy()
-                        # inputs_np[:, 1:2, :, :] = mask * 0.5
+                        mask_np = mask.cpu().contiguous().numpy()
+                        inputs_np[:, 1:2, :, :] = mask_np * 0.5
                         predictions = net_utils.run_net_tiled(
-                            self.model,
-                            inputs_np,
+                            self.model, inputs_np,
                             batch_size=data_loader.batch_size,
-                            augment=False,  
-                            tile_overlap=0.1,
-                            bsize=256,
+                            augment=False, tile_overlap=0.1, bsize=256,
                         )
 
                     cell_prob = predictions[:, :, :, 2:3].squeeze(axis=3)
                     dP = predictions[:, :, :, 0:2].transpose((3, 0, 1, 2))
-                    masks = self._compute_masks(
-                        cell_prob.shape, dP, cell_prob, 
-                        flow_threshold=self.flow_threshold,
-                        cellprob_threshold=self.cellprob_threshold, 
-                        min_size=self.min_size,
-                        max_size_fraction=self.max_size_fraction, 
-                        niter=self.niter,
-                        stitch_threshold=self.stitch_threshold, 
-                        do_3D=self.do_3D, 
-                        method='Euler'
-                    )
-                    
                     mask_path = processed_data.get('mask_path', None)
-                    if masks.ndim == 3:
-                        batch_size = masks.shape[0]
-                        if isinstance(mask_path, (list, tuple)):
-                            mask_paths = mask_path
-                        else:
-                            mask_paths = [mask_path] * batch_size
-                        
-                        results['pred_mask'].extend([masks[i] for i in range(batch_size)])
-                        results['cell_probability'].extend([cell_prob[i] for i in range(batch_size)])
-                        results['gt_mask'].extend([
-                            mask_paths[i] if i < len(mask_paths) else mask_paths[0] 
-                            for i in range(batch_size)
-                        ])
-                    else:
-                        results['pred_mask'].append(masks)
-                        results['cell_probability'].append(cell_prob)
-                        if isinstance(mask_path, (list, tuple)):
-                            results['gt_mask'].append(mask_path[0] if mask_path else None)
-                        else:
-                            results['gt_mask'].append(mask_path)
+                    image_paths = batch.get("image_path", [])
+
+                    while not error_event.is_set():
+                        try:
+                            postprocess_queue.put(
+                                (batch_idx, cell_prob, dP, mask_path,
+                                 image_paths, cell_prob.shape),
+                                timeout=2.0
+                            )
+                            break
+                        except queue.Full:
+                            continue
 
                     pbar.set_postfix({
-                        '已处理': f"{batch_idx + 1}/{total_batches}",
-                        '当前mask数': f"{len(results['pred_mask'])}"
+                        'GPU': f"{batch_idx + 1}/{total_batches}",
+                        'Mask': f"{postprocess_done[0]}",
+                        'IO': f"{io_done[0]}"
                     })
 
-                    self.save_inference_results(batch, masks, output_dir, batch_idx)
-                
                 pbar.close()
+
+            # ---- GPU 阶段结束，发送哨兵通知 Stage B 退出 ----
+            for _ in range(num_cpu_workers):
+                postprocess_queue.put(None)
+            for t in b_threads:
+                t.join()
+
+            # ---- Stage B 全部完成，发送哨兵通知 Stage C 退出（单 worker） ----
+            io_queue.put(None)
+            c_thread.join()
+
+            if worker_errors:
+                raise worker_errors[0]
+
+        except Exception:
+            # 出错时清空两个队列，避免 worker 阻塞在 put/get 上无法退出
+            error_event.set()
+            for q in (postprocess_queue, io_queue):
+                while True:
+                    try:
+                        q.get_nowait()
+                    except queue.Empty:
+                        break
+            for _ in range(num_cpu_workers):
+                try:
+                    postprocess_queue.put_nowait(None)
+                except queue.Full:
+                    pass
+            try:
+                io_queue.put_nowait(None)
+            except queue.Full:
+                pass
+            for t in b_threads:
+                t.join(timeout=5.0)
+            c_thread.join(timeout=5.0)
+            raise
 
         finally:
             if original_target_size is not None:
                 if isinstance(dataset, torch.utils.data.ConcatDataset):
                     for ds in dataset.datasets:
-                        if hasattr(ds, 'transform_config'):
-                            ds.transform_config["target_size"] = original_target_size
-                elif hasattr(dataset, 'transform_config'):
-                    dataset.transform_config["target_size"] = original_target_size
+                        if hasattr(ds, '_target_size'):
+                            ds._target_size = original_target_size
+                elif hasattr(dataset, '_target_size'):
+                    dataset._target_size = original_target_size
 
-        self.logger.info(f"{dataset_name} 数据集推理完成")
+        self.logger.info(
+            f"{dataset_name} 数据集推理完成 | "
+            f"GPU={total_batches}, Mask={postprocess_done[0]}, IO={io_done[0]}"
+        )
 
         return results
 
@@ -448,7 +646,7 @@ class CellposePipeline(BasePipeline):
         model1_output = model1_output.transpose((0, 3, 1, 2))
         inputs_np = inputs.cpu().contiguous().numpy()
         inputs_np[:, 1:2, :, :] = model1_output * 0.5
-        
+
         predictions = net_utils.run_net_tiled(
             self.model,
             inputs_np,

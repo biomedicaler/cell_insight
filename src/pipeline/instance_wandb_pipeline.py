@@ -495,6 +495,11 @@ class InstanceWandBPipeline(InstanceVisualizationPipeline):
         self.inference_start_time = time.time()
         logger.info(f"推理开始时间统计已启动: {dataset_name}")
 
+    _METRIC_GROUPS = {
+        "Detection": ["precision", "recall", "f1_score"],
+        "Panoptic & AP": ["pq", "sq", "rq", "ap_50", "jaccard_50", "paper_ap", "error_rate"],
+    }
+
     def on_inference_end_logging(self, dataset_name: str, inference_metrics: Optional[Dict[str, float]] = None):
         """推理结束时的Metrics上传（独立于可视化）"""
         if not self.enable_wandb_logging or self.wandb_run is None:
@@ -502,110 +507,74 @@ class InstanceWandBPipeline(InstanceVisualizationPipeline):
 
         log_data = {}
 
-        # 记录推理时间
         if self.inference_start_time is not None:
             inference_time = time.time() - self.inference_start_time
             self.inference_times[dataset_name] = inference_time
-
             log_data.update({
                 f"timing/inference_{dataset_name}_time": inference_time,
                 f"timing/inference_{dataset_name}_time_minutes": inference_time / 60.0,
             })
 
-        # 记录推理metrics（如果提供了）
         if inference_metrics:
-            # 先上传所有metrics到wandb（包括向后兼容的格式）
-            metrics_to_log = {}
-            for metric_name, metric_value in inference_metrics.items():
-                if not metric_name.endswith("_mean") and not metric_name.endswith("_std"):
-                    # 向后兼容格式，直接上传
-                    metrics_to_log[f"inference_{dataset_name}/{metric_name}"] = metric_value
-                elif metric_name.endswith("_mean"):
-                    # mean格式，上传
-                    base_name = metric_name[:-5]
-                    metrics_to_log[f"inference_{dataset_name}/{base_name}_mean"] = metric_value
-                elif metric_name.endswith("_std"):
-                    # std格式，上传
-                    base_name = metric_name[:-4]
-                    metrics_to_log[f"inference_{dataset_name}/{base_name}_std"] = metric_value
-            
-            if metrics_to_log:
-                wandb.log(metrics_to_log)
-                logger.info(f"已上传推理metrics到wandb: {dataset_name} - {list(metrics_to_log.keys())}")
-            
-            # 然后处理mean和std用于绘制柱状图
-            metrics_with_std = {} 
-            
-            for metric_name, metric_value in inference_metrics.items():
-                if metric_name.endswith("_mean"):
-                    base_name = metric_name[:-5] 
-                    if base_name not in metrics_with_std:
-                        metrics_with_std[base_name] = {}
-                    metrics_with_std[base_name]["mean"] = metric_value
-                elif metric_name.endswith("_std"):
-                    base_name = metric_name[:-4]
-                    if base_name not in metrics_with_std:
-                        metrics_with_std[base_name] = {}
-                    metrics_with_std[base_name]["std"] = metric_value
-    
-            valid_metrics = {k: v for k, v in metrics_with_std.items() 
-                           if "mean" in v and "std" in v}
-            if valid_metrics:
-                fig = self._plot_metrics_bar_chart(valid_metrics, dataset_name)
-                wandb.log({f"plots/inference_metrics_{dataset_name}": fig})
-                logger.info(f"已绘制metrics柱状图: {dataset_name} - {list(valid_metrics.keys())}")
-            else:
-                logger.warning(f"{dataset_name} 数据集没有完整的mean和std数据，无法绘制柱状图。metrics_with_std: {metrics_with_std}")
+            micro: Dict[str, float] = {}
+            macro: Dict[str, list] = {}
+            for k, v in inference_metrics.items():
+                if k.endswith("_mean"):
+                    base = k[:-5]
+                    macro.setdefault(base, [None, None])
+                    macro[base][0] = v
+                elif k.endswith("_std"):
+                    base = k[:-4]
+                    macro.setdefault(base, [None, None])
+                    macro[base][1] = v
+                else:
+                    micro[k] = v
 
-        # 上传到wandb
+            for group_name, keys in self._METRIC_GROUPS.items():
+                names = [k for k in keys if k in macro
+                         and macro[k][0] is not None and macro[k][1] is not None]
+                if not names:
+                    continue
+                chart = self._plot_grouped_bar_chart(
+                    names, macro, f"{dataset_name.upper()} - {group_name}",
+                )
+                log_data[f"inference_{dataset_name}/{group_name}"] = chart
+
         if log_data:
-            wandb.log(log_data)
-            timing_key = f"timing/inference_{dataset_name}_time"
-            inference_time = log_data.get(timing_key, 0)
-            logger.info(f"推理统计完成: {dataset_name} - 时间: {inference_time:.2f}s")
+            try:
+                wandb.log(log_data)
+                logger.info(f"推理指标已上传: {dataset_name}")
+            except Exception as e:
+                logger.warning(f"wandb 记录推理指标失败: {e}")
     
-    def _plot_metrics_bar_chart(self, metrics_with_std: Dict[str, Dict[str, float]], dataset_name: str):
-        """绘制metrics柱状图（带误差棒）
-        
-        Args:
-            metrics_with_std: 包含mean和std的metrics字典，格式为 {metric_name: {"mean": value, "std": value}}
-            dataset_name: 数据集名称
-            
-        Returns:
-            matplotlib figure对象
-        """
-        # 准备数据
-        metric_names = list(metrics_with_std.keys())
-        means = [metrics_with_std[name]["mean"] for name in metric_names]
-        stds = [metrics_with_std[name]["std"] for name in metric_names]
-        
-        # 创建图形
-        fig, ax = plt.subplots(figsize=(10, 6))
-        
-        # 绘制柱状图（带误差棒）
-        bars = ax.bar(range(len(metric_names)), means, yerr=stds, 
-                     capsize=5, alpha=0.7, color='steelblue', edgecolor='black', linewidth=1.2)
-        
-        # 设置标签和标题
-        ax.set_xlabel('Metrics', fontsize=12, fontweight='bold')
-        ax.set_ylabel('Value', fontsize=12, fontweight='bold')
-        ax.set_title(f'Inference Metrics - {dataset_name.upper()}', fontsize=14, fontweight='bold')
-        ax.set_xticks(range(len(metric_names)))
-        ax.set_xticklabels(metric_names, rotation=45, ha='right')
-        ax.grid(axis='y', alpha=0.3, linestyle='--')
-        
-        # 在柱状图上添加数值标签
-        for i, (mean, std) in enumerate(zip(means, stds)):
-            ax.text(i, mean + std + 0.01, f'{mean:.3f}±{std:.3f}', 
-                   ha='center', va='bottom', fontsize=9, fontweight='bold')
-        
-        # 设置y轴范围，留出空间显示标签
-        y_max = max([m + s for m, s in zip(means, stds)]) * 1.15
-        ax.set_ylim(bottom=0, top=max(y_max, 0.1))
-        plt.tight_layout()
-        wandb_img = wandb.Image(fig)
+    @staticmethod
+    def _plot_grouped_bar_chart(
+        names: list,
+        macro: Dict[str, list],
+        title: str,
+    ) -> "wandb.Image":
+        means = [macro[k][0] for k in names]
+        stds = [macro[k][1] for k in names]
+
+        fig, ax = plt.subplots(figsize=(max(len(names) * 1.6, 5), 5))
+        x = range(len(names))
+        ax.bar(x, means, yerr=stds, capsize=5, alpha=0.75,
+               color="steelblue", edgecolor="black", linewidth=1.0)
+        for i, (m, s) in enumerate(zip(means, stds)):
+            ax.text(i, m + s + 0.01, f"{m:.3f}±{s:.3f}",
+                    ha="center", va="bottom", fontsize=9, fontweight="bold")
+
+        ax.set_xticks(list(x))
+        ax.set_xticklabels(names, rotation=30, ha="right")
+        ax.set_ylabel("Value")
+        ax.set_title(title, fontweight="bold")
+        ax.set_ylim(bottom=0, top=max(m + s for m, s in zip(means, stds)) * 1.18)
+        ax.grid(axis="y", alpha=0.3, linestyle="--")
+        fig.tight_layout()
+
+        img = wandb.Image(fig)
         plt.close(fig)
-        return wandb_img
+        return img
 
     def on_inference_end(self, dataset_name: str, inference_metrics: Optional[Dict[str, float]] = None):
         """推理结束回调"""

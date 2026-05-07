@@ -170,16 +170,16 @@ class CheckpointManager:
         model: torch.nn.Module,
         optimizer: Optional[torch.optim.Optimizer] = None,
         lr_scheduler: Optional[Any] = None,
-        load_model: bool = True,
+        load_weight: bool = True,
     ) -> Dict[str, Any]:
         """加载检查点
 
         Args:
             filepath: 检查点文件路径
             model: 模型
-            optimizer: 优化器（可选）
-            lr_scheduler: 学习率调度器（可选）
-            load_model: 是否加载模型权重（默认 True）。如果为 False，只加载优化器和lr_scheduler状态
+            optimizer: 优化器（可选，传入 None 则不加载优化器状态）
+            lr_scheduler: 学习率调度器（可选，传入 None 则不加载调度器状态）
+            load_weight: 是否加载模型权重（默认 True）。与 optimizer / lr_scheduler 相互独立
 
         Returns:
             Dict[str, Any]: 检查点数据
@@ -195,7 +195,7 @@ class CheckpointManager:
         lora_dir = checkpoint.get("lora_dir", None)
 
         # 加载模型状态
-        if load_model:
+        if load_weight:
             if use_lora and lora_dir and PEFT_AVAILABLE:
                 # 使用peft方式加载LoRA权重
                 try:

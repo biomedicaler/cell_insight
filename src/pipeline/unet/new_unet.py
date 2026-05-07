@@ -30,6 +30,12 @@ class UnetPipeline(BasePipeline):
         self.l2_loss_fn = nn.MSELoss().to(self.device)
         
         self.flows_loss_weight = pipeline_config.get("flows_loss_weight", 1.0)
+        init_alpha = float(pipeline_config.get("flows_blend_alpha_init", 0.5))
+        init_alpha = min(max(init_alpha, 1e-4), 1.0 - 1e-4)
+        init_ratio = init_alpha / (1.0 - init_alpha)
+        self.alpha_logit = nn.Parameter(
+            torch.log(torch.tensor(init_ratio, device=self.device, dtype=torch.float32))
+        )
 
         self.wandb_config = config.get("wandb", {})
         self.enable_wandb_logging = self.wandb_config.get("enabled", True)
@@ -58,7 +64,7 @@ class UnetPipeline(BasePipeline):
         if self.ensemble_enabled and label_type_str in ["flow_labels", "flows"]:
             nuc_mask = label[:, 0:1]
             flows = label[:, 1:3]
-            nuc_mask = self.log_minmax_normalize_torch(nuc_mask)
+            nuc_mask = self._normalize99_torch(nuc_mask)
             targets = {"mask": nuc_mask, "flows": flows, "input": image}
         else:
             if self.normalize:
@@ -67,7 +73,7 @@ class UnetPipeline(BasePipeline):
         
         return {"input": image, "targets": targets}
     
-    def _normalize99_torch(self, tensor: torch.Tensor, lower: float = 0.01, upper: float = 0.99) -> torch.Tensor:
+    def _normalize99_torch(self, tensor: torch.Tensor, lower: float = 0.6, upper: float = 0.99) -> torch.Tensor:
         tensor = tensor.float()
         B = tensor.shape[0]
         flat_tensor = tensor.view(B, -1)
@@ -101,7 +107,7 @@ class UnetPipeline(BasePipeline):
         
         return normalized
     
-    def log_minmax_normalize_torch(self, tensor, lower=0.01, upper=0.999):
+    def log_minmax_normalize_torch(self, tensor, lower=0.1, upper=0.99):
         tensor = tensor.float()
         log_tensor = torch.log1p(tensor)
         B = log_tensor.shape[0]
@@ -177,24 +183,26 @@ class UnetPipeline(BasePipeline):
             targets_norm = targets
         else:
             with torch.no_grad():
-                targets_norm = self.log_minmax_normalize_torch(targets)
+                targets_norm = self._normalize99_torch(targets)
             targets_norm = targets_norm.detach() 
         
-        weights = torch.where(
-            targets_norm > 0.2, 
-            torch.tensor(1.0, device=targets_norm.device), 
-            torch.tensor(0.1, device=targets_norm.device)
-        )
-        # 加权mseloss在finetune中效果更好
-        loss_pixel = (weights * ((pred_sigmoid - targets_norm) ** 2)).mean()
+        # weights = torch.where(
+        #     targets_norm > 0.2, 
+        #     torch.tensor(1.0, device=targets_norm.device), 
+        #     torch.tensor(0.1, device=targets_norm.device)
+        # )
+        # # 加权mseloss在finetune中效果更好
+        # loss_pixel = (weights * ((pred_sigmoid - targets_norm) ** 2)).mean()
 
         # 不加权mseloss + pccloss 在pre-trained中效果更好
-        # loss_pixel = self.l2_loss_fn(pred_sigmoid, targets_norm)
-        # loss_pcc = self._pcc_loss_robust(pred_sigmoid, targets_norm)
+        loss_pixel = self.l2_loss_fn(pred_sigmoid, targets_norm)
+        loss_pcc = self._pcc_loss_robust(pred_sigmoid, targets_norm)
+
         loss_grad = torch.tensor(0.0)
         loss_ssim = torch.tensor(0.0)
 
-        total_loss = loss_pixel
+        total_loss = loss_pixel + 0.1 * loss_pcc
+        # total_loss = loss_pixel
         
         return {
             "total_loss": total_loss,
@@ -219,6 +227,7 @@ class UnetPipeline(BasePipeline):
                 self._last_loss_dict = loss_dict
                 return loss_dict["total_loss"]
             log_out = torch.relu(outputs)
+            actual_alpha = torch.sigmoid(self.alpha_logit)
             model1_input = torch.cat([
                 inputs[:, 0:1, :, :],
                 0.5 * log_out,
@@ -252,8 +261,8 @@ class UnetPipeline(BasePipeline):
         pass
 
 
-    def _init_wandb(self):
-        """初始化 wandb run"""
+    def _init_wandb(self, mode: str = "train"):
+        """初始化 wandb run。mode 与 BasePipeline.run_inference 一致：inference 时使用 {project}-inference。"""
         if not self.enable_wandb_logging:
             return
         
@@ -261,8 +270,12 @@ class UnetPipeline(BasePipeline):
             return
         
         try:
+            base_project = self.wandb_config.get("project", "cellinsight")
+            project_name = (
+                f"{base_project}-inference" if mode == "inference" else base_project
+            )
             self.wandb_run = wandb.init(
-                project=self.wandb_config.get("project", "cellinsight"),
+                project=project_name,
                 name=self.wandb_config.get("name", None),
                 tags=self.wandb_config.get("tags", []),
                 config=self.config,
@@ -273,6 +286,28 @@ class UnetPipeline(BasePipeline):
         except Exception as e:
             logger.warning(f"❌ wandb初始化失败: {e}")
             self.enable_wandb_logging = False
+
+    def setup_model(self, model):
+        super().setup_model(model)
+        if (
+            self.ensemble_enabled
+            and self.optimizer is not None
+            and hasattr(self, "alpha_logit")
+        ):
+            # 必须用 `is`：对 nn.Parameter/tensor 使用 `in` 会走 ==，得到布尔张量再转 bool 会报错
+            alpha = self.alpha_logit
+            in_optimizer = any(
+                any(p is alpha for p in pg.get("params", []))
+                for pg in self.optimizer.param_groups
+            )
+            if not in_optimizer:
+                opt_config = self.training_config.get("optimizer", {})
+                lr = opt_config.get("lr", 0.001)
+                weight_decay = opt_config.get("weight_decay", 0.0001)
+                self.optimizer.add_param_group(
+                    {"params": [self.alpha_logit], "lr": lr, "weight_decay": weight_decay}
+                )
+                logger.info("已将 ensemble 通道融合系数 alpha_logit 加入优化器（与主模型相同 lr）")
 
     def on_training_start(self, config: Dict[str, Any]):
         """训练开始"""
@@ -337,6 +372,12 @@ class UnetPipeline(BasePipeline):
 
         if epoch_time is not None:
             log_data["timing/epoch_time"] = epoch_time
+
+        if self.ensemble_enabled and hasattr(self, "alpha_logit"):
+            with torch.no_grad():
+                a = torch.sigmoid(self.alpha_logit).item()
+            log_data["ensemble/flow_blend_alpha"] = a
+            log_data["ensemble/flow_blend_alpha_logit"] = self.alpha_logit.item()
 
         wandb.log(log_data, step=global_step)
 
@@ -500,7 +541,7 @@ class UnetPipeline(BasePipeline):
                 elif predictions.ndim == 3:
                     predictions = predictions[pad_width:-pad_width, pad_width:-pad_width, :]
                 
-                # self.save_inference_results(batch, predictions, output_dir, batch_idx)
+                self.save_inference_results(batch, predictions, output_dir, batch_idx)
 
         self.logger.info(f"{dataset_name} 数据集推理完成")
 

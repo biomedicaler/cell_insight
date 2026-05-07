@@ -114,16 +114,15 @@ def process_single_mask(
         # 加载mask
         mask = load_mask(mask_path)
 
-        # 检查mask是否为空
+        # 检查mask是否为空，为空则生成全零流场
         if mask.max() == 0:
-            logger.warning(f"Mask为空，跳过: {mask_path}")
-            return False, "Empty mask", 0.0
-
-        # 确保mask是唯一的标签
-        mask = fastremap.renumber(mask, in_place=True)[0]
-
-        # 生成流场
-        flow = masks_to_flows_gpu(mask, device=device, niter=niter)
+            logger.warning(f"Mask为空，生成全零流场: {mask_path}")
+            flow = np.zeros((2, mask.shape[0], mask.shape[1]), dtype=np.float32)
+        else:
+            # 确保mask是唯一的标签
+            mask = fastremap.renumber(mask, in_place=True)[0]
+            # 生成流场
+            flow = masks_to_flows_gpu(mask, device=device, niter=niter)
 
         # 构建输出路径
         relative_path = mask_path.relative_to(mask_path.parents[1])  # 相对于输入根目录
@@ -369,6 +368,6 @@ if __name__ == "__main__":
     main()
     """
     python mask_to_flows.py \
-    --input_dir /mnt/disk2/Dataset/pred_dataset/cellpose_nuc/livecell_nuc/A549/train \
-    --output_dir /mnt/disk2/Dataset/pred_dataset/cellpose_nuc/livecell_nuc/A549/flows_xy
+    --input_dir /mnt/disk2/szbl_dataset/dataset/MDA-MB-231-A549/mask \
+    --output_dir /mnt/disk2/szbl_dataset/dataset/MDA-MB-231-A549/flows_xy
     """
