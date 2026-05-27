@@ -135,8 +135,8 @@ class CellposePipeline(BasePipeline):
             mask = label[:, 0:1]  
             flow = label[:, 1:3] 
         else:  
-            mask = self._normalize99_torch(label)
-            # mask = label
+            # mask = self._normalize99_torch(label)
+            mask = label
             flow = data.get("flow", None) 
 
         if not isinstance(image, torch.Tensor):
@@ -187,6 +187,8 @@ class CellposePipeline(BasePipeline):
                 ims.append(torch.from_numpy(hwc).permute(2, 0, 1).contiguous())
             image = torch.stack(ims, dim=0).float()
 
+        if image.ndim == 4 and image.shape[1] > 1:
+            image = image[:, 0:1, :, :]
         image = image.to(self.device, non_blocking=True).float()
         mask = mask.to(self.device, non_blocking=True).float()
         
@@ -526,9 +528,14 @@ class CellposePipeline(BasePipeline):
                     else:
                         inputs_np = inputs.cpu().contiguous().numpy()
                         mask_np = mask.cpu().contiguous().numpy()
-                        inputs_np[:, 1:2, :, :] = mask_np * 0.5
+                        zeros_ch = np.zeros_like(inputs_np)
+                        model_input = np.concatenate(
+                            [inputs_np, 0.5 * mask_np, zeros_ch],
+                            axis=1,
+                        ).astype(np.float32)
+
                         predictions = net_utils.run_net_tiled(
-                            self.model, inputs_np,
+                            self.model, model_input,
                             batch_size=data_loader.batch_size,
                             augment=False, tile_overlap=0.1, bsize=256,
                         )
@@ -645,11 +652,15 @@ class CellposePipeline(BasePipeline):
         model1_output = np.maximum(predictions, 0)
         model1_output = model1_output.transpose((0, 3, 1, 2))
         inputs_np = inputs.cpu().contiguous().numpy()
-        inputs_np[:, 1:2, :, :] = model1_output * 0.5
+        zeros_ch = np.zeros_like(inputs_np)
+        model_input = np.concatenate(
+            [inputs_np, 0.5 * model1_output, zeros_ch],
+            axis=1,
+        ).astype(np.float32)
 
         predictions = net_utils.run_net_tiled(
             self.model,
-            inputs_np,
+            model_input,
             batch_size=batch_size,
             augment=False,  
             tile_overlap=0.1,

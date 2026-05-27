@@ -12,8 +12,13 @@ class HieraTransformer(nn.Module):
         nout=3,
         bsize=256,
         dtype=torch.float32,
+        device="cpu",
     ):
         super().__init__()
+
+        device_str = (
+            device.type if isinstance(device, torch.device) else str(device)
+        )
 
         custom_overrides = [
             "++model.image_encoder.trunk.window_spec=[8, 4, 16, 8]"
@@ -21,7 +26,7 @@ class HieraTransformer(nn.Module):
         sam2_model = build_sam2(
             config_file,
             checkpoint,
-            device="cuda",
+            device=device_str,
             hydra_overrides_extra=custom_overrides,
         )
         self.encoder = sam2_model.image_encoder

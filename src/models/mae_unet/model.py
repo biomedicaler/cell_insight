@@ -28,6 +28,9 @@ class MaeUnetModel(BaseModel):
         self.img_size = int(self.config.get("img_size", 256))
         self.patch_size = int(self.config.get("patch_size", 16))
         self.mask_ratio = float(self.config.get("mask_ratio", 0.25))
+        self.reconstruction_target_first_channel_only = bool(
+            self.config.get("reconstruction_target_first_channel_only", False)
+        )
 
         device_str = self.config.get(
             "device", "cuda" if torch.cuda.is_available() else "cpu"
@@ -78,6 +81,7 @@ class MaeUnetModel(BaseModel):
                 "img_size": self.img_size,
                 "patch_size": self.patch_size,
                 "mask_ratio": self.mask_ratio,
+                "reconstruction_target_first_channel_only": self.reconstruction_target_first_channel_only,
                 "device": str(self.device),
             }
         )

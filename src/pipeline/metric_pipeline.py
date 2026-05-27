@@ -318,7 +318,7 @@ class MetricPipeline(BasePipeline, ABC):
         result_metrics["loss"] = avg_loss
         return result_metrics
 
-    def validate_epoch(self, val_loader) -> Dict[str, float]:
+    def validate_epoch(self, val_loader, use_ema: bool = True, split: str = "val") -> Dict[str, float]:
         """验证一个epoch，实现基类的抽象方法
 
         Args:

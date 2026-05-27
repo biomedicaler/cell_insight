@@ -121,6 +121,9 @@ class CellposePipelineV2(InstanceMetricPipeline):
             )
         if image.ndim == 3:
             image = image.unsqueeze(0)
+        # 与 repeat 成 [phase,phase,phase] 的 DataLoader 对齐：仅保留相位通道（同 cellpose_pipeline）
+        if image.ndim == 4 and image.shape[1] > 1:
+            image = image[:, 0:1, :, :]
 
         image = image.to(self.device, non_blocking=True).float()
         mask = mask.to(self.device, non_blocking=True).float()
@@ -149,7 +152,7 @@ class CellposePipelineV2(InstanceMetricPipeline):
             "如需训练，请使用 'cellpose' 或 'wandb_cellpose' pipeline。"
         )
 
-    def validate_epoch(self, val_loader, use_ema: bool = True):  # pragma: no cover
+    def validate_epoch(self, val_loader, use_ema: bool = True, split: str = "val"):  # pragma: no cover
         raise NotImplementedError(
             "CellposePipelineV2 仅用于推理，不支持 validate_epoch。"
             "请使用 run_inference() 触发推理 + 指标计算。"
@@ -415,7 +418,6 @@ class CellposePipelineV2(InstanceMetricPipeline):
 
                     processed_data = self.prepare_data(batch)
                     inputs = processed_data["input"]
-                    inputs[:, 1:3, :, :] = 0
                     mask = processed_data["targets"]["mask"]
 
                     if self.ensemble_enabled and self.model1 is not None:
@@ -423,9 +425,13 @@ class CellposePipelineV2(InstanceMetricPipeline):
                     else:
                         inputs_np = inputs.cpu().contiguous().numpy()
                         mask_np = mask.cpu().contiguous().numpy()
-                        # inputs_np[:, 1:2, :, :] = mask_np * 0.5
+                        zeros_ch = np.zeros_like(inputs_np)
+                        model_input = np.concatenate(
+                            [inputs_np, zeros_ch, zeros_ch],
+                            axis=1,
+                        ).astype(np.float32)
                         predictions = net_utils.run_net_tiled(
-                            self.model, inputs_np,
+                            self.model, model_input,
                             batch_size=data_loader.batch_size,
                             augment=False, tile_overlap=0.1, bsize=256,
                         )
@@ -508,6 +514,7 @@ class CellposePipelineV2(InstanceMetricPipeline):
             inputs, pad=(pad_width, pad_width, pad_width, pad_width), mode="reflect"
         )
         inputs_padded = inputs_padded.cpu().contiguous().numpy()
+        # inputs_padded = np.pad(inputs_padded, ((0, 0), (0, max(0, 3 - inputs_padded.shape[1])), (0, 0), (0, 0)), mode="constant")
         predictions = net_utils.run_net_tiled(
             self.model1, inputs_padded,
             batch_size=batch_size, augment=False, tile_overlap=0.1, bsize=256,
@@ -519,10 +526,14 @@ class CellposePipelineV2(InstanceMetricPipeline):
 
         model1_output = np.maximum(predictions, 0).transpose((0, 3, 1, 2))
         inputs_np = inputs.cpu().contiguous().numpy()
-        inputs_np[:, 1:2, :, :] = model1_output * 0.5
+        zeros_ch = np.zeros_like(inputs_np)
+        model_input = np.concatenate(
+            [inputs_np, 0.5 * model1_output, zeros_ch],
+            axis=1,
+        ).astype(np.float32)
 
         return net_utils.run_net_tiled(
-            self.model, inputs_np,
+            self.model, model_input,
             batch_size=batch_size, augment=False, tile_overlap=0.1, bsize=256,
         )
 
@@ -668,8 +679,36 @@ class CellposePipelineV2(InstanceMetricPipeline):
         processed = self.prepare_data(batch)
         inputs = processed["input"]
         targets = processed["targets"]
+        mask = targets["mask"]
 
-        preds_raw = self.model(inputs)
+        # 与 inference_dataset 完全一致：tiling / 级联（避免单次 self.model() 结果与推理脱节导致 pred 近似全空、轮廓不可见）
+        bs = inputs.shape[0]
+        with torch.no_grad():
+            if self.ensemble_enabled and self.model1 is not None:
+                pred_np = self._cascade_inference(inputs, bs)
+            else:
+                inputs_np = inputs.cpu().contiguous().numpy()
+                mask_np = mask.cpu().contiguous().numpy()
+                zeros_np = np.zeros_like(inputs_np)
+                model_input = np.concatenate(
+                    [inputs_np, 0.5 * mask_np, zeros_np], axis=1
+                ).astype(np.float32)
+                pred_np = net_utils.run_net_tiled(
+                    self.model,
+                    model_input,
+                    batch_size=bs,
+                    augment=False,
+                    tile_overlap=0.1,
+                    bsize=256,
+                )
+        # tiled / cascade 输出 [B, H, W, C]，postprocess 需要 [B, C, H, W]
+        preds_raw = (
+            torch.from_numpy(np.ascontiguousarray(pred_np))
+            .permute(0, 3, 1, 2)
+            .float()
+        )
+        if inputs.is_cuda:
+            preds_raw = preds_raw.to(inputs.device, non_blocking=True)
         post = self.postprocess_predictions(preds_raw)
         pred_masks = post.get("pred_masks", None)
 
@@ -679,9 +718,7 @@ class CellposePipelineV2(InstanceMetricPipeline):
 
         n = min(k, inputs.shape[0])
         for j in range(n):
-            img = inputs[j].detach().cpu().numpy()
-            if img.ndim == 3 and img.shape[0] in (1, 3):
-                img = img[0]
+            img = inputs[j, 0].detach().cpu().numpy()
             images.append(np.clip(img, 0.0, 1.0))
 
             gt = targets["mask"][j].detach().cpu().numpy()

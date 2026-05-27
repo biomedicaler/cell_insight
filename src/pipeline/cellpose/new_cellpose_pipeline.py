@@ -7,9 +7,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import numpy as np
-from typing import Dict, Any, Optional
-from torch.utils.data import default_collate
-from tqdm import trange
+from typing import Dict, Any, Optional, List
 import time
 
 from src.models.cellpose import dynamics, utils, plot
@@ -57,7 +55,12 @@ class CellposePipeline(BasePipeline):
         vis_config = config.get("visualization", {})
         self.vis_enabled = vis_config.get("enabled", False) and self.enable_wandb_logging
         self.vis_frequency = vis_config.get("log_frequency", 5)
-        self.vis_max_images = vis_config.get("max_images", 4)
+        self.vis_max_images = int(
+            vis_config.get(
+                "max_images",
+                vis_config.get("val_visual_images", 4),
+            )
+        )
 
         transform_cfg = config.get("transform", {})
         self._degradation_cfg = transform_cfg.get("degradation", {})
@@ -166,7 +169,8 @@ class CellposePipeline(BasePipeline):
         
         loss_bce = criterion2(y[:, -1], (lbl[:, -3] > 0.5).to(y.dtype))
 
-        loss_div = self._divergence_loss(pred_flows, veci)
+        # loss_div = self._divergence_loss(pred_flows, veci)
+        loss_div = torch.tensor(0.0)
 
         loss = loss_mse + loss_bce + self._div_lambda * loss_div
         # logger.info("loss_mse: %.4f, loss_bce: %.4f, loss_div: %.4f", loss_mse.item(), loss_bce.item(), loss_div.item())
@@ -398,73 +402,155 @@ class CellposePipeline(BasePipeline):
         if self.enable_wandb_logging:
             self.epoch_start_time = time.time()
 
-    @torch.no_grad()
-    def _log_visual_samples(self, epoch: int):
-        """从验证集取样，可视化输入图、GT/预测流场和 cellprob"""
-        if self.data_manager is None:
-            return
+    def _should_run_val_visualization(self) -> bool:
+        """是否在本轮验证末尾写入 wandb 图像（与原先 on_epoch_callback 频率一致）。"""
+        if not self.vis_enabled:
+            return False
         try:
-            val_loader = self.data_manager.create_val_loader()
+            if wandb.run is None:
+                return False
         except Exception:
-            return
-        if val_loader is None or len(val_loader) == 0:
-            return
+            return False
+        epoch = getattr(self, "epoch", 0)
+        return (epoch + 1) % self.vis_frequency == 0
 
-        dataset = getattr(val_loader, "dataset", None)
-        if dataset is None:
-            return
-        n_total = len(dataset)
-        k = min(self.vis_max_images, n_total)
-        if k <= 0:
-            return
-        rng = np.random.default_rng()
-        pick = rng.choice(n_total, size=k, replace=False)
-        samples = [dataset[int(i)] for i in pick]
-        batch = default_collate(samples)
+    def validate_epoch(
+        self, val_loader, use_ema: bool = True, split: str = "val"
+    ) -> Dict[str, float]:
+        """在当前 ``split`` 对应的 DataLoader 上累计验证损失。
+
+        当 ``split=="val"`` 且开启可视化时，用单次遍历中的水库抽样随机保留
+        ``vis_max_images`` 张样本做 wandb 拼图（与原先随机索引后再 forward 等价随机性，
+        且不额外跑一遍模型）。
+        """
+        ema_applied = False
+        if use_ema and self.ema is not None:
+            self.ema.apply_shadow()
+            ema_applied = True
 
         self.model.eval()
+        total_loss = 0.0
+        num_batches_val = 0
+
         amp_enabled = self.use_bfloat16 or self.use_amp
         amp_dtype = torch.bfloat16 if self.use_bfloat16 else torch.float16
 
-        processed = self.prepare_data(batch)
-        inputs = processed["input"]
-        targets = processed["targets"]
+        do_vis = self._should_run_val_visualization() and split == "val"
+        k = max(1, self.vis_max_images)
+        reservoir: List[dict] = []
+        rng = np.random.default_rng()
+        sample_count = 0
 
-        with torch.amp.autocast(device_type=self.device.type, enabled=amp_enabled, dtype=amp_dtype):
-            preds = self.model(inputs)
+        with torch.no_grad():
+            for batch in val_loader:
+                processed = self.prepare_data(batch)
+                inputs = processed["input"]
+                targets = processed["targets"]
 
-        n = min(self.vis_max_images, inputs.shape[0])
+                with torch.amp.autocast(
+                    device_type=self.device.type, enabled=amp_enabled, dtype=amp_dtype
+                ):
+                    predictions = self.model(inputs)
+                    loss = self.compute_loss(predictions, targets)
+
+                total_loss += loss.item()
+                num_batches_val += 1
+
+                if do_vis and targets.get("flow") is not None:
+                    B = inputs.shape[0]
+                    for i in range(B):
+                        sample_count += 1
+                        item = {
+                            "img_np": inputs[i].detach().cpu().float().numpy(),
+                            "pred_np": predictions[i].detach().cpu().float().numpy(),
+                            "gt_flow": targets["flow"][i].detach().cpu().float().numpy(),
+                            "gt_mask": targets["mask"][i, 0].detach().cpu().float().numpy(),
+                        }
+                        if len(reservoir) < k:
+                            reservoir.append(item)
+                        else:
+                            j = int(rng.integers(1, sample_count + 1))
+                            if j <= k:
+                                reservoir[j - 1] = item
+
+        if ema_applied:
+            self.ema.restore()
+
+        if do_vis and reservoir:
+            step = self.get_global_step()
+            try:
+                vis_image = self._build_flow_visual_wandb_from_reservoir(reservoir)
+                div_image = self._build_div_visual_wandb_from_reservoir(reservoir)
+                payload = {}
+                if vis_image is not None:
+                    payload[f"visual/step_{step}"] = vis_image
+                if div_image is not None:
+                    payload[f"div_visual/step_{step}"] = div_image
+                if payload:
+                    wandb.log(payload, step=step, commit=False)
+            except Exception as e:
+                logger.warning("验证阶段可视化写入 wandb 失败: %s", e)
+
+        avg_loss = total_loss / num_batches_val if num_batches_val > 0 else 0.0
+        return {"loss": avg_loss}
+
+    def _build_flow_visual_wandb_from_reservoir(self, reservoir: List[dict]):
+        """由水库样本拼主流场 + cellprob 长条图。"""
+        if not reservoir:
+            return None
         images_list = []
-
-        for i in range(n):
-            img_np = inputs[i].cpu().float().numpy()            # [C, H, W]
-            pred_np = preds[i].cpu().float().numpy()            # [3, H, W]  (flowY, flowX, cellprob)
-            gt_flow = targets["flow"][i].cpu().float().numpy()  # [2, H, W]
-            gt_mask = targets["mask"][i, 0].cpu().float().numpy()  # [H, W]
-
-            # 输入图：多通道显示为 RGB（前三通道或单/双通道规则见 _image_chw_to_rgb_uint8）
+        for s in reservoir:
+            img_np = s["img_np"]
+            pred_np = s["pred_np"]
+            gt_flow = s["gt_flow"]
+            gt_mask = s["gt_mask"]
             input_rgb = self._image_chw_to_rgb_uint8(img_np)
-
-            # GT 流场色彩图
             gt_flow_rgb = self._flow_to_rgb(gt_flow)
-
-            # 预测流场色彩图（模型输出前两通道是 flowY, flowX）
             pred_flow_rgb = self._flow_to_rgb(pred_np[:2])
-
-            # GT cellprob
             gt_prob = (np.clip(gt_mask, 0, 1) * 255).astype(np.uint8)
             gt_prob_rgb = np.stack([gt_prob, gt_prob, gt_prob], axis=-1)
-
-            # 预测 cellprob（经过 sigmoid）
             pred_prob = 1.0 / (1.0 + np.exp(-pred_np[2]))
             pred_prob = (np.clip(pred_prob, 0, 1) * 255).astype(np.uint8)
             pred_prob_rgb = np.stack([pred_prob, pred_prob, pred_prob], axis=-1)
-
-            row = np.concatenate([input_rgb, gt_flow_rgb, pred_flow_rgb, gt_prob_rgb, pred_prob_rgb], axis=1)
+            row = np.concatenate(
+                [input_rgb, gt_flow_rgb, pred_flow_rgb, gt_prob_rgb, pred_prob_rgb],
+                axis=1,
+            )
             images_list.append(row)
-
         grid = np.concatenate(images_list, axis=0)
         caption = "Input | GT Flow | Pred Flow | GT CellProb | Pred CellProb"
+        return wandb.Image(grid, caption=caption)
+
+    def _build_div_visual_wandb_from_reservoir(self, reservoir: List[dict]):
+        """与主流场使用同一批水库样本，避免第二次 forward。"""
+        if not reservoir:
+            return None
+        device = self.device
+        gt_stack = torch.stack(
+            [torch.from_numpy(s["gt_flow"]).float() for s in reservoir]
+        ).to(device)
+        pred_stack = torch.stack(
+            [torch.from_numpy(s["pred_np"][:2]).float() for s in reservoir]
+        ).to(device)
+        gt_flows_5x = 5.0 * gt_stack
+        pred_flows = pred_stack
+        div_gt_all = self._compute_divergence(gt_flows_5x)
+        div_pred_all = self._compute_divergence(pred_flows)
+        mask_f = (div_gt_all > self._div_eps).float()
+        mask_f = F.max_pool2d(mask_f, kernel_size=3, stride=1, padding=1)
+        mask_bool = mask_f > 0.5
+        n = len(reservoir)
+        rows = []
+        for i in range(n):
+            dg = div_gt_all[i, 0].cpu().numpy()
+            dp = div_pred_all[i, 0].cpu().numpy()
+            m = mask_bool[i, 0].cpu().numpy().astype(np.uint8) * 255
+            gt_heat = self._div_to_heatmap(dg)
+            pred_heat = self._div_to_heatmap(dp)
+            mask_rgb = np.stack([m, m, m], axis=-1)
+            rows.append(np.concatenate([gt_heat, pred_heat, mask_rgb], axis=1))
+        grid = np.concatenate(rows, axis=0)
+        caption = "GT Div | Pred Div | Mask (dilated)"
         return wandb.Image(grid, caption=caption)
 
     @staticmethod
@@ -477,68 +563,6 @@ class CellposePipeline(BasePipeline):
         b = np.clip((-normed * 127.5 + 127.5), 0, 255).astype(np.uint8)
         g = np.clip(255 - np.abs(normed) * 255, 0, 255).astype(np.uint8)
         return np.stack([r, g, b], axis=-1)
-
-    @torch.no_grad()
-    def _log_div_visual_samples(self, epoch: int):
-        """散度可视化：GT div | Pred div | Mask，独立于主流场可视化。"""
-        if self.data_manager is None:
-            return None
-        try:
-            val_loader = self.data_manager.create_val_loader()
-        except Exception:
-            return None
-        if val_loader is None or len(val_loader) == 0:
-            return None
-
-        dataset = getattr(val_loader, "dataset", None)
-        if dataset is None:
-            return None
-        n_total = len(dataset)
-        k = min(self.vis_max_images, n_total)
-        if k <= 0:
-            return None
-        rng = np.random.default_rng()
-        pick = rng.choice(n_total, size=k, replace=False)
-        samples = [dataset[int(i)] for i in pick]
-        batch = default_collate(samples)
-
-        self.model.eval()
-        amp_enabled = self.use_bfloat16 or self.use_amp
-        amp_dtype = torch.bfloat16 if self.use_bfloat16 else torch.float16
-
-        processed = self.prepare_data(batch)
-        inputs = processed["input"]
-        targets = processed["targets"]
-
-        with torch.amp.autocast(device_type=self.device.type, enabled=amp_enabled, dtype=amp_dtype):
-            preds = self.model(inputs)
-
-        gt_flows_5x = 5.0 * targets["flow"]     # [B, 2, H, W]
-        pred_flows = preds[:, :2].float()         # [B, 2, H, W]
-
-        div_gt_all = self._compute_divergence(gt_flows_5x)   # [B, 1, H-2, W-2]
-        div_pred_all = self._compute_divergence(pred_flows)   # [B, 1, H-2, W-2]
-
-        mask_f = (div_gt_all > self._div_eps).float()
-        mask_f = F.max_pool2d(mask_f, kernel_size=3, stride=1, padding=1)
-        mask_bool = mask_f > 0.5
-
-        n = min(self.vis_max_images, inputs.shape[0])
-        rows = []
-        for i in range(n):
-            dg = div_gt_all[i, 0].cpu().numpy()
-            dp = div_pred_all[i, 0].cpu().numpy()
-            m = mask_bool[i, 0].cpu().numpy().astype(np.uint8) * 255
-
-            gt_heat = self._div_to_heatmap(dg)
-            pred_heat = self._div_to_heatmap(dp)
-            mask_rgb = np.stack([m, m, m], axis=-1)
-
-            rows.append(np.concatenate([gt_heat, pred_heat, mask_rgb], axis=1))
-
-        grid = np.concatenate(rows, axis=0)
-        caption = "GT Div | Pred Div | Mask (dilated)"
-        return wandb.Image(grid, caption=caption)
 
     def on_epoch_callback(
         self, epoch: int, train_metrics: Dict[str, float], val_metrics: Dict[str, float]
@@ -577,21 +601,6 @@ class CellposePipeline(BasePipeline):
         if epoch_time is not None:
             log_data["timing/epoch_time"] = epoch_time
             log_data["timing/epoch_time_minutes"] = epoch_time / 60.0
-
-        if self.vis_enabled and (epoch + 1) % self.vis_frequency == 0:
-            try:
-                vis_image = self._log_visual_samples(epoch)
-                if vis_image is not None:
-                    log_data[f"visual/step_{self.get_global_step()}"] = vis_image
-            except Exception as e:
-                logger.warning(f"可视化失败 (epoch {epoch}): {e}")
-
-            try:
-                div_image = self._log_div_visual_samples(epoch)
-                if div_image is not None:
-                    log_data[f"div_visual/step_{self.get_global_step()}"] = div_image
-            except Exception as e:
-                logger.warning(f"散度可视化失败 (epoch {epoch}): {e}")
 
         wandb.log(log_data, step=self.get_global_step())
 

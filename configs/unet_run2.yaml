@@ -1,0 +1,25 @@
+# Run2 覆盖项（run1 结束后自动启动；数据/增强等仍用主 config.yaml）
+# 仅覆盖：model、training.optimizer、checkpoint、wandb —— 请按今晚实验修改
+
+model:
+  architecture: unet
+  n_channels: 3
+  n_classes: 1
+  bilinear: true
+
+training:
+  optimizer:
+    type: "adamw"
+    lr: 0.00001
+    weight_decay: 0.01
+    betas: [0.9, 0.999]
+    differential_lr:
+      enabled: true
+      encoder: 1.0e-5
+      decoder: 1.0e-5
+
+checkpoint:
+  save_dir: "/home/wsy_cellspace/data/checkpoint/unet_semseg_origin/0521"
+  
+wandb:
+  name: "0521_origin"

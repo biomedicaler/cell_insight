@@ -1,7 +1,3 @@
-"""
-unet模型实现
-"""
-
 import torch
 import torch.nn as nn
 import numpy as np
@@ -13,6 +9,7 @@ import os
 from ..base_model import BaseModel
 from ..registry import register_model
 from .architecture import UNet
+from .unet_cnnnet import UNetCNNNet
 
 
 @register_model("unet", "unet/config.yaml")
@@ -39,13 +36,100 @@ class UnetModel(BaseModel):
         
         self._build_model()
 
-        if self.pretrained_model:
-            if os.path.exists(self.pretrained_model):
-                self.load_model(self.pretrained_model)
-            else:
-                print(f"⚠️ 'pretrained_model' 路径未找到: {self.pretrained_model}。模型将使用随机权重。")
-        else:
-            print("⚠️ 未在配置中指定 'pretrained_model'。模型将使用随机权重。")
+        if self._is_unet_cnnnet():
+            if self.pretrained_model and os.path.exists(str(self.pretrained_model)):
+                self._load_cnnnet_encoder_pretrained(str(self.pretrained_model))
+            elif self.pretrained_model:
+                print(
+                    f"⚠️ UNetCNNNet: pretrained_model 路径未找到: {self.pretrained_model}，"
+                    f"encoder 将随机初始化。"
+                )
+
+    def _architecture_name(self) -> str:
+        return str(self.config.get("architecture", "unet")).strip().lower()
+
+    def _is_unet_cnnnet(self) -> bool:
+        return self._architecture_name() in ("unet_cnnnet", "cnnnet_unet")
+
+    def _load_cnnnet_encoder_pretrained(self, weight_path: str) -> None:
+        """Microsnoop/CNNNet：CPU load、``checkpoint['model']``、strip ``module.``，仅写入 encoder。"""
+        try:
+            checkpoint = torch.load(
+                weight_path, map_location="cpu", weights_only=False
+            )
+        except Exception as e:
+            print(f"❌ UNetCNNNet encoder 预训练读取失败: {weight_path}, err={e}")
+            return
+        state_dict = (
+            checkpoint["model"]
+            if isinstance(checkpoint, dict) and "model" in checkpoint
+            else checkpoint
+        )
+        if not isinstance(state_dict, dict):
+            print(f"❌ UNetCNNNet: checkpoint 无可用 state dict: {weight_path}")
+            return
+        clean_state_dict = {k.replace("module.", ""): v for k, v in state_dict.items()}
+        if not isinstance(self.model, UNetCNNNet):
+            print("❌ 当前 backbone 非 UNetCNNNet，跳过 encoder 预训练加载")
+            return
+        clean_state_dict = self._adapt_cnnnet_input_channels(clean_state_dict)
+        self.model.load_encoder_state_dict(clean_state_dict, strict=False)
+        print(f"✅ UNetCNNNet encoder 预训练已加载: {weight_path} (strict=False)")
+
+    def _adapt_cnnnet_input_channels(self, state_dict: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
+        """将单通道 CNNNet encoder 的首个卷积权重扩展到当前输入通道数。"""
+        if self.n_channels == 1 or not isinstance(self.model, UNetCNNNet):
+            return state_dict
+
+        encoder_state = self.model.encoder.state_dict()
+        adapted_state = dict(state_dict)
+        adapted_key = None
+
+        for key, value in list(adapted_state.items()):
+            local_key = self._cnnnet_encoder_local_key(key)
+            if local_key is None or local_key not in encoder_state:
+                continue
+
+            target = encoder_state[local_key]
+            if (
+                isinstance(value, torch.Tensor)
+                and value.ndim == 4
+                and target.ndim == 4
+                and value.shape[1] == 1
+                and target.shape[1] == self.n_channels
+                and value.shape[0] == target.shape[0]
+                and value.shape[2:] == target.shape[2:]
+            ):
+                adapted_state[key] = value.repeat(1, self.n_channels, 1, 1) / float(self.n_channels)
+                adapted_key = local_key
+                break
+
+        if adapted_key is None:
+            print(
+                f"⚠️ UNetCNNNet: 未找到可从 1 通道扩展到 {self.n_channels} 通道的 encoder 首层卷积。"
+            )
+            return adapted_state
+
+        # strict=False 仍会因 shape mismatch 报错；保留首层卷积兼容，丢弃其它不匹配输入层参数。
+        for key, value in list(adapted_state.items()):
+            local_key = self._cnnnet_encoder_local_key(key)
+            if local_key is None or local_key not in encoder_state:
+                continue
+            target = encoder_state[local_key]
+            if isinstance(value, torch.Tensor) and value.shape != target.shape:
+                adapted_state.pop(key)
+
+        print(
+            f"✅ UNetCNNNet: encoder 首层卷积已从 1 通道扩展到 {self.n_channels} 通道: {adapted_key}"
+        )
+        return adapted_state
+
+    @staticmethod
+    def _cnnnet_encoder_local_key(key: str) -> Optional[str]:
+        for prefix in ("model.encoder.", "encoder."):
+            if key.startswith(prefix):
+                return key[len(prefix):]
+        return None
 
     def _load_config(self) -> dict:
         config_path = Path(__file__).parent / "config.yaml"
@@ -53,11 +137,28 @@ class UnetModel(BaseModel):
             return yaml.safe_load(f)
 
     def _build_model(self):
-        self.model = UNet(
-            n_channels=self.n_channels,
-            n_classes=self.n_classes,
-            bilinear=self.bilinear
-        ).to(self.device)
+        if self._is_unet_cnnnet():
+            depths = self.config.get("depths", [32, 64, 128, 256])
+            if depths is not None and not isinstance(depths, list):
+                depths = list(depths)
+            sz = int(self.config.get("cnn_encoder_sz", self.config.get("sz", 3)))
+            residual_on = bool(
+                self.config.get("cnn_residual_on", self.config.get("residual_on", True))
+            )
+            self.model = UNetCNNNet(
+                in_chans=self.n_channels,
+                n_classes=self.n_classes,
+                depths=depths,
+                bilinear=self.bilinear,
+                sz=sz,
+                residual_on=residual_on,
+            ).to(self.device)
+        else:
+            self.model = UNet(
+                n_channels=self.n_channels,
+                n_classes=self.n_classes,
+                bilinear=self.bilinear
+            ).to(self.device)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         output = self.model(x)
@@ -70,6 +171,7 @@ class UnetModel(BaseModel):
         info = super().get_model_info()
         info.update(
             {
+                "architecture": self._architecture_name(),
                 "n_channels": self.n_channels,
                 "n_classes": self.n_classes,
                 "bilinear": self.bilinear,

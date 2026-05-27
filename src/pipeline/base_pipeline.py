@@ -22,8 +22,8 @@ from optuna.exceptions import TrialPruned
 # 配置代理（如果需要）
 import os
 
-os.environ["http_proxy"] = "http://192.168.1.59:1080"
-os.environ["https_proxy"] = "http://192.168.1.59:1080"
+# os.environ["http_proxy"] = "http://192.168.1.59:1080"
+# os.environ["https_proxy"] = "http://192.168.1.59:1080"
 
 
 def _default_hpo_callback(epoch: int, metric: float):
@@ -506,14 +506,18 @@ class BasePipeline(ABC):
         """
         pass
 
-    def validate_epoch(self, val_loader, use_ema: bool = True) -> Dict[str, float]:
-        """验证一个epoch
+    def validate_epoch(
+        self, val_loader, use_ema: bool = True, split: str = "val"
+    ) -> Dict[str, float]:
+        """验证一个 epoch。
+
         Args:
-            val_loader: 验证数据加载器
-            use_ema: 是否使用EMA模型进行验证（默认True）
+            val_loader: DataLoader（验证集或训练集，由上层语义决定）
+            use_ema: 是否使用 EMA 权重（默认 True）
+            split: ``train`` 或 ``val``，供子类区分行为（例如仅在验证集上写 wandb）
 
         Returns:
-            Dict[str, float]:loss
+            Dict[str, float]: 指标，至少含 ``loss``
         """
         ema_applied = False
         if use_ema and self.ema is not None:
@@ -844,11 +848,15 @@ class BasePipeline(ABC):
             if (epoch + 1) % validation_frequency == 0:
                 self.model.eval()
                 if validate_train:
-                    train_metrics = self.validate_epoch(train_loader) 
+                    train_metrics = self.validate_epoch(
+                        train_loader, use_ema=True, split="train"
+                    )
                 else:
                     train_metrics = {"loss": epoch_loss_accumulator / num_batches}
                 if validate_val:
-                    val_metrics = self.validate_epoch(val_loader)
+                    val_metrics = self.validate_epoch(
+                        val_loader, use_ema=True, split="val"
+                    )
                 if "loss" in val_metrics:
                     val_loss_history.append(val_metrics["loss"])
                 if "loss" in train_metrics:
@@ -1025,15 +1033,25 @@ class BasePipeline(ABC):
             for name, param in self.model.named_parameters():
                 if not param.requires_grad:
                     continue
-                if name.startswith("net.encoder."):
+                if name.startswith(("net.encoder.", "model.encoder.")):
                     encoder_params.append(param)
                 else:
                     decoder_params.append(param)
-            trainable_params = [
-                {"params": decoder_params, "lr": lr_decoder},
-                {"params": encoder_params, "lr": lr_encoder}
-            ]
-            self.logger.info(f"启用差分学习率 -> Decoder LR: {lr_decoder}, Encoder LR: {lr_encoder}")
+            if not encoder_params:
+                self.logger.warning(
+                    "differential_lr 已启用但未匹配到 encoder 参数（前缀 net.encoder. / model.encoder.），"
+                    "全部参数将使用 decoder 学习率"
+                )
+            trainable_params = [{"params": decoder_params, "lr": lr_decoder}]
+            if encoder_params:
+                trainable_params.append({"params": encoder_params, "lr": lr_encoder})
+            self.logger.info(
+                "启用差分学习率 -> Decoder LR: %s (%d 组参数), Encoder LR: %s (%d 组参数)",
+                lr_decoder,
+                len(decoder_params),
+                lr_encoder,
+                len(encoder_params),
+            )
 
         if opt_type.lower() == "adam":
             self.optimizer = torch.optim.Adam(

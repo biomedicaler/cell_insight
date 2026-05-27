@@ -14,7 +14,6 @@ import os
 from ..base_model import BaseModel
 from ..registry import register_model
 from .vit_sam import Transformer
-from .hiera_sam import HieraTransformer
 
 
 @register_model("cellpose", "cellpose/config.yaml")
@@ -82,10 +81,13 @@ class CellposeModel(BaseModel):
     def _build_model(self) -> None:
         """构建模型架构"""
         if self.net_type == "hiera_sam":
+            from .hiera_sam import HieraTransformer
+
             self.net = HieraTransformer(
                 config_file=self.hiera_config_file,
                 checkpoint=self.hiera_checkpoint,
                 bsize=self.bsize,
+                device=self.device,
             )
         else:
             self.net = Transformer(

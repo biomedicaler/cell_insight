@@ -188,7 +188,7 @@ class HieraMAEPipeline(BasePipeline):
     #  验证
     # ------------------------------------------------------------------ #
     def validate_epoch(
-        self, val_loader, use_ema: bool = True
+        self, val_loader, use_ema: bool = True, split: str = "val"
     ) -> Dict[str, float]:
         ema_applied = False
         if use_ema and self.ema is not None:

@@ -25,8 +25,8 @@ data:
 
 csv:
 
-  csv_path: "/mnt/disk2/Dataset/csv_dataset/livecell.csv"
-  # csv_path: "/home/wsy_cellspace/data/gt.csv"
+  # csv_path: "/mnt/disk2/Dataset/csv_dataset/livecell.csv"
+  csv_path: "/home/wsy_cellspace/data/gt.csv"
   
   # csv_path: "/home/wsy_cellspace/data/sam2_train1.csv"
 
@@ -42,7 +42,7 @@ csv:
 
   # 筛选配置（可选，用于过滤CSV中的特定数据）
   # filter_config:
-  #   cell_type: ["mEC-25"]
+  #   cell_type: ["MDA-MB-231"]
     # cell_type: ["mEC-25", "SKOV3", "A549", "MDA-MB-231", "HT1080"]
 
 
@@ -164,7 +164,7 @@ lr_scheduler:
 
 # 验证配置
 validation:
-  frequency: 1  
+  frequency: 1
   validate_train: false  
   validate_val: true   
 
@@ -220,9 +220,14 @@ pipeline:
       lambda: 0.1
       eps: 0.15
 
+metrics:
+  enabled: false
+  iou_threshold: 0.5
+  min_pixels: 10
+
 # 可视化配置（可选，需同时启用 wandb.enabled）
 visualization:
-  enabled: true
+  enabled: false
   type: "wandb"
   log_frequency: 20                   # 每隔 N 个 epoch 可视化一次（w_cellpose pipeline 使用）
   log_images: true
@@ -234,26 +239,37 @@ visualization:
 
 # WandB配置（当启用可视化时使用）
 wandb:
-  enabled: true                      # 是否启用WandB日志记录（独立于可视化）
+  enabled: false                      # 是否启用WandB日志记录（独立于可视化）
   project: "cellpose_hiera_inference"
-  name: "0428_nuc_livecell"
+  name: "0518_cellpose_all"
   entity: "crxc"
   tags: ["hiera"]
 
 inference:
-  output_dir: "/home/wsy_cellspace/data/results/mec_test"
-  save_results: false          # 是否将推理 mask 保存到硬盘（false 则仅计算 metrics，不写 cv2.imwrite）
+  output_dir: "/home/wsy_cellspace/data/results/gt/cellpose"
+  save_results: true          # 是否将推理 mask 保存到硬盘（false 则仅计算 metrics，不写 cv2.imwrite）
   datasets:
-    train: false
-    val: false
+    train: true
+    val: true
     test: true
   # 级联ensemble配置：数据先经过model1，model1的输出再经过cellpose
   ensemble:
     enabled: true
-    model1_type: "unet"            # 前置模型类型，通过工厂函数创建（如unet、deeplab等）
-    model1_path: "/mnt/disk2/Dataset/checkpoint/unet_cellpose/szbl_0210/best_model.pth"                # 前置模型权重路径
-    model1_config:                 # 前置模型配置（可选，会覆盖默认配置）
-      n_channels: 3
+    model1_type: "unet"
+    model1_path: "/home/wsy_cellspace/data/checkpoint/unet_second_stage/0515/best_model.pth"
+    model1_config:
+      architecture: unet_cnnnet
+      n_channels: 1
       n_classes: 1
       bilinear: true
       device: "cuda"
+
+  # ensemble:
+  #   enabled: true
+  #   model1_type: "unet"            # 前置模型类型，通过工厂函数创建（如unet、deeplab等）
+  #   model1_path: "/mnt/disk2/Dataset/checkpoint/unet_cellpose/szbl_0210/best_model.pth"                # 前置模型权重路径
+  #   model1_config:                 # 前置模型配置（可选，会覆盖默认配置）
+  #     n_channels: 3
+  #     n_classes: 1
+  #     bilinear: true
+  #     device: "cuda"

@@ -372,7 +372,9 @@ class InstanceMetricPipeline(BasePipeline):
     #  对 Cellpose/UNet 等输出 flow/logits 的模型不适用，
     #  请在子类中重写（或直接走 compute_inference_metrics）。
     # ================================================================== #
-    def validate_epoch(self, val_loader) -> Dict[str, float]:
+    def validate_epoch(
+        self, val_loader, use_ema: bool = True, split: str = "val"
+    ) -> Dict[str, float]:
         if not self.enable_metrics:
             return {}
         self.logger.warning(

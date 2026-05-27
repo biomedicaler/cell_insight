@@ -1,7 +1,6 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch.utils.checkpoint import checkpoint
 from typing import Dict, Optional, Tuple
 
 
@@ -66,7 +65,7 @@ class FiLM(nn.Module):
 
 
 class Up(nn.Module):
-    """上采样后与 skip 拼接，再用 FiLM(style) 调制，最后残差卷积块。"""
+    """上采样后用 FiLM(style) 调制，最后残差卷积块（无跳跃连接）。"""
 
     def __init__(
         self,
@@ -78,20 +77,17 @@ class Up(nn.Module):
         super().__init__()
         if bilinear:
             self.up = nn.Upsample(scale_factor=2, mode="bilinear", align_corners=True)
-            self.conv = ResidualDoubleConv(in_channels, out_channels, in_channels // 2)
+            conv_in = in_channels
+            self.conv = ResidualDoubleConv(conv_in, out_channels, conv_in // 2)
         else:
             self.up = nn.ConvTranspose2d(in_channels, in_channels // 2, kernel_size=2, stride=2)
-            self.conv = ResidualDoubleConv(in_channels, out_channels)
-        concat_ch = in_channels
-        self.film = FiLM(style_dim, concat_ch)
+            conv_in = in_channels // 2
+            self.conv = ResidualDoubleConv(conv_in, out_channels)
+        self.film = FiLM(style_dim, conv_in)
 
-    def forward(self, x1: torch.Tensor, x2: torch.Tensor, style: torch.Tensor) -> torch.Tensor:
+    def forward(self, x1: torch.Tensor, style: torch.Tensor) -> torch.Tensor:
         x1 = self.up(x1)
-        diff_y = x2.size(2) - x1.size(2)
-        diff_x = x2.size(3) - x1.size(3)
-        x1 = F.pad(x1, [diff_x // 2, diff_x - diff_x // 2, diff_y // 2, diff_y - diff_y // 2])
-        x = torch.cat([x2, x1], dim=1)
-        x = self.film(x, style)
+        x = self.film(x1, style)
         return self.conv(x)
 
 
@@ -147,12 +143,18 @@ class MAEUNet(nn.Module):
         self.patch_size = patch_size
         self.mask_ratio = mask_ratio
 
+        if img_size <= 0 or patch_size <= 0:
+            raise ValueError(f"img_size and patch_size must be positive, got {img_size=}, {patch_size=}")
+        if img_size % patch_size != 0:
+            raise ValueError(f"img_size must be divisible by patch_size, got {img_size=}, {patch_size=}")
         gh = img_size // patch_size
         gw = img_size // patch_size
         self._grid_h = gh
         self._grid_w = gw
         self.num_patches = gh * gw
-        self.num_masked = int(round(self.num_patches * mask_ratio))
+        self.num_masked = min(
+            self.num_patches, max(0, int(round(self.num_patches * mask_ratio)))
+        )
 
         factor = 2 if bilinear else 1
         bot_ch = 1024 // factor
@@ -165,10 +167,10 @@ class MAEUNet(nn.Module):
 
         self.style_encoder = StyleEncoder(bot_ch, style_dim)
 
-        self.up1 = Up(1024, 512 // factor, style_dim, bilinear)
-        self.up2 = Up(512, 256 // factor, style_dim, bilinear)
-        self.up3 = Up(256, 128 // factor, style_dim, bilinear)
-        self.up4 = Up(128, 64, style_dim, bilinear)
+        self.up1 = Up(bot_ch, 256, style_dim, bilinear)
+        self.up2 = Up(256, 128, style_dim, bilinear)
+        self.up3 = Up(128, 64, style_dim, bilinear)
+        self.up4 = Up(64, 64, style_dim, bilinear)
         self.outc = OutConv(64, out_channels)
 
         self.mask_token = nn.Parameter(torch.zeros(1, n_channels, 1, 1))
@@ -182,18 +184,24 @@ class MAEUNet(nn.Module):
         固定 patch 网格与 mask 块数（mask_ratio * num_patches）。
         """
         B, _, H, W = x.shape
-        ps = self.patch_size
+        if H != self.img_size or W != self.img_size:
+            raise ValueError(
+                f"Input spatial size must match model img_size ({self.img_size}x{self.img_size}), "
+                f"got {H}x{W}"
+            )
         device = x.device
         dtype = x.dtype
-        mask = torch.zeros(B, 1, H, W, device=device, dtype=dtype)
-        nw = self._grid_w
-        for b in range(B):
-            perm = torch.randperm(self.num_patches, device=device)
-            chosen = perm[: self.num_masked]
-            for pid in chosen:
-                ri = pid // nw
-                ci = pid % nw
-                mask[b, :, ri * ps : (ri + 1) * ps, ci * ps : (ci + 1) * ps] = 1.0
+        gh, gw = self._grid_h, self._grid_w
+        ps = self.patch_size
+
+        flat = torch.zeros(B, self.num_patches, device=device, dtype=dtype)
+        if self.num_masked > 0:
+            shuffled = torch.argsort(torch.rand(B, self.num_patches, device=device), dim=-1)
+            chosen = shuffled[:, : self.num_masked]
+            ones = torch.ones(B, self.num_masked, device=device, dtype=dtype)
+            flat.scatter_(1, chosen, ones)
+        mask_grid = flat.view(B, 1, gh, gw)
+        mask = F.interpolate(mask_grid, size=(H, W), mode="nearest")
         return mask
 
     def apply_patch_mask(self, x: torch.Tensor, pixel_mask: torch.Tensor) -> torch.Tensor:
@@ -201,16 +209,16 @@ class MAEUNet(nn.Module):
         return x * (1.0 - pixel_mask) + self.mask_token * pixel_mask
 
     def _forward_network(self, x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
-        x1 = self.inc(x)
-        x2 = self.down1(x1)
-        x3 = self.down2(x2)
-        x4 = self.down3(x3)
-        x5 = self.down4(x4)
-        style = self.encode_style(x5)
-        x = self.up1(x5, x4, style)
-        x = self.up2(x, x3, style)
-        x = self.up3(x, x2, style)
-        x = self.up4(x, x1, style)
+        x = self.inc(x)
+        x = self.down1(x)
+        x = self.down2(x)
+        x = self.down3(x)
+        x = self.down4(x)
+        style = self.encode_style(x)
+        x = self.up1(x, style)
+        x = self.up2(x, style)
+        x = self.up3(x, style)
+        x = self.up4(x, style)
         logits = self.outc(x)
         return logits, style
 
@@ -227,19 +235,12 @@ class MAEUNet(nn.Module):
         pixel_mask = self.random_patch_mask(x)
         x_in = self.apply_patch_mask(x, pixel_mask)
         pred, style = self._forward_network(x_in)
-        return {"pred": pred, "pixel_mask": pixel_mask, "style": style}
-
-    def use_checkpointing(self):
-        self.inc = checkpoint(self.inc)
-        self.down1 = checkpoint(self.down1)
-        self.down2 = checkpoint(self.down2)
-        self.down3 = checkpoint(self.down3)
-        self.down4 = checkpoint(self.down4)
-        self.up1 = checkpoint(self.up1)
-        self.up2 = checkpoint(self.up2)
-        self.up3 = checkpoint(self.up3)
-        self.up4 = checkpoint(self.up4)
-        self.outc = checkpoint(self.outc)
+        return {
+            "pred": pred,
+            "pixel_mask": pixel_mask,
+            "masked_input": x_in,
+            "style": style,
+        }
 
 
 if __name__ == "__main__":

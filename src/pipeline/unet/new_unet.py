@@ -4,10 +4,10 @@ unet等输入、输出、损失都一致的模型 Pipeline (GPU优化版)
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from typing import Dict, Any
 from ..base_pipeline import BasePipeline
 from ...models.registry import register_pipeline
-from src.utils import net_utils
 import logging
 from piq import SSIMLoss, ssim, psnr
 import wandb
@@ -58,6 +58,9 @@ class UnetPipeline(BasePipeline):
 
         if label.dtype != torch.float32:
             label = label.float()
+        # dataloader 将单通道 phase 重复为 RGB；训练/推理仅需真实 phase（首通道）
+        if image.ndim == 4 and image.shape[1] > 1:
+            image = image[:, 0:1, :, :]
         image = image.to(self.device, non_blocking=True)
         label = label.to(self.device, non_blocking=True)
         
@@ -165,6 +168,109 @@ class UnetPipeline(BasePipeline):
             
         pcc = numerator / denominator
         return 1.0 - pcc
+
+    def _charbonnier_loss(self, diff: torch.Tensor, eps: float = 1e-3) -> torch.Tensor:
+        return torch.sqrt(diff * diff + eps * eps)
+
+    def _quantile_normalize_torch(
+        self,
+        tensor: torch.Tensor,
+        lower: float = 0.01,
+        upper: float = 0.995,
+    ) -> torch.Tensor:
+        B, C = tensor.shape[:2]
+        flat = tensor.reshape(B, C, -1)
+        q = torch.tensor([lower, upper], device=tensor.device, dtype=torch.float32)
+        quantiles = torch.quantile(flat.float(), q, dim=-1)
+        p_low = quantiles[0].view(B, C, 1, 1)
+        p_high = quantiles[1].view(B, C, 1, 1)
+        scale = (p_high - p_low).clamp_min(1e-6)
+        return ((tensor - p_low) / scale).clamp(0.0, 1.0)
+
+    def _sobel_magnitude(self, tensor: torch.Tensor) -> torch.Tensor:
+        C = tensor.shape[1]
+        kernel_x = torch.tensor(
+            [[-1.0, 0.0, 1.0], [-2.0, 0.0, 2.0], [-1.0, 0.0, 1.0]],
+            device=tensor.device,
+            dtype=tensor.dtype,
+        ).view(1, 1, 3, 3)
+        kernel_y = torch.tensor(
+            [[-1.0, -2.0, -1.0], [0.0, 0.0, 0.0], [1.0, 2.0, 1.0]],
+            device=tensor.device,
+            dtype=tensor.dtype,
+        ).view(1, 1, 3, 3)
+        kernel_x = kernel_x.repeat(C, 1, 1, 1)
+        kernel_y = kernel_y.repeat(C, 1, 1, 1)
+        grad_x = F.conv2d(tensor, kernel_x, padding=1, groups=C)
+        grad_y = F.conv2d(tensor, kernel_y, padding=1, groups=C)
+        return torch.sqrt(grad_x * grad_x + grad_y * grad_y + 1e-6)
+
+    def new_loss(self, y_pred: torch.Tensor, y_gt: torch.Tensor) -> Dict[str, torch.Tensor]:
+        """
+        面向 noisy 核荧光 GT 的单输出 loss。
+
+        仍然只监督同一张 y_pred，但从全局强度、核区域、结构边界和背景抑制
+        四个角度计算 loss，避免 MSE 把脏背景、曝光不均和异常亮点等权拟合。
+        """
+        if y_pred.ndim == 3:
+            y_pred = y_pred.unsqueeze(1)
+        if y_gt.ndim == 3:
+            y_gt = y_gt.unsqueeze(1)
+
+        pred = torch.relu(y_pred.float())
+        gt = y_gt.float()
+        if pred.shape[-2:] != gt.shape[-2:]:
+            gt = F.interpolate(gt, size=pred.shape[-2:], mode="bilinear", align_corners=False)
+
+        with torch.no_grad():
+            h, w = gt.shape[-2:]
+            min_hw = min(h, w)
+            if min_hw >= 7:
+                bg_kernel = min(31, min_hw if min_hw % 2 == 1 else min_hw - 1)
+                bg_kernel = max(7, bg_kernel)
+                pad = bg_kernel // 2
+                background = F.avg_pool2d(
+                    F.pad(gt, (pad, pad, pad, pad), mode="reflect"),
+                    kernel_size=bg_kernel,
+                    stride=1,
+                )
+                gt_bg_removed = (gt - background).clamp_min(0.0)
+            else:
+                gt_bg_removed = gt.clamp_min(0.0)
+
+            gt_clean = self._quantile_normalize_torch(gt_bg_removed).detach()
+            nucleus_soft = gt_clean.clamp(0.0, 1.0).sqrt().detach()
+            bg_soft = (1.0 - nucleus_soft).detach()
+
+        robust_diff = self._charbonnier_loss(pred - gt_clean)
+        loss_global = robust_diff.mean()
+
+        nucleus_weight = 0.25 + 1.75 * nucleus_soft
+        loss_nucleus = (robust_diff * nucleus_weight).sum() / nucleus_weight.sum().clamp_min(1.0)
+
+        pred_edge = self._sobel_magnitude(pred)
+        gt_edge = self._sobel_magnitude(gt_clean)
+        loss_edge = self._charbonnier_loss(pred_edge - gt_edge).mean()
+
+        bg_tolerance = 0.05
+        loss_background = (
+            bg_soft * F.relu(pred - bg_tolerance).pow(2)
+        ).sum() / bg_soft.sum().clamp_min(1.0)
+
+        total_loss = (
+            1.0 * loss_global
+            + 2.0 * loss_nucleus
+            + 0.2 * loss_edge
+            + 0.1 * loss_background
+        )
+
+        return {
+            "total_loss": total_loss,
+            "loss_global": loss_global,
+            "loss_nucleus": loss_nucleus,
+            "loss_edge": loss_edge,
+            "loss_background": loss_background,
+        }
     
 
     def _loss_fn_seg(self, inputs, targets, skip_normalize=False):
@@ -186,23 +292,23 @@ class UnetPipeline(BasePipeline):
                 targets_norm = self._normalize99_torch(targets)
             targets_norm = targets_norm.detach() 
         
-        # weights = torch.where(
-        #     targets_norm > 0.2, 
-        #     torch.tensor(1.0, device=targets_norm.device), 
-        #     torch.tensor(0.1, device=targets_norm.device)
-        # )
-        # # 加权mseloss在finetune中效果更好
-        # loss_pixel = (weights * ((pred_sigmoid - targets_norm) ** 2)).mean()
+        weights = torch.where(
+            targets_norm > 0.2, 
+            torch.tensor(1.0, device=targets_norm.device), 
+            torch.tensor(0.1, device=targets_norm.device)
+        )
+        # 加权mseloss在finetune中效果更好
+        loss_pixel = (weights * ((pred_sigmoid - targets_norm) ** 2)).mean()
 
         # 不加权mseloss + pccloss 在pre-trained中效果更好
-        loss_pixel = self.l2_loss_fn(pred_sigmoid, targets_norm)
-        loss_pcc = self._pcc_loss_robust(pred_sigmoid, targets_norm)
+        # loss_pixel = self.l2_loss_fn(pred_sigmoid, targets_norm)
+        # loss_pcc = self._pcc_loss_robust(pred_sigmoid, targets_norm)
 
         loss_grad = torch.tensor(0.0)
         loss_ssim = torch.tensor(0.0)
 
-        total_loss = loss_pixel + 0.1 * loss_pcc
-        # total_loss = loss_pixel
+        # total_loss = loss_pixel + 0.1 * loss_pcc
+        total_loss = loss_pixel
         
         return {
             "total_loss": total_loss,
@@ -227,12 +333,12 @@ class UnetPipeline(BasePipeline):
                 self._last_loss_dict = loss_dict
                 return loss_dict["total_loss"]
             log_out = torch.relu(outputs)
-            actual_alpha = torch.sigmoid(self.alpha_logit)
-            model1_input = torch.cat([
-                inputs[:, 0:1, :, :],
-                0.5 * log_out,
-                inputs[:, 2:3, :, :]
-            ], dim=1)
+            phase = inputs[:, 0:1, :, :]
+            zeros_ch = torch.zeros_like(phase)
+            model1_input = torch.cat(
+                [phase, 0.5 * log_out, zeros_ch],
+                dim=1,
+            )
             
             self.model1.eval()
             pred_outputs = self.model1(model1_input)
@@ -248,7 +354,7 @@ class UnetPipeline(BasePipeline):
         """后处理预测结果（最小实现，仅返回原始预测值）
         
         Args:
-            predictions: 模型预测结果 [B, 3, H, W]
+            predictions: 模型预测结果 [B, 1, H, W]（或模型定义的通道数）
             
         Returns:
             Dict[str, Any]: 包含原始预测值的字典
@@ -393,7 +499,7 @@ class UnetPipeline(BasePipeline):
             finally:
                 self.wandb_run = None
         
-    def validate_epoch(self, val_loader, use_ema: bool = True) -> Dict[str, float]:
+    def validate_epoch(self, val_loader, use_ema: bool = True, split: str = "val") -> Dict[str, float]:
         ema_applied = False
         if use_ema and self.ema is not None:
             self.ema.apply_shadow()
@@ -523,24 +629,15 @@ class UnetPipeline(BasePipeline):
                 inputs = processed_data["input"].to(self.device)
 
                 inputs_padded = torch.nn.functional.pad(
-                    inputs, 
+                    inputs,
                     pad=(pad_width, pad_width, pad_width, pad_width),
-                    mode='reflect')
-
-                predictions = net_utils.run_net_tiled(
-                    self.model,
-                    inputs_padded,
-                    batch_size=data_loader.batch_size,
-                    augment=False,  
-                    tile_overlap=0.1,
-                    bsize=256,
+                    mode="reflect",
                 )
-                
-                if predictions.ndim == 4:
-                    predictions = predictions[:, pad_width:-pad_width, pad_width:-pad_width, :]
-                elif predictions.ndim == 3:
-                    predictions = predictions[pad_width:-pad_width, pad_width:-pad_width, :]
-                
+
+                outputs = self.model(inputs_padded)
+                outputs = outputs[:, :, pad_width:-pad_width, pad_width:-pad_width]
+                predictions = outputs.permute(0, 2, 3, 1).cpu().numpy()
+
                 self.save_inference_results(batch, predictions, output_dir, batch_idx)
 
         self.logger.info(f"{dataset_name} 数据集推理完成")

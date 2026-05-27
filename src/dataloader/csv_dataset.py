@@ -525,7 +525,13 @@ class CSVDataset(Dataset):
             metadata = {key: self._cached_metadata[key][actual_idx] for key in self._cached_metadata}
         else:
             metadata = {}
-        
+
+        cell_type_raw = metadata.get("cell_type", None) if metadata else None
+        if cell_type_raw is None or (isinstance(cell_type_raw, float) and pd.isna(cell_type_raw)):
+            cell_type = ""
+        else:
+            cell_type = str(cell_type_raw)
+
         if self._sample_weights is not None:
             sample_weight = float(self._sample_weights[actual_idx])
         else:
@@ -540,6 +546,7 @@ class CSVDataset(Dataset):
             "flows_pred_path": flows_pred_path,                           # 硬编码的 flows_pred_path，仅记录地址，不加载图像
             "label_type": self.label_type,
             "sample_weight": sample_weight,
+            "cell_type": cell_type,                                       # CSV 中 cell_type 列下的字符串，便于下游 image-level 分类等任务
             "metadata": metadata,
         }
 

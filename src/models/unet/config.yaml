@@ -1,28 +1,31 @@
 
 model:
   name: "UnetModel"
-  n_channels: 3        
+  # architecture: unet              # 默认；经典 UNet，pretrained_model 不在 __init__ 自动加载
+  architecture: unet_cnnnet     
+  n_channels: 1        
   n_classes: 1         
   bilinear: true
   device: "cuda"
+  # pretrained_model: "/home/wsy_cellspace/data/Microsnoop_cnn_trData-microsnoop_trMode-mae_batchSize-16_inputSize-224_inChans-1_embedDim-256_maskRatio-0.25_epoch-999.pth"
 
 data:
   type: "csv"                        # CSVDataManager -> create_dataloader -> CSVDataset
 
 csv:
+  csv_path: "/home/wsy_cellspace/data/gt.csv"       
 
-  # csv_path: "/mnt/disk2/Dataset/csv_dataset/A172_0209.csv"       # flows2_path
-  # csv_path: "/mnt/disk2/labeled_dataset/20251229/crop_data_1408.csv"
-  csv_path: "/mnt/disk2/Dataset/csv_dataset/livecell.csv"
+  # csv_path: "/home/wsy_cellspace/data/all_phase_cell_type1.csv" # for test task
+  # csv_path: "/home/wsy_cellspace/data/aux_dataset_nuc.csv"    # for nuc task
 
-  # csv_path: "/home/wsy_cellspace/data/aux_dataset.csv"
+  # csv_path: "/home/wsy_cellspace/data/semseg_high_quality.csv"     # for semseg task
 
   # 双 CSV 混合（可选；create_dataloader 中 ConcatDataset + WeightedRandomSampler）
   secondary_csv: null
   mix_ratio: 1.0
 
   image_key: "image_path"            # CSV 中图像路径列
-  target_key: "nuc_channel_path"           # 掩码/流场训练时请改为 mask_path 或 flow 对应列
+  target_key: "image_path"           # 掩码/流场训练时请改为 mask_path 或 flow 对应列
   weight_key: "sample_weight"        # 可选；无此列则权重全 1；配合 SubsamplingEpochSampler 与 cell_type
 
   data_root: ""                      # 空：CSV 内为绝对路径；否则路径相对 data_root
@@ -46,7 +49,7 @@ transform:
   target_size: [256, 256]
   enable_augmentation: true
   enable_cache: true                 # 与顶层 cache.enabled 双开关，见 csv_dataset CSVDataset.__init__
-  scale_range: 1.0
+  scale_range: 0.5
   rescale: null
   do_flip: true
   rotate: true
@@ -87,8 +90,8 @@ cache:
 
 # 训练参数
 training:
-  epochs: 150
-  batch_size: 32
+  epochs: 200
+  batch_size: 64
   accumulation_steps: 1
   epoch_samples: 6400                  # 每epoch采样总基数N，每个cell_type采样 N×sample_weight 个样本
                                        # 若cell_type样本不足则有放回重复采样，配合数据增强保证多样性
@@ -105,45 +108,29 @@ training:
   use_compile: false                 # 是否启用torch.compile加速，首次编译较慢
   compile_mode: "reduce-overhead"    # 编译模式: "default", "reduce-overhead", "max-autotune"
   
-  # EMA配置（提升模型泛化能力，验证时使用EMA模型通常能获得1-2%的精度提升）
-  ema:
-    enabled: false                   # 是否启用EMA
-    decay: 0.999                     # 衰减率，推荐0.999-0.9999
-    warmup_steps: 100                # warmup步数，在此期间decay线性增加
-    update_after_step: 0             # 在此步数后开始EMA更新
-  
   # DataLoader 性能优化参数
   num_workers: 4                     # 数据加载工作进程数，建议4-8，不超过CPU核心数
   prefetch_factor: 2                 # 每个worker预取的批次数，建议值：2-4
   persistent_workers: true           # 是否保持worker进程存活，训练时建议True
   
-  # LoRA微调配置（可选）
-  lora:
-    enabled: false                    # 是否启用LoRA微调
-    r: 16                            # LoRA rank，控制适配器的大小（推荐4-16）
-    lora_alpha: 32                   # LoRA alpha，控制缩放因子（通常设为r的2倍）
-    target_modules:                  # 目标模块列表
-      - "qkv"
-      - "attn.proj"
-      - 'lin1'
-      - 'lin2'
-    lora_dropout: 0.1                # LoRA dropout率
-    bias: "all"                      # bias处理: "none", "all", "lora_only"
-    modules_to_save: ["out"]
-  
   optimizer:
     type: "adamw"
-    lr: 0.0005
+    lr: 0.00001                      # 未启用 differential_lr 时生效
     weight_decay: 0.01
     betas: [0.9, 0.999]
+    differential_lr:
+      enabled: true                  # UNetCNNNet: model.encoder.*；Cellpose: net.encoder.*
+      encoder: 1.0e-5
+      decoder: 1.0e-4
 
 lr_scheduler:
   enabled: true
-  type: "linear_warmup_cosine_decay"
+  type: "diff_warmup_cosine"         # 各 param_group 按 base_lr 同倍率 warmup + cosine
   config:
-    warmup_epochs: 10       # 线性 warmup 轮数；学习率从 warmup_start_lr 升到 target_lr
-    max_epochs: 150         # 与 training.epochs 一致；超过后学习率保持 min_lr
-    min_lr: 0           
+    warmup_epochs: 10
+    max_epochs: 200                  # 与 training.epochs 一致
+    min_lr_ratio: 0.01               # 衰减到 base_lr 的 5%
+    warmup_start_factor: 0.0
 
 # 验证配置
 validation:
@@ -164,7 +151,7 @@ seed: null
 # 检查点配置
 checkpoint:
   enabled: true
-  save_dir: "/home/wsy_cellspace/data/checkpoint/unet_first_stage/0428" 
+  save_dir: "/home/wsy_cellspace/data/checkpoint/unet_semseg/0521" 
   save_frequency: 10  
   save_best: true  
   max_checkpoints: 20
@@ -175,8 +162,8 @@ checkpoint:
 
   # 检查点加载配置（用于恢复训练或微调）
   load_checkpoint:
-    enabled: false              # 是否启用检查点加载
-    path: "/home/wsy_cellspace/data/checkpoint/unet_first_stage/0428/best_model.pth"                    # fine-tune
+    enabled: true              # 是否启用检查点加载
+    path: "/home/wsy_cellspace/data/checkpoint/unet_first_stage/0515/best_model.pth"                    # fine-tune
     # path: "/home/wsy_cellspace/data/checkpoint/unet_second_stage/0415/checkpoint_epoch_0100.pth"                   # unet pre-trianed
     load_weight: true            # 是否加载模型权重（与优化器/调度器无关）
     load_optimizer: false        # 是否加载优化器状态（默认 false；恢复训练请显式 true）
@@ -186,7 +173,7 @@ checkpoint:
 
 # Pipeline配置
 pipeline:
-  type: "w_unet"
+  type: "w_unet"                      # unet or w_unet
   config:
     diameter: 30.0
     flow_threshold: 0.4
@@ -199,9 +186,9 @@ pipeline:
 
 # 可视化配置（可选）
 visualization:
-  enabled: true
+  enabled: false
   type: "wandb"
-  log_frequency: 1
+  log_frequency: 2
   log_images: true
   log_metrics: true
   max_images: 8                      
@@ -211,18 +198,18 @@ visualization:
 
 # WandB配置
 wandb:
-  enabled: true                      
-  project: "unet_first_stage"
-  name: "0428"
+  enabled: false                      
+  project: "unet_semseg"
+  name: "0521"
   entity: "crxc"
   tags: ["unet"]
 
 inference:
-  output_dir: "/home/wsy_cellspace/data/results/ht_first"
+  output_dir: "/home/wsy_cellspace/data/results/gt/unet_for_nuc"
   datasets:
-    train: false
-    val: false
-    test: false
+    train: true
+    val: true
+    test: true
   # 级联ensemble配置：数据先经过model1，model1的输出再经过cellpose
   ensemble:
     enabled: false
