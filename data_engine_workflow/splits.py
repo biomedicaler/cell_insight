@@ -31,16 +31,22 @@ def make_splits(
     eval_selected: List[int] = []
     eval_slices: Set[str] = set()
 
-    for idx, row in df.iterrows():
-        if len(eval_selected) >= eval_size:
-            break
-        slice_key = _diversity_key(row, diversity_keys)
-        if slice_key in eval_slices and len(eval_slices) < eval_size // 2:
-            continue
-        if not filter_temporal_neighbors(eval_selected, df, idx, temporal_gap):
-            continue
-        eval_selected.append(idx)
-        eval_slices.add(slice_key)
+    def _select_eval_pass(require_new_slice: bool) -> None:
+        for idx, row in df.iterrows():
+            if len(eval_selected) >= eval_size:
+                break
+            if idx in eval_selected:
+                continue
+            slice_key = _diversity_key(row, diversity_keys)
+            if require_new_slice and slice_key in eval_slices:
+                continue
+            if not filter_temporal_neighbors(eval_selected, df, idx, temporal_gap):
+                continue
+            eval_selected.append(idx)
+            eval_slices.add(slice_key)
+
+    _select_eval_pass(require_new_slice=True)
+    _select_eval_pass(require_new_slice=False)
 
     eval_df = df.loc[eval_selected].copy()
     eval_ids = set(eval_df["image_id"])
@@ -58,6 +64,133 @@ def make_splits(
 
     train_df = df.loc[train_selected].copy()
     return eval_df, train_df
+
+
+def _ensure_score_columns(df: pd.DataFrame) -> pd.DataFrame:
+    out = df.copy()
+    defaults = {
+        "representativeness_score": 0.0,
+        "failure_risk_score": 0.0,
+        "instability_score": 0.0,
+        "unlabelable_risk_score": 0.0,
+        "sample_value_score": 0.0,
+    }
+    for col, default in defaults.items():
+        if col not in out.columns:
+            out[col] = default
+    out["eval_representative_score"] = (
+        out["representativeness_score"] - 0.30 * out["unlabelable_risk_score"]
+    ).clip(0, 1)
+    out["eval_boundary_score"] = (
+        0.40 * out["representativeness_score"]
+        + 0.25 * out["failure_risk_score"]
+        + 0.25 * out["instability_score"]
+        - 0.25 * out["unlabelable_risk_score"]
+    ).clip(0, 1)
+    return out
+
+
+def _greedy_select(
+    df: pd.DataFrame,
+    score_col: str,
+    size: int,
+    temporal_gap: int,
+    diversity_keys: List[str],
+    already_selected: List[int] | None = None,
+) -> List[int]:
+    selected = list(already_selected or [])
+    local_selected: List[int] = []
+    seen: Set[str] = set()
+    ordered = df.sort_values(score_col, ascending=False).reset_index()
+
+    def _pass(require_new_slice: bool) -> None:
+        for _, row in ordered.iterrows():
+            if len(local_selected) >= size:
+                break
+            original_idx = int(row["index"])
+            if original_idx in selected or original_idx in local_selected:
+                continue
+            slice_key = _diversity_key(row, diversity_keys)
+            if require_new_slice and slice_key in seen:
+                continue
+            candidate_pool = selected + local_selected
+            if not filter_temporal_neighbors(candidate_pool, df, original_idx, temporal_gap):
+                continue
+            local_selected.append(original_idx)
+            seen.add(slice_key)
+
+    _pass(require_new_slice=True)
+    _pass(require_new_slice=False)
+    return local_selected
+
+
+def make_eval_set(
+    scores_df: pd.DataFrame,
+    eval_size: int,
+    representative_fraction: float,
+    temporal_gap: int,
+    diversity_keys: List[str],
+) -> pd.DataFrame:
+    """Select a fixed target-domain eval set before boundary annotation selection."""
+    df = _ensure_score_columns(scores_df).reset_index(drop=True)
+    if df.empty or eval_size <= 0:
+        return df.head(0)
+
+    main_n = int(round(eval_size * representative_fraction))
+    main_n = min(max(main_n, 0), eval_size)
+    boundary_n = eval_size - main_n
+
+    main_indices = _greedy_select(
+        df,
+        "eval_representative_score",
+        main_n,
+        temporal_gap,
+        diversity_keys,
+    )
+    boundary_indices = _greedy_select(
+        df,
+        "eval_boundary_score",
+        boundary_n,
+        temporal_gap,
+        diversity_keys,
+        already_selected=main_indices,
+    )
+    selected = main_indices + boundary_indices
+    result = df.loc[selected].copy()
+    roles = ["main_distribution"] * len(main_indices) + ["boundary_slice"] * len(boundary_indices)
+    result["eval_role"] = roles
+    result["selected_rank"] = range(1, len(result) + 1)
+    return result
+
+
+def run_eval_selection(
+    scores_path: Union[str, Path],
+    output_dir: Union[str, Path],
+    cfg: Dict[str, Any],
+    eval_size: int | None = None,
+    force: bool = False,
+) -> pd.DataFrame:
+    """Generate target_eval_set.csv directly from scored sample profiles."""
+    output_dir = ensure_dir(output_dir)
+    eval_path = output_dir / "target_eval_set.csv"
+    eval_parquet = output_dir / "target_eval_set.parquet"
+    if eval_path.exists() and eval_parquet.exists() and not force:
+        logger.info("Eval set exists, skipping: %s", eval_path)
+        return pd.read_csv(eval_path)
+
+    split_cfg = cfg.get("splits", {})
+    eval_n = eval_size or split_cfg.get("eval_size", 100)
+    representative_fraction = split_cfg.get("eval_representative_fraction", 0.70)
+    temporal_gap = split_cfg.get("temporal_gap", 3)
+    diversity_keys = cfg.get("selection", {}).get(
+        "diversity_keys", ["cell_type", "modality", "time_stage", "well_id"]
+    )
+    scores_df = load_table(scores_path)
+    eval_df = make_eval_set(scores_df, eval_n, representative_fraction, temporal_gap, diversity_keys)
+    eval_df.to_csv(eval_path, index=False)
+    eval_df.to_parquet(eval_parquet, index=False)
+    logger.info("Target eval set: %d", len(eval_df))
+    return eval_df
 
 
 def run_splits(

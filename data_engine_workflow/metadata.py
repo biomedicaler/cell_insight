@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from pathlib import Path
@@ -14,16 +15,15 @@ from .utils import (
     ensure_dir,
     is_edge_well,
     iter_image_files,
-    make_image_id,
     save_table,
 )
 
 logger = logging.getLogger(__name__)
 
-# G1_5_相差_T036.tif  or  G1_5_Ph_T036.tif
+# F7-5-Ph_T018.tif, F7_5_Ph_T018.tif, or G1_5_相差_T036.tif.
 DEFAULT_PATTERN = (
-    r"^(?P<well_row>[A-H])(?P<well_col>\d{1,2})_"
-    r"(?P<fov_id>\d+)_(?P<modality>[^_]+)_"
+    r"^(?P<well_row>[A-H])(?P<well_col>\d{1,2})[-_]+"
+    r"(?P<fov_id>\d+)[-_]+(?P<modality>[^-_]+)[-_]+"
     r"T(?P<time_index>\d+)\.(?P<ext>tif|tiff|png)$"
 )
 
@@ -45,13 +45,15 @@ def parse_filename(
         well_row = gd["well_row"].upper()
         well_col = int(gd["well_col"])
         well_id = f"{well_row}{well_col}"
+        fov_id = int(gd["fov_id"])
         return {
             "file_name": name,
             "well_id": well_id,
+            "position_id": f"{well_id}-{fov_id}",
             "well_row": well_row,
             "well_col": well_col,
             "is_edge_well": is_edge_well(well_row, well_col),
-            "fov_id": int(gd["fov_id"]),
+            "fov_id": fov_id,
             "modality": gd["modality"],
             "time_index": int(gd["time_index"]),
         }, None
@@ -100,6 +102,31 @@ def lookup_cell_type(
     return ""
 
 
+def make_unique_image_id(file_path: Union[str, Path]) -> str:
+    """Stable image id that avoids collisions across experiments with repeated file names."""
+    fp = Path(file_path)
+    digest = hashlib.sha1(str(fp.resolve()).encode("utf-8")).hexdigest()[:10]
+    return f"{fp.stem}_{digest}"
+
+
+def _build_metadata_record(
+    file_path: Path,
+    cell_type: str,
+    pattern: str,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    parsed, err = parse_filename(file_path.name, pattern=pattern)
+    if parsed is None:
+        return None, err
+    return {
+        "image_id": make_unique_image_id(file_path),
+        "file_path": str(file_path.resolve()),
+        "file_stem": file_path.stem,
+        **parsed,
+        "cell_type": cell_type,
+        "time_stage": "unknown",
+    }, None
+
+
 def parse_metadata_from_files(
     image_root: Union[str, Path],
     cell_type_csv: Optional[Union[str, Path]] = None,
@@ -113,22 +140,22 @@ def parse_metadata_from_files(
     errors: List[str] = []
 
     for fp in iter_image_files(image_root):
-        parsed, err = parse_filename(fp.name, pattern=pattern)
-        if parsed is None:
+        record, err = _build_metadata_record(
+            file_path=fp,
+            cell_type=lookup_cell_type(fp, cell_type_map),
+            pattern=pattern,
+        )
+        if record is None:
             errors.append(f"{fp}: {err}")
             continue
-        record = {
-            "image_id": make_image_id(fp),
-            "file_path": str(fp.resolve()),
-            **parsed,
-            "cell_type": lookup_cell_type(fp, cell_type_map),
-            "time_stage": "unknown",
-        }
         records.append(record)
 
     df = pd.DataFrame(records)
     if not df.empty:
-        df["time_stage"] = compute_time_stages(df)
+        df["time_stage"] = compute_time_stages(
+            df,
+            group_cols=["cell_type", "well_id", "fov_id", "modality"],
+        )
 
     if error_log_path and errors:
         log_path = Path(error_log_path)
@@ -139,12 +166,68 @@ def parse_metadata_from_files(
     return df
 
 
+def parse_metadata_from_csv(
+    input_csv: Union[str, Path],
+    pattern: str = DEFAULT_PATTERN,
+    error_log_path: Optional[Union[str, Path]] = None,
+    require_existing: bool = True,
+) -> pd.DataFrame:
+    """Build metadata from a CSV with image_path and cell_type columns."""
+    csv_path = Path(input_csv)
+    df = pd.read_csv(csv_path)
+    required = {"image_path", "cell_type"}
+    missing = required - set(df.columns)
+    if missing:
+        raise ValueError(f"metadata csv missing columns: {sorted(missing)}")
+
+    records: List[Dict[str, Any]] = []
+    errors: List[str] = []
+    seen_ids: set[str] = set()
+
+    for row_idx, row in df.iterrows():
+        raw_path = row.get("image_path")
+        if pd.isna(raw_path) or str(raw_path).strip() == "":
+            errors.append(f"row {row_idx}: empty image_path")
+            continue
+        fp = Path(str(raw_path))
+        if require_existing and not fp.exists():
+            errors.append(f"{fp}: file does not exist")
+            continue
+        cell_type = "" if pd.isna(row.get("cell_type")) else str(row.get("cell_type"))
+        record, err = _build_metadata_record(fp, cell_type, pattern=pattern)
+        if record is None:
+            errors.append(f"{fp}: {err}")
+            continue
+        if record["image_id"] in seen_ids:
+            errors.append(f"{fp}: duplicate image_id {record['image_id']}")
+            continue
+        seen_ids.add(record["image_id"])
+        records.append(record)
+
+    out = pd.DataFrame(records)
+    if not out.empty:
+        out["time_stage"] = compute_time_stages(
+            out,
+            group_cols=["cell_type", "well_id", "fov_id", "modality"],
+        )
+
+    if error_log_path and errors:
+        log_path = Path(error_log_path)
+        ensure_dir(log_path.parent)
+        log_path.write_text("\n".join(errors), encoding="utf-8")
+        logger.warning("Metadata csv skipped rows: %d (see %s)", len(errors), log_path)
+
+    return out
+
+
 def run_metadata_parsing(
-    image_root: Union[str, Path],
+    image_root: Optional[Union[str, Path]],
     output_parquet: Union[str, Path],
     output_csv: Optional[Union[str, Path]] = None,
     cell_type_csv: Optional[Union[str, Path]] = None,
+    input_csv: Optional[Union[str, Path]] = None,
     pattern: str = DEFAULT_PATTERN,
+    require_existing: bool = True,
     force: bool = False,
 ) -> pd.DataFrame:
     """Parse metadata and save to parquet/csv."""
@@ -154,12 +237,22 @@ def run_metadata_parsing(
         return pd.read_parquet(output_parquet)
 
     error_log = output_parquet.parent / "metadata_parse_errors.log"
-    df = parse_metadata_from_files(
-        image_root=image_root,
-        cell_type_csv=cell_type_csv,
-        pattern=pattern,
-        error_log_path=error_log,
-    )
+    if input_csv is not None:
+        df = parse_metadata_from_csv(
+            input_csv=input_csv,
+            pattern=pattern,
+            error_log_path=error_log,
+            require_existing=require_existing,
+        )
+    else:
+        if image_root is None:
+            raise ValueError("image_root is required when input_csv is not provided")
+        df = parse_metadata_from_files(
+            image_root=image_root,
+            cell_type_csv=cell_type_csv,
+            pattern=pattern,
+            error_log_path=error_log,
+        )
     csv_path = output_csv or output_parquet.with_suffix(".csv")
     save_table(df, output_parquet, csv_path)
     logger.info("Saved metadata: %d rows -> %s", len(df), output_parquet)

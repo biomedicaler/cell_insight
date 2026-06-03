@@ -1,6 +1,6 @@
 
 model:
-  name: "CellposeModel"
+  name: "cellpose"              # 必须修改成registry中的name
   pretrained_model: "/home/wsy_cellspace/data/cpsam"
   diam_mean: 30.0
   device: "cuda"

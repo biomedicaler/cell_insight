@@ -155,9 +155,20 @@ def run_mask_features(
     logger.info("Area thresholds: small=%.1f, large=%.1f", small_th, large_th)
 
     records: List[Dict[str, Any]] = []
-    for _, row in tqdm(valid.iterrows(), total=len(valid), desc="Mask features"):
+    mf_cfg = cfg.get("mask_features", {})
+    for _, row in tqdm(
+        valid.iterrows(),
+        total=len(valid),
+        desc="Mask features",
+        mininterval=mf_cfg.get("progress_mininterval", 30),
+        miniters=mf_cfg.get("progress_miniters", 100),
+    ):
         mp = Path(row["mask_path"])
-        rec: Dict[str, Any] = {"image_id": row["image_id"], "file_path": row["file_path"]}
+        rec: Dict[str, Any] = {
+            "image_id": row["image_id"],
+            "file_path": row["file_path"],
+            "mask_path": row["mask_path"],
+        }
         if not mp.exists():
             rec["feature_status"] = "missing_mask"
             records.append(rec)

@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from typing import Any, Dict, Union
 
 import cv2
+
+os.environ.setdefault("MPLCONFIGDIR", "/tmp/matplotlib")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -91,14 +94,17 @@ def create_montage(image_paths: list, output_path: Path, cols: int = 6) -> None:
     if not imgs:
         return
 
-    h, w = imgs[0].shape[:2]
+    h = max(im.shape[0] for im in imgs)
+    w = max(im.shape[1] for im in imgs)
     n = len(imgs)
     rows = int(np.ceil(n / cols))
     canvas = np.zeros((rows * h, cols * w, 3), dtype=np.uint8)
     for i, im in enumerate(imgs):
         r, c = divmod(i, cols)
         ih, iw = im.shape[:2]
-        canvas[r * h : r * h + ih, c * w : c * w + iw] = im
+        y0 = r * h + (h - ih) // 2
+        x0 = c * w + (w - iw) // 2
+        canvas[y0 : y0 + ih, x0 : x0 + iw] = im
     ensure_dir(output_path.parent)
     cv2.imwrite(str(output_path), canvas)
 
@@ -123,7 +129,13 @@ def run_visualization(
         ensure_dir(bucket_dir)
 
         overlay_paths = []
-        for _, row in tqdm(grp.iterrows(), total=len(grp), desc=f"Visualize {bucket_name}"):
+        for _, row in tqdm(
+            grp.iterrows(),
+            total=len(grp),
+            desc=f"Visualize {bucket_name}",
+            mininterval=vis_cfg.get("progress_mininterval", 30),
+            miniters=vis_cfg.get("progress_miniters", 20),
+        ):
             stem = Path(row["file_path"]).stem
             out_png = bucket_dir / f"{stem}_overlay.png"
             save_candidate_overlay(row, inference_df, out_png, cfg)

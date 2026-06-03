@@ -6,10 +6,10 @@
 导出过程固定使用 CPU（与最终 ONNX Runtime 推理设备无关）。
 
 示例:
-    python export_onnx/transfer_to_onnx.py \\
-        --model mae_unet \\
-        --checkpoint /path/to/checkpoint.pth \\
-        --output_dir ./export_onnx/output
+    python export_onnx/transfer_to_onnx.py \
+        --model unet \
+        --checkpoint /home/wsy_cellspace/data/checkpoint/unet_semseg/0601/best_model.pth \
+        --output_dir /home/wsy_cellspace/data/export_onnx/unet_for_semseg
 
     # 指定 --config 时可省略 --model（从 config 路径自动推断）
     python export_onnx/transfer_to_onnx.py \\
@@ -95,7 +95,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--dynamic_batch",
         action="store_true",
-        help="启用 dynamic_axes：batch(0) + height(2) + width(3)，适配 UNet 等任意分辨率输入",
+        help=(
+            "兼容旧参数：当前默认已启用 dynamic_axes，"
+            "batch(0) + height(2) + width(3) 均为动态维度"
+        ),
+    )
+    parser.add_argument(
+        "--static_input",
+        action="store_true",
+        help="关闭 dynamic_axes，导出固定 batch/height/width 的 ONNX 输入",
     )
     return parser.parse_args()
 
@@ -385,7 +393,7 @@ def export_onnx(
     height: int,
     width: int,
     opset: int,
-    dynamic_batch: bool,
+    dynamic_input: bool,
 ) -> None:
     try:
         import onnx  # noqa: F401
@@ -408,7 +416,7 @@ def export_onnx(
         ) from exc
 
     output_names = _resolve_output_names(sample_output)
-    dynamic_axes = _build_dynamic_axes(output_names, sample_output, dynamic_batch)
+    dynamic_axes = _build_dynamic_axes(output_names, sample_output, dynamic_input)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -424,6 +432,10 @@ def export_onnx(
         dynamic_axes=dynamic_axes,
     )
     print(f"✅ ONNX 已导出: {output_path}")
+    if dynamic_axes:
+        print("ℹ️  ONNX 输入动态维度: input[0]=batch, input[2]=height, input[3]=width")
+    else:
+        print("ℹ️  ONNX 输入为固定形状")
 
 
 def main() -> None:
@@ -472,7 +484,7 @@ def main() -> None:
         height=height,
         width=width,
         opset=args.opset,
-        dynamic_batch=args.dynamic_batch,
+        dynamic_input=not args.static_input,
     )
 
     print(

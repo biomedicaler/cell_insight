@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 def compute_image_quality_single(img: np.ndarray, cfg: Dict[str, Any]) -> Dict[str, float]:
     """Compute image quality metrics for one grayscale image."""
     iq_cfg = cfg.get("image_quality", {})
+    raw = img
     arr = img.astype(np.float32)
     if arr.ndim > 2:
         arr = arr[..., 0]
@@ -33,14 +34,16 @@ def compute_image_quality_single(img: np.ndarray, cfg: Dict[str, Any]) -> Dict[s
     lap = cv2.Laplacian(arr64, cv2.CV_64F)
     blur_score = float(lap.var())
 
-    max_val = float(arr.max()) if arr.max() > 0 else 1.0
+    if np.issubdtype(raw.dtype, np.integer):
+        sensor_max = float(np.iinfo(raw.dtype).max)
+    else:
+        sensor_max = float(arr.max()) if arr.max() > 0 else 1.0
+    max_val = sensor_max if sensor_max > 0 else 1.0
     sat_thresh = iq_cfg.get("saturation_threshold", 0.98)
     saturation_ratio = float((arr >= max_val * sat_thresh).sum() / max(total, 1))
 
-    lo_p = iq_cfg.get("low_intensity_percentile", 5)
-    hi_p = iq_cfg.get("high_intensity_percentile", 95)
-    lo_val = np.percentile(arr, lo_p)
-    hi_val = np.percentile(arr, hi_p)
+    lo_val = max_val * iq_cfg.get("low_intensity_fraction", 0.02)
+    hi_val = max_val * iq_cfg.get("high_intensity_fraction", 0.98)
     low_intensity_ratio = float((arr <= lo_val).sum() / max(total, 1))
     high_intensity_ratio = float((arr >= hi_val).sum() / max(total, 1))
 
@@ -74,7 +77,14 @@ def run_image_quality_features(
         return pd.read_parquet(output_parquet)
 
     records: List[Dict[str, Any]] = []
-    for _, row in tqdm(metadata_df.iterrows(), total=len(metadata_df), desc="Image quality"):
+    iq_cfg = cfg.get("image_quality", {})
+    for _, row in tqdm(
+        metadata_df.iterrows(),
+        total=len(metadata_df),
+        desc="Image quality",
+        mininterval=iq_cfg.get("progress_mininterval", 30),
+        miniters=iq_cfg.get("progress_miniters", 100),
+    ):
         fp = Path(row["file_path"])
         rec: Dict[str, Any] = {"image_id": row["image_id"], "file_path": str(fp)}
         try:

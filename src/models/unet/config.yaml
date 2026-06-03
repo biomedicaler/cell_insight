@@ -1,9 +1,9 @@
 
 model:
-  name: "UnetModel"
+  name: "unet"
   # architecture: unet              # 默认；经典 UNet，pretrained_model 不在 __init__ 自动加载
   architecture: unet_cnnnet     
-  n_channels: 1        
+  n_channels: 3        
   n_classes: 1         
   bilinear: true
   device: "cuda"
@@ -13,19 +13,19 @@ data:
   type: "csv"                        # CSVDataManager -> create_dataloader -> CSVDataset
 
 csv:
-  csv_path: "/home/wsy_cellspace/data/gt.csv"       
+  # csv_path: "/home/wsy_cellspace/data/gt.csv"       
 
   # csv_path: "/home/wsy_cellspace/data/all_phase_cell_type1.csv" # for test task
   # csv_path: "/home/wsy_cellspace/data/aux_dataset_nuc.csv"    # for nuc task
 
-  # csv_path: "/home/wsy_cellspace/data/semseg_high_quality.csv"     # for semseg task
+  csv_path: "/home/wsy_cellspace/data/semseg_low_quality.csv"     # for semseg task
 
   # 双 CSV 混合（可选；create_dataloader 中 ConcatDataset + WeightedRandomSampler）
   secondary_csv: null
   mix_ratio: 1.0
 
   image_key: "image_path"            # CSV 中图像路径列
-  target_key: "image_path"           # 掩码/流场训练时请改为 mask_path 或 flow 对应列
+  target_key: "mask_path"           # 掩码/流场训练时请改为 mask_path 或 flow 对应列
   weight_key: "sample_weight"        # 可选；无此列则权重全 1；配合 SubsamplingEpochSampler 与 cell_type
 
   data_root: ""                      # 空：CSV 内为绝对路径；否则路径相对 data_root
@@ -93,7 +93,7 @@ training:
   epochs: 200
   batch_size: 64
   accumulation_steps: 1
-  epoch_samples: 6400                  # 每epoch采样总基数N，每个cell_type采样 N×sample_weight 个样本
+  epoch_samples: 10000                  # 每epoch采样总基数N，每个cell_type采样 N×sample_weight 个样本
                                        # 若cell_type样本不足则有放回重复采样，配合数据增强保证多样性
                                        # 设为null则回退到旧逻辑（sample_weight×该cell_type样本数）
   
@@ -151,7 +151,7 @@ seed: null
 # 检查点配置
 checkpoint:
   enabled: true
-  save_dir: "/home/wsy_cellspace/data/checkpoint/unet_semseg/0521" 
+  save_dir: "/home/wsy_cellspace/data/checkpoint/unet_semseg/0601" 
   save_frequency: 10  
   save_best: true  
   max_checkpoints: 20
@@ -162,7 +162,7 @@ checkpoint:
 
   # 检查点加载配置（用于恢复训练或微调）
   load_checkpoint:
-    enabled: true              # 是否启用检查点加载
+    enabled: false              # 是否启用检查点加载
     path: "/home/wsy_cellspace/data/checkpoint/unet_first_stage/0515/best_model.pth"                    # fine-tune
     # path: "/home/wsy_cellspace/data/checkpoint/unet_second_stage/0415/checkpoint_epoch_0100.pth"                   # unet pre-trianed
     load_weight: true            # 是否加载模型权重（与优化器/调度器无关）
@@ -173,7 +173,7 @@ checkpoint:
 
 # Pipeline配置
 pipeline:
-  type: "w_unet"                      # unet or w_unet
+  type: "unet"                      # unet or w_unet
   config:
     diameter: 30.0
     flow_threshold: 0.4
@@ -186,9 +186,9 @@ pipeline:
 
 # 可视化配置（可选）
 visualization:
-  enabled: false
+  enabled: true
   type: "wandb"
-  log_frequency: 2
+  log_frequency: 8
   log_images: true
   log_metrics: true
   max_images: 8                      
@@ -198,18 +198,18 @@ visualization:
 
 # WandB配置
 wandb:
-  enabled: false                      
+  enabled: true                      
   project: "unet_semseg"
-  name: "0521"
+  name: "0601"
   entity: "crxc"
   tags: ["unet"]
 
 inference:
   output_dir: "/home/wsy_cellspace/data/results/gt/unet_for_nuc"
   datasets:
-    train: true
-    val: true
-    test: true
+    train: false
+    val: false
+    test: false
   # 级联ensemble配置：数据先经过model1，model1的输出再经过cellpose
   ensemble:
     enabled: false

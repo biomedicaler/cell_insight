@@ -119,8 +119,19 @@ def compute_time_stages(
     df: pd.DataFrame,
     time_col: str = "time_index",
     quantiles: Sequence[float] = (0.33, 0.67),
+    group_cols: Optional[Sequence[str]] = None,
 ) -> pd.Series:
-    """Assign early/middle/late based on global time_index quantiles."""
+    """Assign early/middle/late based on global or per-series time quantiles."""
+    if group_cols:
+        out = pd.Series(["unknown"] * len(df), index=df.index, dtype=object)
+        valid_group_cols = [c for c in group_cols if c in df.columns]
+        if valid_group_cols:
+            for _, grp in df.groupby(valid_group_cols, dropna=False):
+                out.loc[grp.index] = compute_time_stages(
+                    grp, time_col=time_col, quantiles=quantiles, group_cols=None
+                )
+            return out
+
     times = df[time_col].dropna()
     if times.empty:
         return pd.Series(["unknown"] * len(df), index=df.index)

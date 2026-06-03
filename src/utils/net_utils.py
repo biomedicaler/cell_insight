@@ -1,13 +1,8 @@
-import logging
 from typing import Callable, Dict, Optional
 
 import numpy as np
 import torch
-from tqdm import trange
-from src.utils import transforms, utils
-
-core_logger = logging.getLogger(__name__)
-tqdm_out = utils.TqdmToLogger(core_logger, level=logging.INFO)
+from src.utils import transforms
 
 
 def _to_device(x, device, dtype=torch.float32):
@@ -279,61 +274,16 @@ def run_net_tiled(
     tile_info = tile_data["tile_info"]
     image_info = tile_data["image_info"]
 
-    # 2. 运行网络推理
-    Lz = image_info["original_shape"][0]
-    ntiles = image_info["ntiles_per_image"]
-    nchan = image_info["original_shape"][3]
-    ly, lx = bsize, bsize
-
-    # 运行推理
-    niter = int(np.ceil(Lz))
-    ziterator = (
-        trange(niter, file=tqdm_out, mininterval=30)
-        if niter > 10
-        else range(niter)
-    )
-
+    # 2. Run all image tiles as one stream so batches can span image boundaries.
     ya = None
-
-    for k in ziterator:
-        inds = np.arange(k, min(Lz, k + 1))
-        IMGa = np.zeros((ntiles * len(inds), nchan, ly, lx), "float32")
-
-        for i, b in enumerate(inds):
-            start_idx = b * ntiles
-            end_idx = (b + 1) * ntiles
-            IMGa[i * ntiles : (i + 1) * ntiles] = tiles[start_idx:end_idx]
-
-        # 运行网络
-        for j in range(0, IMGa.shape[0], batch_size):
-            bslc = slice(j, min(j + batch_size, IMGa.shape[0]))
-            ya0 = _forward(net, IMGa[bslc])      # [B,C,H,W}
-            if ya is None:
-                nout = ya0.shape[1]
-                ya = np.zeros((tiles.shape[0], nout, ly, lx), "float32")
-
-            for i, b in enumerate(inds):
-                tile_start = i * ntiles
-                tile_end = (i + 1) * ntiles
-
-                # 计算当前批次与当前图像切片的交集
-                batch_start = j
-                batch_end = min(j + batch_size, IMGa.shape[0])
-
-                # 计算交集范围
-                intersect_start = max(batch_start, tile_start)
-                intersect_end = min(batch_end, tile_end)
-
-                if intersect_start < intersect_end:
-                    # 计算在ya0中的对应位置
-                    ya0_start = intersect_start - batch_start
-                    ya0_end = intersect_end - batch_start
-
-                    # 计算在ya中的对应位置
-                    ya_start = b * ntiles + (intersect_start - tile_start)
-                    ya_end = b * ntiles + (intersect_end - tile_start)
-
-                    ya[ya_start:ya_end] = ya0[ya0_start:ya0_end]
+    iterator = range(0, tiles.shape[0], batch_size)
+    for j in iterator:
+        bslc = slice(j, min(j + batch_size, tiles.shape[0]))
+        ya0 = _forward(net, tiles[bslc])
+        if ya is None:
+            nout = ya0.shape[1]
+            ya = np.zeros((tiles.shape[0], nout, bsize, bsize), "float32")
+        ya[bslc] = ya0
 
     # 3. 合并结果
     yf = merge_tile_results(ya, tile_info, image_info, augment)

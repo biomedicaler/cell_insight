@@ -34,8 +34,9 @@ def _default_config() -> Dict[str, Any]:
             "splits_dir": "splits",
         },
         "metadata": {
-            "filename_pattern": r"^(?P<well_row>[A-H])(?P<well_col>\d{1,2})_(?P<fov_id>\d+)_(?P<modality>[^_]+)_T(?P<time_index>\d+)\.(?P<ext>tif|tiff|png)$",
+            "filename_pattern": r"^(?P<well_row>[A-H])(?P<well_col>\d{1,2})[-_]+(?P<fov_id>\d+)[-_]+(?P<modality>[^-_]+)[-_]+T(?P<time_index>\d+)\.(?P<ext>tif|tiff|png)$",
             "time_stage_quantiles": [0.33, 0.67],
+            "require_existing_files": True,
         },
         "inference": {
             "enabled": True,
@@ -44,24 +45,54 @@ def _default_config() -> Dict[str, Any]:
             "checkpoint_path": None,
             "save_format": "tif",
             "skip_existing": True,
+            "materialize_legacy_base_masks": True,
+            "image_batch_size": 4,
+            "tile_batch_size": 8,
+            "read_workers": 4,
+            "read_prefetch": 16,
+            "save_workers": 2,
+            "save_queue_size": 32,
+            "progress_mininterval": 30,
+            "progress_miniters": 20,
+            "normalization": {
+                "low_percentile": 1,
+                "high_percentile": 99,
+                "clip": True,
+                "eps": 1e-6,
+            },
         },
         "mask_features": {
             "small_instance_percentile": 5,
             "large_instance_percentile": 95,
             "small_instance_area_threshold": None,
             "large_instance_area_threshold": None,
+            "progress_mininterval": 30,
+            "progress_miniters": 100,
         },
         "image_quality": {
             "saturation_threshold": 0.98,
-            "low_intensity_percentile": 5,
-            "high_intensity_percentile": 95,
+            "low_intensity_fraction": 0.02,
+            "high_intensity_fraction": 0.98,
+            "progress_mininterval": 30,
+            "progress_miniters": 100,
         },
-        "failure_weights": {
-            "morphology_failure_score": 0.30,
-            "image_quality_failure_score": 0.25,
-            "temporal_failure_score": 0.25,
-            "stability_failure_score": 0.10,
+        "heuristic_failure_weights": {
+            "morphology_failure_score": 0.25,
+            "image_mask_inconsistency_score": 0.20,
+            "image_quality_failure_score": 0.15,
+            "temporal_failure_score": 0.15,
+            "stability_failure_score": 0.20,
             "model_disagreement_score": 0.05,
+        },
+        "representativeness": {
+            "feature_weights": {
+                "cell_type_frequency": 0.35,
+                "foreground_ratio_centrality": 0.15,
+                "instance_count_centrality": 0.20,
+                "mean_instance_area_centrality": 0.10,
+                "contrast_centrality": 0.10,
+                "blur_centrality": 0.10,
+            },
         },
         "morphology": {
             "zscore_clip": 3.0,
@@ -93,6 +124,30 @@ def _default_config() -> Dict[str, Any]:
         },
         "stability": {
             "enabled": False,
+            "cache_version": "stability_v1",
+            "compute_workers": 4,
+            "compute_prefetch": 32,
+            "progress_mininterval": 30,
+            "progress_miniters": 20,
+            "boundary_tolerance_px": 3,
+            "instance_match_iou_threshold": 0.10,
+            "topology_overlap_threshold": 0.10,
+            "minimum_instance_count_denominator": 1.0,
+            "metric_weights": {
+                "foreground_instability": 0.25,
+                "boundary_instability": 0.20,
+                "instance_instability": 0.45,
+                "statistics_instability": 0.10,
+            },
+            "statistics_weights": {
+                "instance_count_change": 0.40,
+                "foreground_ratio_change": 0.30,
+                "mean_instance_area_change": 0.30,
+            },
+            "aggregate_weights": {
+                "p90": 0.60,
+                "mean": 0.40,
+            },
             "tta_transforms": [
                 "brightness_up",
                 "brightness_down",
@@ -100,7 +155,26 @@ def _default_config() -> Dict[str, Any]:
                 "contrast_down",
                 "light_blur",
                 "horizontal_flip",
+                "resize_down",
+                "resize_up",
             ],
+        },
+        "image_mask_consistency": {
+            "separation_std_scale": 0.75,
+            "eps": 1e-6,
+        },
+        "unlabelable_risk": {
+            "empty_foreground_threshold": 0.002,
+            "full_foreground_threshold": 0.85,
+            "feature_weights": {
+                "image_quality_failure_score": 0.65,
+                "empty_mask_score": 0.15,
+                "full_mask_score": 0.15,
+                "edge_well_score": 0.05,
+            },
+        },
+        "annotation_priority_penalties": {
+            "unlabelable_risk_score": 0.30,
         },
         "bucketing": {
             "high_score_quantile": 0.75,
@@ -112,10 +186,17 @@ def _default_config() -> Dict[str, Any]:
             "num_per_bucket": 30,
             "temporal_gap": 3,
             "diversity_keys": ["cell_type", "modality", "time_stage", "well_id"],
+            "exclude_buckets": ["low_value_unlabelable_risk"],
+            "redundancy_feature_cols": [
+                "foreground_ratio", "instance_count", "mean_instance_area",
+                "contrast_score", "blur_score",
+            ],
+            "min_feature_distance": 0.15,
         },
         "splits": {
             "eval_size": 100,
             "train_size": 300,
+            "eval_representative_fraction": 0.70,
             "temporal_gap": 3,
         },
         "visualization": {
@@ -123,6 +204,8 @@ def _default_config() -> Dict[str, Any]:
             "montage_rows": 5,
             "overlay_alpha": 0.45,
             "mask_color": [0, 255, 0],
+            "progress_mininterval": 30,
+            "progress_miniters": 20,
         },
     }
 

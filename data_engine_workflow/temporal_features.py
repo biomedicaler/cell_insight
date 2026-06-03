@@ -8,7 +8,7 @@ from typing import Any, Dict, List
 import numpy as np
 import pandas as pd
 
-from .utils import normalize_to_unit, temporal_series_key, zscore_to_failure_score
+from .utils import weighted_score_with_nan, zscore_to_failure_score
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +50,7 @@ def compute_temporal_failure_score(
 
     df = features_df.copy()
     component_scores: Dict[str, np.ndarray] = {}
+    component_weights: Dict[str, float] = {}
 
     for metric in metrics:
         if metric not in df.columns:
@@ -57,18 +58,13 @@ def compute_temporal_failure_score(
         dev = compute_temporal_deviation(df, metric, window=window)
         col = f"temporal_{metric}_deviation"
         df[col] = dev
-        w = weights.get(metric, 1.0 / max(len(metrics), 1))
         score = zscore_to_failure_score(dev.values, higher_is_worse=True)
-        component_scores[metric] = score * w
+        component_scores[metric] = score
+        component_weights[metric] = float(weights.get(metric, 1.0))
 
     if component_scores:
-        total_w = sum(weights.get(m, 1.0 / len(metrics)) for m in component_scores)
-        combined = np.zeros(len(df))
-        for metric, partial in component_scores.items():
-            w = weights.get(metric, 1.0 / len(metrics)) / total_w
-            valid = np.isfinite(partial)
-            combined[valid] += partial[valid] * w
-        df["temporal_failure_score"] = np.clip(combined, 0, 1)
+        combined = weighted_score_with_nan(component_scores, component_weights)
+        df["temporal_failure_score"] = np.nan_to_num(np.clip(combined, 0, 1), nan=0.0)
     else:
         df["temporal_failure_score"] = 0.0
 

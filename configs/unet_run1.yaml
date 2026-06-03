@@ -2,7 +2,7 @@
 # 仅覆盖：model、training.optimizer、checkpoint、wandb
 
 model:
-  name: "UnetModel"           # 默认；经典 UNet，pretrained_model 不在 __init__ 自动加载
+  name: "unet"           # 默认；经典 UNet，pretrained_model 不在 __init__ 自动加载
   architecture: unet_cnnnet     
   n_channels: 3        
   n_classes: 1         
