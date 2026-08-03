@@ -251,9 +251,9 @@ def main() -> None:
 if __name__ == "__main__":
     main()
     """
-    python scripts/run_data_engine.py \
-    --input-csv /home/wsy_cellspace/data/all_phase_cell_type1.csv \
-    --output-root /mnt/disk1/cell_space/data_sample_select/data_engine_v1 \
-    --steps eval_selection selection visualization \
-    --force
+   nohup python scripts/run_data_engine.py \
+  --input-csv /home/wsy_cellspace/data/all_phase_cell_type1.csv \
+  --output-root /mnt/disk1/cell_space/data_sample_select/data_engine_v1 \
+  --steps stability scoring eval_selection bucketing selection visualization \
+  --force
     """

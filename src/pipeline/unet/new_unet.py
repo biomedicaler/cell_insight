@@ -609,36 +609,39 @@ class UnetPipeline(BasePipeline):
     def inference_dataset(self, dataset_name: str, data_loader, output_dir):
         self.model.eval()
         self.logger.info(f"开始推理 {dataset_name} 数据集...")
-        original_target_size = None
         dataset = data_loader.dataset
+        target_size_states = []
         if isinstance(dataset, torch.utils.data.ConcatDataset):
             for ds in dataset.datasets:
                 if hasattr(ds, '_target_size'):
-                    if original_target_size is None:
-                        original_target_size = ds._target_size
+                    target_size_states.append((ds, ds._target_size))
                     ds._target_size = None
         elif hasattr(dataset, '_target_size'):
-            original_target_size = dataset._target_size
+            target_size_states.append((dataset, dataset._target_size))
             dataset._target_size = None
 
         pad_width = 128
 
-        with torch.no_grad():
-            for batch_idx, batch in enumerate(data_loader):
-                processed_data = self.prepare_data(batch)
-                inputs = processed_data["input"].to(self.device)
+        try:
+            with torch.no_grad():
+                for batch_idx, batch in enumerate(data_loader):
+                    processed_data = self.prepare_data(batch)
+                    inputs = processed_data["input"].to(self.device)
 
-                inputs_padded = torch.nn.functional.pad(
-                    inputs,
-                    pad=(pad_width, pad_width, pad_width, pad_width),
-                    mode="reflect",
-                )
+                    inputs_padded = torch.nn.functional.pad(
+                        inputs,
+                        pad=(pad_width, pad_width, pad_width, pad_width),
+                        mode="reflect",
+                    )
 
-                outputs = self.model(inputs_padded)
-                outputs = outputs[:, :, pad_width:-pad_width, pad_width:-pad_width]
-                predictions = outputs.permute(0, 2, 3, 1).cpu().numpy()
+                    outputs = self.model(inputs_padded)
+                    outputs = outputs[:, :, pad_width:-pad_width, pad_width:-pad_width]
+                    predictions = outputs.permute(0, 2, 3, 1).cpu().numpy()
 
-                self.save_inference_results(batch, predictions, output_dir, batch_idx)
+                    self.save_inference_results(batch, predictions, output_dir, batch_idx)
+        finally:
+            for ds, original_target_size in target_size_states:
+                ds._target_size = original_target_size
 
         self.logger.info(f"{dataset_name} 数据集推理完成")
 

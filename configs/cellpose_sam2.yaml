@@ -1,7 +1,7 @@
 
 model:
-  name: "CellposeModel"
-  pretrained_model: "/home/wsy_cellspace/data/cpsam"
+  name: "cellpose"
+  pretrained_model: null
   diam_mean: 30.0
   device: "cuda"
   use_bfloat16: false
@@ -9,6 +9,11 @@ model:
   bsize: 256
   hiera_config_file: "configs/sam2.1/sam2.1_hiera_b+.yaml"
   hiera_checkpoint: "/home/wsy_cellspace/data/sam2.1_hiera_base_plus.pt"
+  # Hiera-SAM FPN ablation:
+  # step00 = plain FPN + progressive flow/cellprob decoders
+  # step01 = FreqSE FPN (A2) + progressive flow/cellprob decoders
+  # step02 = FreqFusion-style FPN: ALPF all levels, zero-init scaled AHPF only on fuse54
+  hiera_ablation_step: "step02"
 
 data:
   type: "csv"
@@ -39,12 +44,18 @@ preprocessing:
 transform:
   target_size: [256, 256]
   enable_augmentation: true
-  scale_range: 1.0
+  scale:
+    mode: log
+    min: 0.25
+    max: 4.0
   rescale: null
   do_flip: true
   rotate: true
   invert: true
   skip_file_check: true
+
+  input_channel_selection:
+    mode: random                  # >3 通道训练时随机选 3 个；验证/测试固定前三个
 
   rgb_input_channel_aug:
     enabled: true
@@ -82,7 +93,7 @@ cache:
 # 训练参数
 training:
   epochs: 1500
-  batch_size: 64
+  batch_size: 32
   accumulation_steps: 1
   epoch_samples: 6400                  # 每epoch采样总基数N，每个cell_type采样 N×sample_weight 个样本
                                        # 若cell_type样本不足则有放回重复采样，配合数据增强保证多样性
@@ -118,12 +129,10 @@ training:
 
 lr_scheduler:
   enabled: true  
-  type: "diff_warmup_cosine"  
+  type: "cellpose"
   config:
-    warmup_epochs: 10   
+    warmup_epochs: 10
     max_epochs: 1500
-    min_lr_ratio: 0.01
-    warmup_start_factor: 0.0
 
 # 验证配置
 validation:
@@ -144,7 +153,7 @@ seed: null
 # 检查点配置
 checkpoint:
   enabled: true
-  save_dir: "/home/wsy_cellspace/data/checkpoint/cellpose_hiera/0522-dual-div" 
+  save_dir: "/home/wsy_cellspace/data/checkpoint/cellpose_hiera/0629_Freq_FPN_step02"
   save_frequency: 50  
   save_best: true  
   max_checkpoints: 20
@@ -186,7 +195,7 @@ metrics:
 
 # 可视化配置（可选，需同时启用 wandb.enabled）
 visualization:
-  enabled: false
+  enabled: true
   type: "wandb"
   log_frequency: 20                   # 每隔 N 个 epoch 可视化一次（w_cellpose pipeline 使用）
   log_images: true
@@ -198,13 +207,14 @@ visualization:
 
 # WandB配置（当启用可视化时使用）
 wandb:
-  enabled: false                      # 是否启用WandB日志记录（独立于可视化）
+  enabled: true                      # 是否启用WandB日志记录（独立于可视化）
   project: "cellpose_hiera"
-  name: "0522"
+  name: "0608-Freq-without-lap"
   entity: "crxc"
   tags: ["hiera"]
 
 inference:
+  run_after_train: false
   output_dir: "/home/wsy_cellspace/data/results/gt/cellpose"
   save_results: false          # 是否将推理 mask 保存到硬盘（false 则仅计算 metrics，不写 cv2.imwrite）
   datasets:

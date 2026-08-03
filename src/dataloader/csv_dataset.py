@@ -17,7 +17,6 @@ from ..utils.transforms import (
     normalize_img,
     random_pixel_degradation,
     channel_shuffle_color_augment,
-    apply_rgb_input_channel_aug,
 )
 
 logger = logging.getLogger(__name__)
@@ -219,6 +218,12 @@ class CSVDataset(Dataset):
             self._mask_paths = self.df['mask_path'].values
         else:
             self._mask_paths = None
+        if 'cellprob_mask_path' in self.df.columns:
+            self._semantic_mask_paths = self.df['cellprob_mask_path'].values
+        else:
+            self._semantic_mask_paths = None
+        self._ratio_values = self.df['ratio'].values if 'ratio' in self.df.columns else None
+        self._coverage_values = self.df['coverage'].values if 'coverage' in self.df.columns else None
         self._metadata_cols = [col for col in self._metadata_keys if col in self.df.columns]
         self._skip_file_check = self.transform_config.get("skip_file_check", True)
         
@@ -270,14 +275,25 @@ class CSVDataset(Dataset):
         return full_path, full_path_str
 
     def _load_image(self, rel_path: Union[str, Path, float]) -> Tuple[np.ndarray, int]:
-        """返回 (图像, 转为 RGB 前的源通道数)，供训练时 ``rgb_input_channel_aug`` 使用。"""
+        """返回 (图像, 转为 3 通道前的源通道数)。"""
         full_path, full_path_str = self._resolve_path(rel_path)
         if self._enable_cache and self._image_cache is not None:
             cached = self._image_cache.get(full_path_str)
             if cached is not None:
                 if isinstance(cached, tuple):
-                    return cached[0], int(cached[1])
-                return cached, -1
+                    raw_image, src_num_channels = cached[0], int(cached[1])
+                else:
+                    raw_image, src_num_channels = cached, -1
+                image = self._normalize_image_channels(raw_image)
+                if image.dtype != np.float32:
+                    image = image.astype(np.float32, copy=False)
+                image = normalize_img(
+                    image,
+                    normalize=self._normalize,
+                    invert=self._invert_preprocessing,
+                    axis=-1,
+                )
+                return image, src_num_channels
         
         suffix = full_path.suffix.lower()
         if suffix in [".tif", ".tiff"]:
@@ -296,6 +312,10 @@ class CSVDataset(Dataset):
             src_num_channels = 1
         else:
             src_num_channels = int(image.shape[2])
+
+        if self._enable_cache and self._image_cache is not None:
+            self._image_cache.put(full_path_str, (image, src_num_channels))
+
         image = self._normalize_image_channels(image)
 
         if image.dtype != np.float32:
@@ -307,13 +327,10 @@ class CSVDataset(Dataset):
             axis=-1,
         )
         
-        if self._enable_cache and self._image_cache is not None:
-            self._image_cache.put(full_path_str, (image, src_num_channels))
-        
         return image, src_num_channels
     
     def _normalize_image_channels(self, image: np.ndarray) -> np.ndarray:
-        """确定性转为 H×W×3 RGB；随机增强见 ``apply_rgb_input_channel_aug``。"""
+        """按训练/推理策略将源图像构造成 H×W×3。"""
         if len(image.shape) == 2:
             image = image[..., np.newaxis]
         if len(image.shape) != 3:
@@ -321,19 +338,55 @@ class CSVDataset(Dataset):
 
         num_channels = image.shape[2]
         if num_channels == 1:
-            image = np.repeat(image, 3, axis=2)
+            phase = image[:, :, 0]
+            zero = np.zeros_like(phase)
+            if self.is_training:
+                mode = int(np.random.randint(3))
+                if mode == 0:
+                    image = np.stack([phase, zero, zero], axis=2)
+                elif mode == 1:
+                    image = np.stack([phase, phase, zero], axis=2)
+                else:
+                    image = np.stack([phase, phase, phase], axis=2)
+            else:
+                image = np.stack([phase, zero, zero], axis=2)
         elif num_channels == 2:
             c0, c1 = image[:, :, 0], image[:, :, 1]
-            if np.issubdtype(image.dtype, np.integer):
-                third = ((c0.astype(np.int32) + c1.astype(np.int32)) // 2).astype(
-                    image.dtype
-                )
+            zero = np.zeros_like(c0)
+            if self.is_training:
+                mode = int(np.random.randint(4))
+                if mode == 0:
+                    third = self._channel_average(c0, c1, image.dtype)
+                elif mode == 1:
+                    third = zero
+                elif mode == 2:
+                    third = c0
+                else:
+                    third = c1
             else:
-                third = (c0 + c1) * 0.5
+                third = zero
             image = np.stack([c0, c1, third], axis=2)
         else:
-            image = image[:, :, :3]
+            if self.is_training:
+                channel_idx = np.sort(
+                    np.random.choice(num_channels, size=3, replace=False)
+                )
+                image = image[:, :, channel_idx]
+            else:
+                image = image[:, :, :3]
         return image
+
+    @staticmethod
+    def _channel_average(
+            c0: np.ndarray,
+            c1: np.ndarray,
+            dtype: np.dtype,
+    ) -> np.ndarray:
+        if np.issubdtype(dtype, np.integer):
+            return ((c0.astype(np.int64) + c1.astype(np.int64)) // 2).astype(
+                dtype
+            )
+        return (c0 + c1) * 0.5
 
     def _load_target(self, rel_path: Union[str, Path, float]) -> np.ndarray:
         full_path, full_path_str = self._resolve_path(rel_path)
@@ -371,41 +424,62 @@ class CSVDataset(Dataset):
             logger.error(f"标签加载失败: {full_path}, 错误: {e}")
             raise
 
+    def _load_mask_file(self, rel_path: Union[str, Path, float]) -> np.ndarray:
+        full_path, full_path_str = self._resolve_path(rel_path)
+
+        if self._enable_cache and self._target_cache is not None:
+            cached = self._target_cache.get(full_path_str)
+            if cached is not None:
+                return cached
+
+        suffix = full_path.suffix.lower()
+        try:
+            if suffix in [".tif", ".tiff"]:
+                mask = tifffile.imread(full_path_str)
+            else:
+                mask = cv2.imread(full_path_str, cv2.IMREAD_UNCHANGED)
+                if mask is None:
+                    raise IOError(f"cv2.imread 无法加载mask: {full_path}")
+            if len(mask.shape) == 3:
+                mask = mask[:, :, 0]
+            result = mask.astype(np.float32, copy=False)
+
+            if self._enable_cache and self._target_cache is not None:
+                self._target_cache.put(full_path_str, result)
+
+            return result
+        except Exception as e:
+            logger.error(f"mask加载失败: {full_path}, 错误: {e}")
+            raise
+
     def _apply_transforms(
             self,
             image: np.ndarray,
             label: np.ndarray,
             image_src_c: int = 3,
-    ) -> Tuple[np.ndarray, np.ndarray]:
+            semantic_mask: Optional[np.ndarray] = None,
+    ) -> Tuple[np.ndarray, np.ndarray, Optional[np.ndarray]]:
 
         if self._target_size is None:
-            return image, label
+            return image, label, semantic_mask
 
         if not self._enable_augmentation:
-            return image, label
+            return image, label, semantic_mask
 
-        if self.is_training:
-            ica = self.transform_config.get("rgb_input_channel_aug", {})
-            if ica.get("enabled", False):
-                image = apply_rgb_input_channel_aug(
-                    image,
-                    image_src_c,
-                    single_channel_zero_prob=float(
-                        ica.get("single_channel_zero_prob", 0.0)
-                    ),
-                    rgb_grayscale_prob=float(ica.get("rgb_grayscale_prob", 0.0)),
+        if not self.is_training:
+            image = self._center_crop_or_pad_hwc(image, self._target_size)
+            label = self._center_crop_or_pad_label(label, self._target_size)
+            if semantic_mask is not None:
+                semantic_mask = self._center_crop_or_pad_label(
+                    semantic_mask, self._target_size
                 )
-            scale_range = self.transform_config.get("scale_range", 1.0)
-            do_flip = self.transform_config.get("do_flip", True)
-            rotate = self.transform_config.get("rotate", True)
-            rescale = self.transform_config.get("rescale", None)
-            invert = self.transform_config.get("invert", False)
-        else:
-            scale_range = 0.0  
-            do_flip = False    
-            rotate = False
-            rescale = None
-            invert = False
+            return image, label, semantic_mask
+
+        scale_range = self.transform_config.get("scale_range", 1.0)
+        do_flip = self.transform_config.get("do_flip", True)
+        rotate = self.transform_config.get("rotate", True)
+        rescale = self.transform_config.get("rescale", None)
+        invert = self.transform_config.get("invert", False)
 
         if len(image.shape) == 3:
             image_transposed = np.transpose(image, (2, 0, 1))
@@ -417,6 +491,18 @@ class CSVDataset(Dataset):
         else:
             label_transposed = label
 
+        has_semantic_mask = semantic_mask is not None
+        if has_semantic_mask:
+            if semantic_mask.ndim == 3:
+                semantic_mask = semantic_mask[0]
+            semantic_transposed = semantic_mask[np.newaxis, :, :].astype(
+                np.float32, copy=False
+            )
+            transform_seed = int(np.random.randint(0, np.iinfo(np.uint32).max))
+        else:
+            semantic_transposed = None
+            transform_seed = None
+
         imgi, lbl, scale = random_rotate_and_resize(
             X=[image_transposed],
             Y=[label_transposed],
@@ -426,8 +512,24 @@ class CSVDataset(Dataset):
             rotate=rotate,
             rescale=rescale,
             random_per_image=True,
+            seed=transform_seed,
             invert=invert,
         )
+
+        semantic_lbl = None
+        if has_semantic_mask:
+            _, semantic_lbl, _ = random_rotate_and_resize(
+                X=[image_transposed],
+                Y=[semantic_transposed],
+                scale_range=scale_range,
+                xy=self._target_size,
+                do_flip=do_flip,
+                rotate=rotate,
+                rescale=rescale,
+                random_per_image=True,
+                seed=transform_seed,
+                invert=invert,
+            )
 
         if imgi[0].shape[0] == 3:
             image = np.transpose(imgi[0], (1, 2, 0))
@@ -435,6 +537,8 @@ class CSVDataset(Dataset):
             image = imgi[0][0]
 
         label = lbl[0]
+        if has_semantic_mask:
+            semantic_mask = semantic_lbl[0, 0]
 
         if self.is_training:
             ch_cfg = self.transform_config.get("channel_augment", {})
@@ -467,7 +571,47 @@ class CSVDataset(Dataset):
                     aniso_factor_range=tuple(degradation_config.get("aniso_factor_range", (2.0, 12.0))),
                 )
 
-        return image, label
+        return image, label, semantic_mask
+
+    @staticmethod
+    def _center_crop_or_pad_hwc(image: np.ndarray, target_size: Tuple[int, int]) -> np.ndarray:
+        target_h, target_w = int(target_size[0]), int(target_size[1])
+        h, w = image.shape[:2]
+        y0 = max((h - target_h) // 2, 0)
+        x0 = max((w - target_w) // 2, 0)
+        cropped = image[y0:y0 + min(h, target_h), x0:x0 + min(w, target_w), ...]
+
+        out = np.zeros((target_h, target_w) + image.shape[2:], dtype=image.dtype)
+        y_out = max((target_h - cropped.shape[0]) // 2, 0)
+        x_out = max((target_w - cropped.shape[1]) // 2, 0)
+        out[y_out:y_out + cropped.shape[0], x_out:x_out + cropped.shape[1], ...] = cropped
+        return out
+
+    @staticmethod
+    def _center_crop_or_pad_label(label: np.ndarray, target_size: Tuple[int, int]) -> np.ndarray:
+        target_h, target_w = int(target_size[0]), int(target_size[1])
+        if label.ndim == 2:
+            h, w = label.shape
+            y0 = max((h - target_h) // 2, 0)
+            x0 = max((w - target_w) // 2, 0)
+            cropped = label[y0:y0 + min(h, target_h), x0:x0 + min(w, target_w)]
+
+            out = np.zeros((target_h, target_w), dtype=label.dtype)
+            y_out = max((target_h - cropped.shape[0]) // 2, 0)
+            x_out = max((target_w - cropped.shape[1]) // 2, 0)
+            out[y_out:y_out + cropped.shape[0], x_out:x_out + cropped.shape[1]] = cropped
+            return out
+
+        h, w = label.shape[-2:]
+        y0 = max((h - target_h) // 2, 0)
+        x0 = max((w - target_w) // 2, 0)
+        cropped = label[..., y0:y0 + min(h, target_h), x0:x0 + min(w, target_w)]
+
+        out = np.zeros(label.shape[:-2] + (target_h, target_w), dtype=label.dtype)
+        y_out = max((target_h - cropped.shape[-2]) // 2, 0)
+        x_out = max((target_w - cropped.shape[-1]) // 2, 0)
+        out[..., y_out:y_out + cropped.shape[-2], x_out:x_out + cropped.shape[-1]] = cropped
+        return out
 
     def set_training_mode(self, is_training: bool):
         self.is_training = is_training
@@ -499,13 +643,32 @@ class CSVDataset(Dataset):
             if mask_rel_path is not None and not pd.isna(mask_rel_path):
                 mask_path = f"{data_root_str}/{mask_rel_path}" if self.data_root else str(mask_rel_path)
 
+        semantic_mask_path = ""
+        semantic_mask_rel_path = None
+        if self._semantic_mask_paths is not None:
+            semantic_mask_rel_path = self._semantic_mask_paths[actual_idx]
+            if semantic_mask_rel_path is not None and not pd.isna(semantic_mask_rel_path):
+                semantic_mask_path = (
+                    f"{data_root_str}/{semantic_mask_rel_path}"
+                    if self.data_root
+                    else str(semantic_mask_rel_path)
+                )
+
         flows_pred_path = label_path.replace('/flows/', '/flows_pred/', 1) if label_path and '/flows/' in label_path else ""
 
         image, image_src_c = self._load_image(image_rel_path)
 
         label = self._load_target(target_rel_path)
-        image, label = self._apply_transforms(
-            image, label, image_src_c=image_src_c
+        semantic_mask = None
+        if self._semantic_mask_paths is not None:
+            if semantic_mask_path:
+                semantic_mask = self._load_mask_file(semantic_mask_rel_path)
+            else:
+                reference_mask = label[0] if label.ndim == 3 else label
+                semantic_mask = np.zeros(reference_mask.shape[-2:], dtype=np.float32)
+
+        image, label, semantic_mask = self._apply_transforms(
+            image, label, image_src_c=image_src_c, semantic_mask=semantic_mask
         )
         
         if not image.flags['C_CONTIGUOUS']:
@@ -520,6 +683,16 @@ class CSVDataset(Dataset):
             if not label.flags['C_CONTIGUOUS']:
                 label = np.ascontiguousarray(label)
             label = torch.from_numpy(label)
+
+        semantic_mask_tensor = None
+        if semantic_mask is not None:
+            if semantic_mask.ndim == 3:
+                semantic_mask = semantic_mask[0]
+            if not semantic_mask.flags['C_CONTIGUOUS']:
+                semantic_mask = np.ascontiguousarray(semantic_mask)
+            semantic_mask_tensor = torch.from_numpy(
+                semantic_mask.astype(np.float32, copy=False)
+            ).unsqueeze(0)
         
         if self._cached_metadata:
             metadata = {key: self._cached_metadata[key][actual_idx] for key in self._cached_metadata}
@@ -537,7 +710,7 @@ class CSVDataset(Dataset):
         else:
             sample_weight = 1.0
 
-        return {
+        sample = {
             "image": image,
             "label": label,
             "image_path": image_path,
@@ -549,6 +722,24 @@ class CSVDataset(Dataset):
             "cell_type": cell_type,                                       # CSV 中 cell_type 列下的字符串，便于下游 image-level 分类等任务
             "metadata": metadata,
         }
+        if semantic_mask_tensor is not None:
+            sample["semantic_mask"] = semantic_mask_tensor
+            sample["semantic_mask_path"] = semantic_mask_path
+        if self._ratio_values is not None:
+            ratio_value = self._ratio_values[actual_idx]
+            sample["ratio"] = (
+                float(ratio_value)
+                if ratio_value is not None and not pd.isna(ratio_value)
+                else float("nan")
+            )
+        if self._coverage_values is not None:
+            coverage_value = self._coverage_values[actual_idx]
+            sample["coverage"] = (
+                float(coverage_value)
+                if coverage_value is not None and not pd.isna(coverage_value)
+                else float("nan")
+            )
+        return sample
 
     def get_weights(self) -> torch.Tensor:
         if self._sample_weights is not None:

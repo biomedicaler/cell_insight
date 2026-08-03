@@ -913,10 +913,10 @@ def apply_rgb_input_channel_aug(
     single_channel_zero_prob: float = 0.0,
     rgb_grayscale_prob: float = 0.0,
 ) -> np.ndarray:
-    """在几何缩放/旋转前对 H×W×3 做与「加载时通道策略」同分布的训练增强（需通过配置开启）。
+    """在几何缩放/旋转前对 HxWx3 做与「加载时通道策略」同分布的训练增强（需通过配置开启）。
 
     Args:
-        image: H×W×3，与 Dataset 中 ``normalize_img`` 之后一致，一般为 float32。
+        image: HxWx3, 与 Dataset 中 ``normalize_img`` 之后一致，一般为 float32。
         src_num_channels: 转为 RGB 前的源通道数（1=单通道 repeat，2/3/…=多通道）；
             若未知（如旧缓存无元数据）可传 -1，此时用通道间差分启发式粗判单通道/彩色。
         single_channel_zero_prob: 对源为单通道 repeat 的 RGB，三通道独立置零的伯努利概率（0=关闭）。

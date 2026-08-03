@@ -6,6 +6,7 @@ CSV数据管理器
 import torch
 import numpy as np
 import random
+import copy
 from pathlib import Path
 from typing import Dict, Any, Optional, Union, Iterator
 from torch.utils.data import DataLoader, ConcatDataset
@@ -147,6 +148,11 @@ class CSVDataManager(BaseDataManager):
 
         self._init_dataloaders()
 
+    def _no_transform_config(self) -> Dict[str, Any]:
+        transform_config = copy.deepcopy(self.transform_config)
+        transform_config["enable_augmentation"] = False
+        return transform_config
+
     def _init_dataloaders(self):
         try:
             logger.info(f"使用CSV数据文件: {self.csv_path}")
@@ -216,6 +222,7 @@ class CSVDataManager(BaseDataManager):
             test_dataloader_kwargs["is_training"] = False
             test_dataloader_kwargs["repeat"] = 1
             test_dataloader_kwargs["epoch_samples"] = None
+            test_dataloader_kwargs["transform_config"] = self._no_transform_config()
 
             raw_test_loader = create_dataloader(
                 primary_csv_path=self.csv_path,
@@ -293,16 +300,16 @@ class CSVDataManager(BaseDataManager):
 
     def set_inference_mode(self):
         self.set_training_mode(False)
-        self._rebuild_train_loader_for_inference()
+        self._rebuild_loaders_for_inference()
     
-    def _rebuild_train_loader_for_inference(self):
-        """推理时重建 train loader：全量遍历、无子采样、无增强、repeat=1"""
+    def _rebuild_loaders_for_inference(self):
+        """推理时重建 train/val/test loader：全量遍历、无子采样、无transform、repeat=1"""
         inference_kwargs = {
             "batch_size": self.batch_size,
             "num_workers": self.num_workers,
             "prefetch_factor": self.prefetch_factor,
             "persistent_workers": self.persistent_workers,
-            "transform_config": self.transform_config,
+            "transform_config": self._no_transform_config(),
             "image_key": self.image_key,
             "target_key": self.target_key,
             "data_root": self.data_root,
@@ -317,18 +324,30 @@ class CSVDataManager(BaseDataManager):
             "cache_maxsize": self.cache_maxsize,
             "cache_memory_mb": self.cache_memory_mb,
         }
-        raw_train_loader = create_dataloader(
+
+        raw_train_loader = self._create_inference_loader("train", inference_kwargs)
+        raw_val_loader = self._create_inference_loader("val", inference_kwargs)
+        raw_test_loader = self._create_inference_loader("test", inference_kwargs)
+
+        self.train_loader = SeededDataLoader(raw_train_loader)
+        self.val_loader = SeededDataLoader(raw_val_loader)
+        self.test_loader = SeededDataLoader(raw_test_loader)
+        logger.info(
+            "已为推理重建 train/val/test loader: "
+            f"train={len(raw_train_loader.dataset)}, "
+            f"val={len(raw_val_loader.dataset)}, "
+            f"test={len(raw_test_loader.dataset)} 样本, "
+            "is_training=False, repeat=1, 无子采样, 无transform"
+        )
+
+    def _create_inference_loader(self, split: str, inference_kwargs: Dict[str, Any]) -> DataLoader:
+        return create_dataloader(
             primary_csv_path=self.csv_path,
             secondary_csv_path=None,
             mix_ratio=self.mix_ratio,
-            split="train",
+            split=split,
             worker_init_fn=self.worker_init_wrapper if self.seed is not None else None,
             **inference_kwargs
-        )
-        self.train_loader = SeededDataLoader(raw_train_loader)
-        logger.info(
-            f"已为推理重建 train loader: {len(raw_train_loader.dataset)} 样本, "
-            f"is_training=False, repeat=1, 无子采样"
         )
 
     def log_cache_stats(self):

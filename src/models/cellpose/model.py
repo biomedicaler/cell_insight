@@ -16,6 +16,15 @@ from ..registry import register_model
 from .vit_sam import Transformer
 
 
+_MODEL_URL = "https://huggingface.co/mouseland/cellpose-sam/resolve/main/"
+_MODEL_DIR_ENV = os.environ.get("CELLPOSE_LOCAL_MODELS_PATH")
+_MODEL_DIR_DEFAULT = Path.home().joinpath(".cellpose", "models")
+_MODEL_DIR = Path(_MODEL_DIR_ENV) if _MODEL_DIR_ENV else _MODEL_DIR_DEFAULT
+_DINO_NET_TYPES = {"dino", "dino_v3", "cpdino", "cellpose_dino"}
+_DINO_MODEL_NAMES = {"cpdino", "cpdino-vitb"}
+_SAM_MODEL_NAMES = {"cpsam", "cpsam_v2"}
+
+
 @register_model("cellpose", "cellpose/config.yaml")
 class CellposeModel(BaseModel):
     """
@@ -43,30 +52,80 @@ class CellposeModel(BaseModel):
         self.device = torch.device(device_str)
         self.use_bfloat16 = config.get("use_bfloat16", True)
 
-        # 网络类型: "vit_sam" (默认, 向后兼容) 或 "hiera_sam"
-        self.net_type = config.get("net_type", "vit_sam")
+        # 网络类型: "vit_sam" (默认, 向后兼容), "hiera_sam" 或 "dino"
+        self.net_type = str(config.get("net_type", "vit_sam")).lower()
         self.bsize = config.get("bsize", 256)
 
-        # vit_sam 专用参数
+        # vit_sam / dino 共用参数
         self.backbone = config.get("backbone", "vit_l")
         self.patch_size = config.get("patch_size", 8)
         self.rdrop = config.get("rdrop", 0.4)
+        self.dino_model_name = config.get(
+            "dino_model_name", config.get("dino_backbone", None)
+        )
 
         # hiera_sam 专用参数
         self.hiera_config_file = config.get("hiera_config_file", "configs/sam2.1/sam2.1_hiera_b+.yaml")
-        self.hiera_checkpoint = config.get("hiera_checkpoint", "/home/wsy_cellspace/data/sam2.1_hiera_base_plus.pt")
+        self.hiera_checkpoint = config.get(
+            "hiera_checkpoint",
+            "/root/autodl-tmp/cell_insight/checkpoints/sam2.1_hiera_base_plus.pt",
+        )
+        self.hiera_ablation_step = config.get("hiera_ablation_step", "step1")
+        self.hiera_high_res_refine = config.get("hiera_high_res_refine", True)
 
         # 初始化模型
         self._build_model()
 
         # 加载预训练权重（如果指定）
         if self.pretrained_model:
+            self.pretrained_model = self._resolve_pretrained_model(
+                self.pretrained_model
+            )
             if os.path.exists(self.pretrained_model):
                 self.load_model(self.pretrained_model)
             else:
                 print(f"⚠️ 'pretrained_model' 路径未找到: {self.pretrained_model}。模型将使用随机权重。")
         else:
             print("⚠️ 未在配置中指定 'pretrained_model'。模型将使用随机权重。")
+
+    def _is_dino_net(self) -> bool:
+        return self.net_type in _DINO_NET_TYPES
+
+    def _cache_builtin_model(self, model_name: str) -> str:
+        from . import utils
+
+        _MODEL_DIR.mkdir(parents=True, exist_ok=True)
+        cached_file = os.fspath(_MODEL_DIR.joinpath(model_name))
+        if not os.path.exists(cached_file):
+            utils.download_url_to_file(
+                _MODEL_URL + model_name,
+                cached_file,
+                progress=True,
+            )
+        return cached_file
+
+    def _resolve_pretrained_model(self, pretrained_model: str) -> str:
+        model_path = os.fspath(pretrained_model)
+        if os.path.exists(model_path):
+            return model_path
+
+        model_name = os.path.basename(model_path)
+        if self._is_dino_net() and model_name in _DINO_MODEL_NAMES:
+            return self._cache_builtin_model(model_name)
+        if self.net_type == "vit_sam" and model_name in _SAM_MODEL_NAMES:
+            return self._cache_builtin_model(model_name)
+        return model_path
+
+    def _infer_dino_model_name_from_pretrained(self) -> Optional[str]:
+        if not self.pretrained_model:
+            return None
+
+        pretrained_name = os.path.basename(str(self.pretrained_model)).lower()
+        if pretrained_name == "cpdino-vitb" or "vitb" in pretrained_name:
+            return "vitb"
+        if pretrained_name == "cpdino" or "vitl" in pretrained_name:
+            return "vitl"
+        return None
 
     def _load_config(self) -> dict:
         """从配置文件加载配置
@@ -88,6 +147,30 @@ class CellposeModel(BaseModel):
                 checkpoint=self.hiera_checkpoint,
                 bsize=self.bsize,
                 device=self.device,
+                ablation_step=self.hiera_ablation_step,
+                high_res_refine=self.hiera_high_res_refine,
+            )
+        elif self._is_dino_net():
+            from .dino_v3 import DINOTransformer, normalize_dino_model_name
+
+            inferred_dino_model_name = self._infer_dino_model_name_from_pretrained()
+            dino_model_name = self.dino_model_name
+            if dino_model_name is None:
+                dino_model_name = inferred_dino_model_name or "vitl"
+            elif inferred_dino_model_name is not None:
+                configured_name = normalize_dino_model_name(dino_model_name)
+                if configured_name != inferred_dino_model_name:
+                    print(
+                        "⚠️ dino_model_name 与 pretrained_model 不一致，"
+                        f"将按 pretrained_model 使用 {inferred_dino_model_name}。"
+                    )
+                    dino_model_name = inferred_dino_model_name
+            self.dino_model_name = normalize_dino_model_name(dino_model_name or "vitl")
+            self.net = DINOTransformer(
+                model_name=self.dino_model_name,
+                ps=self.patch_size,
+                bsize=self.bsize,
+                rdrop=self.rdrop,
             )
         else:
             self.net = Transformer(
@@ -103,6 +186,8 @@ class CellposeModel(BaseModel):
         # 设置数据类型 - 暂时禁用bfloat16以避免兼容性问题
         if self.use_bfloat16 and self.device.type == "cuda":
             self.net = self.net.to(torch.bfloat16)
+            if hasattr(self.net, "dtype"):
+                self.net.dtype = torch.bfloat16
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """前向传播
@@ -137,6 +222,14 @@ class CellposeModel(BaseModel):
             info.update({
                 "hiera_config_file": self.hiera_config_file,
                 "hiera_checkpoint": self.hiera_checkpoint,
+                "hiera_ablation_step": self.hiera_ablation_step,
+                "hiera_high_res_refine": self.hiera_high_res_refine,
+            })
+        elif self._is_dino_net():
+            info.update({
+                "dino_model_name": self.dino_model_name,
+                "patch_size": self.patch_size,
+                "rdrop": self.rdrop,
             })
         else:
             info.update({

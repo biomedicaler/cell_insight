@@ -497,7 +497,10 @@ class InstanceWandBPipeline(InstanceVisualizationPipeline):
 
     _METRIC_GROUPS = {
         "Detection": ["precision", "recall", "f1_score"],
-        "Panoptic & AP": ["pq", "sq", "rq", "ap_50", "jaccard_50", "paper_ap", "error_rate"],
+        "Panoptic & AP": ["pq", "sq", "rq", "paper_ap"],
+    }
+    _METRIC_DISPLAY_NAMES = {
+        "paper_ap": "ap",
     }
 
     def on_inference_end_logging(self, dataset_name: str, inference_metrics: Optional[Dict[str, float]] = None):
@@ -565,7 +568,8 @@ class InstanceWandBPipeline(InstanceVisualizationPipeline):
                     ha="center", va="bottom", fontsize=9, fontweight="bold")
 
         ax.set_xticks(list(x))
-        ax.set_xticklabels(names, rotation=30, ha="right")
+        labels = [InstanceWandBPipeline._METRIC_DISPLAY_NAMES.get(k, k) for k in names]
+        ax.set_xticklabels(labels, rotation=30, ha="right")
         ax.set_ylabel("Value")
         ax.set_title(title, fontweight="bold")
         ax.set_ylim(bottom=0, top=max(m + s for m, s in zip(means, stds)) * 1.18)

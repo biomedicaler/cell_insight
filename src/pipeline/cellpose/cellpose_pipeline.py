@@ -47,10 +47,29 @@ class CellposePipeline(BasePipeline):
         self.niter = pipeline_config.get("niter", 200)
         self.stitch_threshold = pipeline_config.get("stitch_threshold", 0.0)
         self.do_3D = pipeline_config.get("do_3D", False)
+        self.tile_bsize = int(
+            pipeline_config.get(
+                "bsize",
+                config.get("model", {}).get("bsize", 256),
+            )
+        )
 
         transform_cfg = config.get("transform", {})
         self._degradation_cfg = transform_cfg.get("degradation", {})
         self._degradation_batch_level = bool(self._degradation_cfg.get("batch_level", False))
+
+    def _model_tile_bsize(
+        self,
+        model: Optional[nn.Module] = None,
+        default: Optional[int] = None,
+    ) -> int:
+        model = self.model if model is None else model
+        bsize = getattr(model, "bsize", None)
+        if bsize is None and hasattr(model, "_orig_mod"):
+            bsize = getattr(model._orig_mod, "bsize", None)
+        if bsize is not None:
+            return int(bsize)
+        return int(self.tile_bsize if default is None else default)
 
     def _loss_fn_seg(
         self, lbl: torch.Tensor, y: torch.Tensor, device: torch.device
@@ -135,8 +154,8 @@ class CellposePipeline(BasePipeline):
             mask = label[:, 0:1]  
             flow = label[:, 1:3] 
         else:  
-            # mask = self._normalize99_torch(label)
-            mask = label
+            mask = self._normalize99_torch(label)
+            # mask = label
             flow = data.get("flow", None) 
 
         if not isinstance(image, torch.Tensor):
@@ -187,8 +206,8 @@ class CellposePipeline(BasePipeline):
                 ims.append(torch.from_numpy(hwc).permute(2, 0, 1).contiguous())
             image = torch.stack(ims, dim=0).float()
 
-        if image.ndim == 4 and image.shape[1] > 1:
-            image = image[:, 0:1, :, :]
+        # if image.ndim == 4 and image.shape[1] > 1:
+        #     image = image[:, 0:1, :, :]
         image = image.to(self.device, non_blocking=True).float()
         mask = mask.to(self.device, non_blocking=True).float()
         
@@ -370,12 +389,15 @@ class CellposePipeline(BasePipeline):
             original_target_size = dataset._target_size
             dataset._target_size = None
 
-        results = {
-            'pred_mask': [],
-            'cell_probability': [],
-            'gt_mask': []
-        }
-        results_lock = threading.Lock()
+        online_metrics = (
+            bool(getattr(self, "enable_metrics", False))
+            and hasattr(self, "update_inference_metric_batch")
+            and hasattr(self, "finalize_inference_metrics")
+        )
+        if online_metrics:
+            self.reset()
+        metrics_lock = threading.Lock()
+        metric_counts = {"success": 0, "failed": 0, "skipped": 0}
 
         total_batches = len(data_loader)
         postprocess_done = [0]
@@ -426,23 +448,16 @@ class CellposePipeline(BasePipeline):
                         method='Euler'
                     )
 
-                    with results_lock:
-                        if masks.ndim == 3:
-                            bs = masks.shape[0]
-                            mp = mask_path if isinstance(mask_path, (list, tuple)) else [mask_path] * bs
-                            results['pred_mask'].extend([masks[i] for i in range(bs)])
-                            results['cell_probability'].extend([cell_prob[i] for i in range(bs)])
-                            results['gt_mask'].extend([
-                                mp[i] if i < len(mp) else mp[0]
-                                for i in range(bs)
-                            ])
-                        else:
-                            results['pred_mask'].append(masks)
-                            results['cell_probability'].append(cell_prob)
-                            results['gt_mask'].append(
-                                mask_path[0] if isinstance(mask_path, (list, tuple)) and mask_path
-                                else mask_path
+                    if online_metrics:
+                        with metrics_lock:
+                            counts = self.update_inference_metric_batch(
+                                masks,
+                                mask_path,
+                                cellprob=cell_prob,
+                                batch_idx=batch_idx,
                             )
+                            for key in metric_counts:
+                                metric_counts[key] += counts[key]
 
                     with counter_lock:
                         postprocess_done[0] += 1
@@ -528,16 +543,19 @@ class CellposePipeline(BasePipeline):
                     else:
                         inputs_np = inputs.cpu().contiguous().numpy()
                         mask_np = mask.cpu().contiguous().numpy()
-                        zeros_ch = np.zeros_like(inputs_np)
-                        model_input = np.concatenate(
-                            [inputs_np, 0.5 * mask_np, zeros_ch],
-                            axis=1,
-                        ).astype(np.float32)
+                        # # zeros_ch = np.zeros_like(inputs_np)
+                        # model_input = np.concatenate(
+                        #     [inputs_np, zeros_ch, zeros_ch],
+                        #     axis=1,
+                        # ).astype(np.float32)
+                        # inputs_np[:, 1:2, :, :] = mask_np * 0.5
 
                         predictions = net_utils.run_net_tiled(
-                            self.model, model_input,
+                            self.model, inputs_np,
                             batch_size=data_loader.batch_size,
-                            augment=False, tile_overlap=0.1, bsize=256,
+                            augment=False,
+                            tile_overlap=0.1,
+                            bsize=self._model_tile_bsize(self.model),
                         )
 
                     cell_prob = predictions[:, :, :, 2:3].squeeze(axis=3)
@@ -614,7 +632,15 @@ class CellposePipeline(BasePipeline):
             f"GPU={total_batches}, Mask={postprocess_done[0]}, IO={io_done[0]}"
         )
 
-        return results
+        if online_metrics:
+            return {
+                "metrics": self.finalize_inference_metrics(
+                    success=metric_counts["success"],
+                    failed=metric_counts["failed"],
+                    skipped=metric_counts["skipped"],
+                )
+            }
+        return None
 
     def _cascade_inference(self, inputs: torch.Tensor, batch_size: int) -> np.ndarray:
         """级联推理：数据先经过model1，model1的输出再经过cellpose模型
@@ -641,7 +667,7 @@ class CellposePipeline(BasePipeline):
             batch_size=batch_size,
             augment=False,  
             tile_overlap=0.1,
-            bsize=256,
+            bsize=self._model_tile_bsize(self.model1, default=256),
         )
         if predictions.ndim == 4:
             predictions = predictions[:, pad_width:-pad_width, pad_width:-pad_width, :]
@@ -664,7 +690,7 @@ class CellposePipeline(BasePipeline):
             batch_size=batch_size,
             augment=False,  
             tile_overlap=0.1,
-            bsize=256,
+            bsize=self._model_tile_bsize(self.model),
         )
         
         return predictions
@@ -692,14 +718,18 @@ class CellposePipeline(BasePipeline):
         if not output_dir.exists():
             output_dir.mkdir(parents=True, exist_ok=True)
 
-        image_paths = batch.get("image_path", [])
+        image_paths = batch.get("image_path", batch.get("image_pth", []))
+        if isinstance(image_paths, (str, Path)):
+            image_paths = [image_paths]
         if not image_paths:
             self.logger.warning(f"批次 {batch_idx} 没有图像路径信息")
             return
 
+        save_to_image_dir = bool(self.inference_config.get("save_to_image_dir", True))
+        pred_dir_name = str(self.inference_config.get("pred_dir_name", "cellpose-pred"))
+
         for i, image_path in enumerate(image_paths):
             image_path_obj = Path(image_path)
-            original_name = image_path_obj.stem
             if isinstance(masks, torch.Tensor):
                 mask_array = masks[i].cpu().numpy()
             else:
@@ -707,11 +737,10 @@ class CellposePipeline(BasePipeline):
 
             if mask_array.ndim == 3 and mask_array.shape[0] == 1:
                 mask_array = mask_array[0]  
-            
-            mask_filename = f"{original_name}.tif"
-            cv2.imwrite(
-                str(output_dir / mask_filename),
-                mask_array,
-            )
 
-
+            if save_to_image_dir:
+                save_path = image_path_obj.parent.parent / pred_dir_name / f"{image_path_obj.stem}.tif"
+            else:
+                save_path = output_dir / f"{image_path_obj.stem}.tif"
+            save_path.parent.mkdir(parents=True, exist_ok=True)
+            cv2.imwrite(str(save_path), mask_array)

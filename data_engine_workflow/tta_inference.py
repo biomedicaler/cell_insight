@@ -83,12 +83,13 @@ def run_tta_inference(
                 pending_rows.append({"row": row.to_dict(), "record": record, "mask_path": out_path})
 
         def _load_transform(task: Dict[str, Any]) -> Dict[str, Any]:
+            loaded = dict(task)
             try:
-                image = read_image_grayscale(task["row"]["file_path"])
-                task["image"] = transform(infer_engine.preprocess_array(image))
+                image = read_image_grayscale(loaded["row"]["file_path"])
+                loaded["image"] = transform(infer_engine.preprocess_array(image))
             except Exception as exc:
-                task["load_error"] = str(exc)
-            return task
+                loaded["load_error"] = str(exc)
+            return loaded
 
         progress = tqdm(
             total=len(pending_rows),
@@ -131,6 +132,8 @@ def run_tta_inference(
                             task["record"]["error_message"] = str(exc)
 
             records.extend(task["record"] for task in task_batch)
+            for task in task_batch:
+                task.pop("image", None)
             progress.update(len(task_batch))
         progress.close()
 

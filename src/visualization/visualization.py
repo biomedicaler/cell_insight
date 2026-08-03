@@ -4,6 +4,10 @@
 包含训练可视化、样本数据日志记录和预测对比等功能
 """
 
+import os
+
+os.environ.setdefault("MPLCONFIGDIR", "/tmp/matplotlib")
+
 import torch
 import numpy as np
 import matplotlib.pyplot as plt
@@ -11,6 +15,7 @@ import matplotlib.colors as mcolors
 from skimage.color import label2rgb, hsv2rgb
 import wandb
 from skimage.segmentation import find_boundaries
+from skimage.morphology import binary_dilation, disk
 from typing import Dict, Any
 
 from src.utils import utils
@@ -497,6 +502,12 @@ def get_outlines(mask):
     return find_boundaries(mask, mode='inner', background=0)
 
 
+def thicken_outline(outline, radius=1):
+    if outline is None:
+        return None
+    return binary_dilation(outline.astype(bool), disk(radius))
+
+
 def _generate_sample_visualizations_instance(
         images, masks, predictions, data_type, max_samples, epoch, global_step
 ):
@@ -573,10 +584,9 @@ def _generate_sample_visualizations_instance(
 
         # [1,1] Pred Outlines (Green)
         if pred_result is not None:
-            pred_outlines = get_outlines(pred_result)
-            pred_out_img = img_display.copy()
-            pred_out_img[pred_outlines > 0] = [0.0, 1.0, 0.0]  # 纯绿
-            # 稍微调亮一点原图背景，让绿线看清
+            pred_outlines = thicken_outline(get_outlines(pred_result), radius=1)
+            pred_out_img = img_display.copy() * 0.45
+            pred_out_img[pred_outlines > 0] = [0.2, 1.0, 0.0]
             axes[1, 1].imshow(pred_out_img)
             axes[1, 1].set_title("Pred Outlines", color='white')
         else:

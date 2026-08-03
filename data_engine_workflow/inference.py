@@ -349,11 +349,12 @@ def run_inference(
         })
 
     def _load_base(task: Dict[str, Any]) -> Dict[str, Any]:
+        loaded = dict(task)
         try:
-            task["image"] = tifffile.imread(str(task["row"]["file_path"]))
+            loaded["image"] = tifffile.imread(str(loaded["row"]["file_path"]))
         except Exception as exc:
-            task["load_error"] = str(exc)
-        return task
+            loaded["load_error"] = str(exc)
+        return loaded
 
     saver: Optional[AsyncMaskSaver] = None
     progress = tqdm(
@@ -401,6 +402,8 @@ def run_inference(
                         task["record"]["error_message"] = str(exc)
 
         records.extend(task["record"] for task in task_batch)
+        for task in task_batch:
+            task.pop("image", None)
         progress.update(len(task_batch))
 
     if saver is not None:

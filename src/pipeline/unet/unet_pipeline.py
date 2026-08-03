@@ -8,6 +8,7 @@ import torch
 import torch.nn as nn
 import numpy as np
 import wandb
+from pathlib import Path
 from typing import Dict, Any, Optional
 
 from src.utils import net_utils
@@ -398,42 +399,54 @@ class UnetPipeline(BasePipeline):
     def save_inference_results(
         self,
         batch: Dict[str, Any],
-        predictions: Dict[str, Any],
+        predictions: Any,
         output_dir,
         batch_idx: int,
     ):
-        import cv2
-        from pathlib import Path
+        import tifffile
 
-        # 确保输出目录存在
-        output_dir = Path(output_dir)
-        output_dir.mkdir(parents=True, exist_ok=True)
-
-        # 获取图像路径
         image_paths = batch.get("image_path", [])
         if not image_paths:
             self.logger.warning(f"批次 {batch_idx} 没有图像路径信息")
             return
-        cell_prob = predictions
-        mask = ((cell_prob > 0.5)*255).astype(np.uint8)
-        # 只保存binary_mask
+
+        logits = self._as_numpy_logits(predictions)
+
         for i, image_path in enumerate(image_paths):
-            # 获取原图文件名（不含扩展名）
-            original_name = Path(image_path).stem
-            if isinstance(mask, torch.Tensor):
-                mask_array = mask[i].cpu().numpy()
-            else:
-                mask_array = mask[i]
+            logit_array = self._extract_single_channel(logits, i)
+            mask_array = ((logit_array > 0.0) * 255).astype(np.uint8)
+            save_path = self._cellprob_output_path(Path(image_path))
+            save_path.parent.mkdir(parents=True, exist_ok=True)
+            tifffile.imwrite(str(save_path), mask_array)
 
-            mask_array = mask_array.transpose(2, 0, 1)
-            # 处理维度
-            if mask_array.ndim == 3 and mask_array.shape[0] == 1:
-                mask_array = mask_array[0]  # 去掉通道维度
-            # 使用原图文件名保存mask
-            mask_filename = f"{original_name}.png"
-            cv2.imwrite(
-                str(output_dir / mask_filename),
-                mask_array,
-            )
+            self.logger.info(f"已保存binary mask: {save_path}")
 
-            self.logger.info(f"已保存mask: {mask_filename}")
+    @staticmethod
+    def _as_numpy_logits(predictions: Any) -> np.ndarray:
+        if isinstance(predictions, torch.Tensor):
+            return predictions.detach().cpu().float().numpy()
+        return np.asarray(predictions, dtype=np.float32)
+
+    @staticmethod
+    def _extract_single_channel(array: np.ndarray, index: int) -> np.ndarray:
+        if array.ndim == 4:
+            if array.shape[-1] == 1:
+                return array[index, :, :, 0]
+            if array.shape[1] == 1:
+                return array[index, 0]
+        if array.ndim == 3:
+            return array[index]
+        if array.ndim == 2 and index == 0:
+            return array
+        raise ValueError(f"不支持的UNet推理输出维度: {array.shape}")
+
+    @staticmethod
+    def _cellprob_output_path(image_path: Path) -> Path:
+        output_name = f"{image_path.stem}.tif"
+        parts = list(image_path.parts)
+        for idx in range(len(parts) - 2, -1, -1):
+            if parts[idx].lower() in {"image", "images"}:
+                parts[idx] = "cellprob"
+                return Path(*parts).with_name(output_name)
+
+        return image_path.parent / "cellprob" / output_name

@@ -8,7 +8,7 @@
 示例:
     python export_onnx/transfer_to_onnx.py \
         --model unet \
-        --checkpoint /home/wsy_cellspace/data/checkpoint/unet_semseg/0601/best_model.pth \
+        --checkpoint /home/wsy_cellspace/data/checkpoint/unet_semseg/0621/best_model.pth \
         --output_dir /home/wsy_cellspace/data/export_onnx/unet_for_semseg
 
     # 指定 --config 时可省略 --model（从 config 路径自动推断）

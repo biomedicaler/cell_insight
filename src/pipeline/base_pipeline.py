@@ -978,8 +978,17 @@ class BasePipeline(ABC):
         
         self.on_training_completion(final_results)
         self.data_manager.set_training_mode(False)
-        self.run_inference()
-        self.on_inference_completion()
+        run_after_train = bool(self.inference_config.get("run_after_train", False))
+        if run_after_train:
+            if self.inference_config.get("empty_cache_before_run_after_train", True):
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            self.run_inference()
+            self.on_inference_completion()
+        else:
+            self.logger.info(
+                "训练完成后自动推理已关闭；如需启用，请设置 inference.run_after_train=true"
+            )
         return final_results
 
     def setup_model(self, model):

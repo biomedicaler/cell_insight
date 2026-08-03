@@ -5,30 +5,41 @@ model:
   diam_mean: 30.0
   device: "cuda"
   use_bfloat16: false
-  net_type: "vit_sam"              # 网络类型: "vit_sam" (ViT-SAM) 或 "hiera_sam" (Hiera-SAM2)
+  
+  net_type: "vit_sam"              # 网络类型: "vit_sam" (ViT-SAM), "hiera_sam" (Hiera-SAM2) 或 "dino" (Cellpose 4.2 DINOv3)
   bsize: 256
-  # vit_sam 参数
+
+  # vit_sam / dino 共用参数
   backbone: "vit_l"
   patch_size: 8
   rdrop: 0.4
+  # dino 参数 (net_type为dino时生效; 使用官方权重可设 pretrained_model: "cpdino" 或 "cpdino-vitb")
+  # DINO官方默认bsize为384, 当前训练配置仍保持256; 如做官方cpdino推理可改为384
+  dino_model_name: null              # 可选: "vitl" (cpdino) 或 "vitb" (cpdino-vitb); null时按pretrained_model自动推断
+
   # hiera_sam 参数 (net_type为hiera_sam时生效)
   hiera_config_file: "configs/sam2.1/sam2.1_hiera_b+.yaml"
   hiera_checkpoint: "/home/wsy_cellspace/data/sam2.1_hiera_base_plus.pt"
 
-  use_adapter: true
-  freeze_encoder: true
-  freeze_head: false
-  adapter_channels: 256
+  # Hiera-SAM FPN ablation:
+  # step00 = plain FPN + progressive flow/cellprob decoders
+  # step01 = FreqSE FPN (A2) + progressive flow/cellprob decoders
+  # step02 = residualized FreqFusion-style FPN: base upsample + zero-init learned frequency delta
+  hiera_ablation_step: "step00"
+  hiera_high_res_refine: true        # image-guided high-resolution residual correction head
 
 data:
   type: "csv"
 
 csv:
-
-  # csv_path: "/mnt/disk2/Dataset/csv_dataset/livecell.csv"
-  csv_path: "/home/wsy_cellspace/data/gt.csv"
+  # csv_path: "/mnt/disk2/Dataset/csv_dataset/temp_data.csv"
+  # csv_path: "/home/wsy_cellspace/data/livecell.csv"
+  # csv_path: "/home/wsy_cellspace/data/tissuenet.csv"
+  # csv_path: "/home/wsy_cellspace/data/cellpose.csv"
+  # csv_path: "/home/wsy_cellspace/data/gt_0.csv"
+  csv_path: "/home/wsy_cellspace/data/aux_dataset.csv"
   
-  # csv_path: "/home/wsy_cellspace/data/sam2_train1.csv"
+  # csv_path: "/home/wsy_cellspace/data/sam2_train1_0701.csv"
 
   mix_ratio: 1.0 
 
@@ -42,8 +53,9 @@ csv:
 
   # 筛选配置（可选，用于过滤CSV中的特定数据）
   # filter_config:
-  #   cell_type: ["MDA-MB-231"]
-    # cell_type: ["mEC-25", "SKOV3", "A549", "MDA-MB-231", "HT1080"]
+  # # #   # cell_type: ["cellpose_dataset", "livecell_dataset", "tissuenet_dataset", "neurips_dataset"]
+  #   # cell_type: ["MDA-MB-231", "A549", "HT1080", "SKOV3", "mEC-25"]
+  #   cell_type: ["SKOV3"]
 
 
 # 只针对normalize_img
@@ -99,7 +111,7 @@ cache:
 # 训练参数
 training:
   epochs: 1500
-  batch_size: 64
+  batch_size: 32
   accumulation_steps: 1
   epoch_samples: 6400                  # 每epoch采样总基数N，每个cell_type采样 N×sample_weight 个样本
                                        # 若cell_type样本不足则有放回重复采样，配合数据增强保证多样性
@@ -158,8 +170,8 @@ lr_scheduler:
   type: "diff_warmup_cosine"  
   config:
     warmup_epochs: 10   
-    max_epochs: 1500
-    min_lr_ratio: 0.01
+    max_epochs: 900
+    min_lr_ratio: 0.001
     warmup_start_factor: 0.0
 
 # 验证配置
@@ -181,7 +193,7 @@ seed: null
 # 检查点配置
 checkpoint:
   enabled: true
-  save_dir: "/home/wsy_cellspace/data/checkpoint/cellpose_hiera/0423-dual-div" 
+  save_dir: "/home/wsy_cellspace/data/checkpoint/cellpose_hiera/test/0629_base"
   save_frequency: 50  
   save_best: true  
   max_checkpoints: 20
@@ -193,11 +205,11 @@ checkpoint:
   # 检查点加载配置（用于恢复训练或微调）
   load_checkpoint:
     enabled: false              # 是否启用检查点加载
-    path: "/home/wsy_cellspace/data/checkpoint/cellpose_hiera/0423-dual-div/best_model.pth"                    # lora
-    # path: "/mnt/disk2/Dataset/checkpoint/decoder/cell4-v1.0/best_model.pth"                   # decoder only
+    # path: "/home/wsy_cellspace/data/checkpoint/cellpose_hiera/0408-dual/checkpoint_epoch_1499.pth"
+    path: "/home/wsy_cellspace/data/checkpoint/cellpose_hiera/test/0707/best_model_step00.pth"
     load_weight: true            # 是否加载模型权重
-    load_optimizer: true        # 恢复训练时加载优化器状态
-    load_lr_scheduler: true       # 恢复训练时加载调度器状态
+    load_optimizer: false        # 恢复训练时加载优化器状态
+    load_lr_scheduler: false       # 恢复训练时加载调度器状态
     # resume_epoch 省略时：因 opt/sched 为 true，会自动从 checkpoint 续 epoch
 
 # 损失函数配置
@@ -208,7 +220,7 @@ loss:
 
 # Pipeline配置
 pipeline:
-  type: "cellpose_v2" # 可选: "cellpose" 或 "wandb_cellpose" 或 "w_cellpose" 或 "cellpose_v2"
+  type: "cellpose"         # 可选: "cellpose" 或 "wandb_cellpose" 或 "w_cellpose" 或 "cellpose_v2"
   config:
     diameter: 30.0
     flow_threshold: 0.4
@@ -216,18 +228,20 @@ pipeline:
     normalize: true             # prepare data时候的norm，目前无用
     min_size: 15
     stitch_threshold: 0.0
-    div_reg:
-      lambda: 0.1
-      eps: 0.15
+    semantic_ignore_filter:
+      ratio_min: 0.7
+      ratio_max: 1.0
+      coverage_min: 0.9
+      ignore_weight: 0.1
 
 metrics:
-  enabled: false
+  enabled: true
   iou_threshold: 0.5
   min_pixels: 10
 
 # 可视化配置（可选，需同时启用 wandb.enabled）
 visualization:
-  enabled: false
+  enabled: true
   type: "wandb"
   log_frequency: 20                   # 每隔 N 个 epoch 可视化一次（w_cellpose pipeline 使用）
   log_images: true
@@ -237,17 +251,31 @@ visualization:
   val_visual_images: 4               # 验证集可视化样本数
   test_visual_images: 4              # 测试集可视化样本数
 
+  inference_visualize_all: true
+  inference_visual_max_images: 0
+  inference_visual_log_batch_size: 16
+
+  flow_frequency:
+    enabled: false
+    max_images: 0
+    high_freq_cutoff: 0.35
+    use_hann_window: true
+    subtract_mean: true
+
 # WandB配置（当启用可视化时使用）
 wandb:
   enabled: false                      # 是否启用WandB日志记录（独立于可视化）
-  project: "cellpose_hiera_inference"
-  name: "0518_cellpose_all"
+  project: "cellpose_hiera"
+  name: "0707-cpdino-vitb-tissuenet"
   entity: "crxc"
   tags: ["hiera"]
 
 inference:
-  output_dir: "/home/wsy_cellspace/data/results/gt/cellpose"
+  run_after_train: true
+  output_dir: "/mnt/disk2/szbl_dataset/cellpose-dino"
   save_results: true          # 是否将推理 mask 保存到硬盘（false 则仅计算 metrics，不写 cv2.imwrite）
+  save_to_image_dir: false     # true: 保存到 image/mask 同级的 cellpose-pred 目录
+  pred_dir_name: "hiera-pred"
   datasets:
     train: true
     val: true

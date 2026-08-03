@@ -268,6 +268,137 @@ class InstanceMetricPipeline(BasePipeline):
     # ================================================================== #
     #  推理入口：消费 cellpose_pipeline_v2.inference_dataset 的返回
     # ================================================================== #
+    def _prepare_inference_metric_sample(
+        self,
+        pred_mask: Any,
+        gt_mask: Any,
+        cellprob: Optional[Any] = None,
+        sample_idx: Optional[int] = None,
+    ) -> Optional[Tuple[np.ndarray, np.ndarray, Optional[np.ndarray]]]:
+        label = f"样本 {sample_idx}" if sample_idx is not None else "样本"
+        gt_mask = self._load_mask_if_needed(gt_mask)
+        pred_mask = self._to_numpy_label(pred_mask)
+        gt_mask = self._to_numpy_label(gt_mask)
+        if pred_mask.ndim > 2:
+            pred_mask = pred_mask.squeeze()
+        if gt_mask.ndim > 2:
+            gt_mask = gt_mask.squeeze()
+
+        if pred_mask.ndim != 2 or gt_mask.ndim != 2:
+            self.logger.warning(
+                f"{label}: 维度不正确 pred={pred_mask.ndim}, gt={gt_mask.ndim}"
+            )
+            return None
+
+        cellprob_np = None
+        if cellprob is not None:
+            if isinstance(cellprob, torch.Tensor):
+                cellprob = cellprob.detach().cpu().numpy()
+            cellprob_np = np.asarray(cellprob)
+            if cellprob_np.ndim > 2:
+                cellprob_np = cellprob_np.squeeze()
+            if cellprob_np.shape != pred_mask.shape:
+                self.logger.warning(
+                    f"{label}: cellprob shape 与 pred 不匹配，忽略 cellprob"
+                )
+                cellprob_np = None
+
+        return pred_mask, gt_mask, cellprob_np
+
+    def update_inference_metric_sample(
+        self,
+        pred_mask: Any,
+        gt_mask: Any,
+        cellprob: Optional[Any] = None,
+        sample_idx: Optional[int] = None,
+    ) -> str:
+        """在线更新单张推理结果的实例分割指标。"""
+        if not self.enable_metrics:
+            return "skipped"
+        try:
+            prepared = self._prepare_inference_metric_sample(
+                pred_mask, gt_mask, cellprob=cellprob, sample_idx=sample_idx
+            )
+            if prepared is None:
+                return "skipped"
+            pred_map, gt_map, cellprob_np = prepared
+            self.update(pred_map, gt_map, cellprob=cellprob_np)
+            return "success"
+        except Exception as e:
+            self.logger.warning(f"处理样本 {sample_idx} 时出错: {e}")
+            return "failed"
+
+    def update_inference_metric_batch(
+        self,
+        pred_masks: Any,
+        gt_masks: Any,
+        cellprob: Optional[Any] = None,
+        batch_idx: Optional[int] = None,
+    ) -> Dict[str, int]:
+        """在线更新一个 batch 的实例分割指标，不保留预测数组。"""
+        if not self.enable_metrics:
+            return {"success": 0, "failed": 0, "skipped": 0}
+
+        pred_list = self._split_metric_batch(pred_masks)
+        batch_size = len(pred_list)
+        gt_list = self._split_metric_batch(gt_masks, expected_len=batch_size)
+        cellprob_list = (
+            self._split_metric_batch(cellprob, expected_len=batch_size)
+            if cellprob is not None
+            else [None] * batch_size
+        )
+
+        counts = {"success": 0, "failed": 0, "skipped": 0}
+        for i, pred_mask in enumerate(pred_list):
+            sample_idx = None if batch_idx is None else batch_idx * batch_size + i
+            status = self.update_inference_metric_sample(
+                pred_mask,
+                gt_list[i],
+                cellprob=cellprob_list[i],
+                sample_idx=sample_idx,
+            )
+            counts[status] += 1
+        return counts
+
+    def _split_metric_batch(self, value: Any, expected_len: Optional[int] = None) -> list:
+        if isinstance(value, torch.Tensor):
+            if value.ndim >= 3:
+                return [value[i] for i in range(value.shape[0])]
+            return [value]
+        if isinstance(value, np.ndarray):
+            if value.ndim >= 3:
+                return [value[i] for i in range(value.shape[0])]
+            return [value]
+        if isinstance(value, (list, tuple)):
+            items = list(value)
+            if expected_len is not None:
+                if len(items) == 0:
+                    return [None] * expected_len
+                if len(items) < expected_len:
+                    return items + [items[-1]] * (expected_len - len(items))
+            return items
+        if expected_len is not None:
+            return [value] * expected_len
+        return [value]
+
+    def finalize_inference_metrics(
+        self,
+        success: Optional[int] = None,
+        failed: int = 0,
+        skipped: int = 0,
+    ) -> Optional[Dict[str, float]]:
+        if not self.enable_metrics:
+            return None
+        success = self.num_images_used if success is None else success
+        if failed or skipped:
+            self.logger.info(
+                f"样本处理统计: 成功={success}, 失败={failed}, 跳过={skipped}"
+            )
+        if success == 0:
+            self.logger.warning("没有成功处理的样本，无法计算 metrics")
+            return None
+        return self.compute()
+
     def compute_inference_metrics(
         self, inference_results: Dict[str, Any]
     ) -> Optional[Dict[str, float]]:
@@ -281,6 +412,9 @@ class InstanceMetricPipeline(BasePipeline):
         """
         if not self.enable_metrics:
             return None
+
+        if "metrics" in inference_results:
+            return inference_results["metrics"]
 
         self.reset()
 
@@ -312,59 +446,23 @@ class InstanceMetricPipeline(BasePipeline):
             )
             return None
 
-        failed, skipped = 0, 0
+        counts = {"success": 0, "failed": 0, "skipped": 0}
         for idx, (pred_mask, gt_mask) in enumerate(
             zip(pred_mask_list, gt_mask_list)
         ):
-            try:
-                gt_mask = self._load_mask_if_needed(gt_mask)
-                pred_mask = self._to_numpy_label(pred_mask)
-                gt_mask = self._to_numpy_label(gt_mask)
-                if pred_mask.ndim > 2:
-                    pred_mask = pred_mask.squeeze()
-                if gt_mask.ndim > 2:
-                    gt_mask = gt_mask.squeeze()
-
-                if pred_mask.ndim != 2 or gt_mask.ndim != 2:
-                    self.logger.warning(
-                        f"样本 {idx}: 维度不正确 pred={pred_mask.ndim}, gt={gt_mask.ndim}"
-                    )
-                    skipped += 1
-                    continue
-
-                cellprob = None
-                if cellprob_list is not None and idx < len(cellprob_list):
-                    cellprob = cellprob_list[idx]
-                    if isinstance(cellprob, torch.Tensor):
-                        cellprob = cellprob.detach().cpu().numpy()
-                    cellprob = np.asarray(cellprob)
-                    if cellprob.ndim > 2:
-                        cellprob = cellprob.squeeze()
-                    if cellprob.shape != pred_mask.shape:
-                        self.logger.warning(
-                            f"样本 {idx}: cellprob shape 与 pred 不匹配，忽略 cellprob"
-                        )
-                        cellprob = None
-
-                self.update(pred_mask, gt_mask, cellprob=cellprob)
-
-            except Exception as e:
-                failed += 1
-                self.logger.warning(f"处理样本 {idx} 时出错: {e}")
-
-        total = len(pred_mask_list)
-        successful = total - failed - skipped
-        if failed or skipped:
-            self.logger.info(
-                f"样本处理统计: 总计={total}, 成功={successful}, "
-                f"失败={failed}, 跳过={skipped}"
+            cellprob = None
+            if cellprob_list is not None and idx < len(cellprob_list):
+                cellprob = cellprob_list[idx]
+            status = self.update_inference_metric_sample(
+                pred_mask, gt_mask, cellprob=cellprob, sample_idx=idx
             )
+            counts[status] += 1
 
-        if successful == 0:
-            self.logger.warning("没有成功处理的样本，无法计算 metrics")
-            return None
-
-        return self.compute()
+        return self.finalize_inference_metrics(
+            success=counts["success"],
+            failed=counts["failed"],
+            skipped=counts["skipped"],
+        )
 
     # ================================================================== #
     #  已废弃路径：通用 validate_epoch 假设模型直接输出 label map

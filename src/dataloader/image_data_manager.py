@@ -325,7 +325,7 @@ class ImageDataManager(BaseDataManager):
         return self.test_loader
 
     def set_training_mode(self, is_training: bool):
-        """设置所有数据集的训练模式
+        """设置数据集训练模式
 
         Args:
             is_training: 是否为训练模式
@@ -333,11 +333,14 @@ class ImageDataManager(BaseDataManager):
         if hasattr(self, "train_dataset"):
             self.train_dataset.set_training_mode(is_training)
         if hasattr(self, "val_dataset"):
-            self.val_dataset.set_training_mode(is_training)
+            self.val_dataset.set_training_mode(False)
         if hasattr(self, "test_dataset"):
-            self.test_dataset.set_training_mode(is_training)
+            self.test_dataset.set_training_mode(False)
 
-        logger.info(f"所有数据集训练模式已设置为: {'训练' if is_training else '推理'}")
+        logger.info(
+            "数据集训练模式已设置: "
+            f"train={'训练' if is_training else '推理'}, val=推理, test=推理"
+        )
 
     def set_visualization_mode(self):
         """设置为可视化模式（训练时使用，带数据增强）"""

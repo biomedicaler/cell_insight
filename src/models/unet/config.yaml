@@ -7,7 +7,7 @@ model:
   n_classes: 1         
   bilinear: true
   device: "cuda"
-  # pretrained_model: "/home/wsy_cellspace/data/Microsnoop_cnn_trData-microsnoop_trMode-mae_batchSize-16_inputSize-224_inChans-1_embedDim-256_maskRatio-0.25_epoch-999.pth"
+  pretrained_model: "/home/wsy_cellspace/data/Microsnoop_cnn_trData-microsnoop_trMode-mae_batchSize-16_inputSize-224_inChans-1_embedDim-256_maskRatio-0.25_epoch-999.pth"
 
 data:
   type: "csv"                        # CSVDataManager -> create_dataloader -> CSVDataset
@@ -18,7 +18,8 @@ csv:
   # csv_path: "/home/wsy_cellspace/data/all_phase_cell_type1.csv" # for test task
   # csv_path: "/home/wsy_cellspace/data/aux_dataset_nuc.csv"    # for nuc task
 
-  csv_path: "/home/wsy_cellspace/data/semseg_low_quality.csv"     # for semseg task
+  # csv_path: "/home/wsy_cellspace/data/semseg_low_quality.csv"     # for semseg task
+  csv_path: "/home/wsy_cellspace/data/sam2_train1.csv" 
 
   # 双 CSV 混合（可选；create_dataloader 中 ConcatDataset + WeightedRandomSampler）
   secondary_csv: null
@@ -93,7 +94,7 @@ training:
   epochs: 200
   batch_size: 64
   accumulation_steps: 1
-  epoch_samples: 10000                  # 每epoch采样总基数N，每个cell_type采样 N×sample_weight 个样本
+  epoch_samples: 6400                  # 每epoch采样总基数N，每个cell_type采样 N×sample_weight 个样本
                                        # 若cell_type样本不足则有放回重复采样，配合数据增强保证多样性
                                        # 设为null则回退到旧逻辑（sample_weight×该cell_type样本数）
   
@@ -151,7 +152,7 @@ seed: null
 # 检查点配置
 checkpoint:
   enabled: true
-  save_dir: "/home/wsy_cellspace/data/checkpoint/unet_semseg/0601" 
+  save_dir: "/home/wsy_cellspace/data/checkpoint/unet_semseg/0621" 
   save_frequency: 10  
   save_best: true  
   max_checkpoints: 20
@@ -162,8 +163,8 @@ checkpoint:
 
   # 检查点加载配置（用于恢复训练或微调）
   load_checkpoint:
-    enabled: false              # 是否启用检查点加载
-    path: "/home/wsy_cellspace/data/checkpoint/unet_first_stage/0515/best_model.pth"                    # fine-tune
+    enabled: true              # 是否启用检查点加载
+    path: "/home/wsy_cellspace/data/checkpoint/unet_semseg/0621/best_model.pth"                    # fine-tune
     # path: "/home/wsy_cellspace/data/checkpoint/unet_second_stage/0415/checkpoint_epoch_0100.pth"                   # unet pre-trianed
     load_weight: true            # 是否加载模型权重（与优化器/调度器无关）
     load_optimizer: false        # 是否加载优化器状态（默认 false；恢复训练请显式 true）
@@ -186,7 +187,7 @@ pipeline:
 
 # 可视化配置（可选）
 visualization:
-  enabled: true
+  enabled: false
   type: "wandb"
   log_frequency: 8
   log_images: true
@@ -198,18 +199,19 @@ visualization:
 
 # WandB配置
 wandb:
-  enabled: true                      
+  enabled: false                      
   project: "unet_semseg"
-  name: "0601"
+  name: "0621"
   entity: "crxc"
   tags: ["unet"]
 
 inference:
+  run_after_train: true
   output_dir: "/home/wsy_cellspace/data/results/gt/unet_for_nuc"
   datasets:
-    train: false
-    val: false
-    test: false
+    train: true
+    val: true
+    test: true
   # 级联ensemble配置：数据先经过model1，model1的输出再经过cellpose
   ensemble:
     enabled: false

@@ -61,92 +61,62 @@ class CellposePipeline(BasePipeline):
                 vis_config.get("val_visual_images", 4),
             )
         )
+        flow_freq_config = vis_config.get("flow_frequency", {})
+        self.flow_frequency_vis_enabled = (
+            bool(flow_freq_config.get("enabled", True)) and self.vis_enabled
+        )
+        self.flow_frequency_vis_max_images = max(
+            1,
+            int(flow_freq_config.get("max_images", self.vis_max_images)),
+        )
+        self.flow_frequency_panel_size = max(
+            32,
+            int(flow_freq_config.get("panel_size", 160)),
+        )
+        self.flow_frequency_high_freq_cutoff = float(
+            flow_freq_config.get("high_freq_cutoff", 0.35)
+        )
+        self.flow_frequency_use_hann = bool(
+            flow_freq_config.get("use_hann_window", True)
+        )
+        self.flow_frequency_subtract_mean = bool(
+            flow_freq_config.get("subtract_mean", True)
+        )
 
         transform_cfg = config.get("transform", {})
         self._degradation_cfg = transform_cfg.get("degradation", {})
         self._degradation_batch_level = bool(self._degradation_cfg.get("batch_level", False))
 
-        # 散度正则配置
-        div_cfg = pipeline_config.get("div_reg", {})
-        self._div_lambda = float(div_cfg.get("lambda", 0.1))
-        self._div_eps = float(div_cfg.get("eps", 0.15))
-
-        # 中心差分卷积核 (f(x+1)-f(x-1))/2，注册为不可训练 buffer
-        self._kernel_dy = nn.Parameter(
-            torch.tensor([[-0.5], [0.0], [0.5]], dtype=torch.float32).reshape(1, 1, 3, 1),
-            requires_grad=False,
+        semantic_ignore_cfg = dict(
+            pipeline_config.get("semantic_ignore_filter", {}) or {}
         )
-        self._kernel_dx = nn.Parameter(
-            torch.tensor([[-0.5, 0.0, 0.5]], dtype=torch.float32).reshape(1, 1, 1, 3),
-            requires_grad=False,
+        self.semantic_ignore_ratio_min = float(
+            semantic_ignore_cfg.get("ratio_min", 0.5)
+        )
+        self.semantic_ignore_ratio_max = float(
+            semantic_ignore_cfg.get("ratio_max", 1.1)
+        )
+        self.semantic_ignore_coverage_min = float(
+            semantic_ignore_cfg.get("coverage_min", 0.9)
+        )
+        self.semantic_ignore_weight = float(
+            semantic_ignore_cfg.get("ignore_weight", 0.1)
         )
 
         self._train_flows_loss_sum = 0.0
         self._train_cellprob_loss_sum = 0.0
-        self._train_div_loss_sum = 0.0
         self._train_loss_count = 0
         self._val_flows_loss_sum = 0.0
         self._val_cellprob_loss_sum = 0.0
-        self._val_div_loss_sum = 0.0
         self._val_loss_count = 0
 
-    def _compute_divergence(self, flows: torch.Tensor) -> torch.Tensor:
-        """对 flow 场计算散度，裁掉最外圈 1 像素避免 padding 伪响应。
-
-        Args:
-            flows: [B, 2, H, W]，通道顺序 (flow_y, flow_x)
-
-        Returns:
-            [B, 1, H-2, W-2] 散度图
-        """
-        vy = flows[:, 0:1]  # [B, 1, H, W]
-        vx = flows[:, 1:2]  # [B, 1, H, W]
-        k_dy = self._kernel_dy.to(flows.device, dtype=flows.dtype)
-        k_dx = self._kernel_dx.to(flows.device, dtype=flows.dtype)
-        dvy_dy = F.conv2d(vy, k_dy, padding=(1, 0))  # [B, 1, H, W]
-        dvx_dx = F.conv2d(vx, k_dx, padding=(0, 1))  # [B, 1, H, W]
-        div = dvy_dy + dvx_dx                         # [B, 1, H, W]
-        return div[:, :, 1:-1, 1:-1]                   # [B, 1, H-2, W-2]
-
-    def _divergence_loss(
-        self,
-        pred_flows: torch.Tensor,
-        gt_flows: torch.Tensor,
-    ) -> torch.Tensor:
-        """散度区域对齐损失（单边 hinge + ignore band）。
-
-        将像素分为三个区域：
-        - core:   div_gt > tau 的原始正区域，惩罚 pred_div < tau
-        - ignore: core 膨胀后的边界缓冲带，不参与 loss
-        - neg:    ignore 之外的远负区域，惩罚 pred_div > tau
-
-        Args:
-            pred_flows: 模型预测 flow [B, 2, H, W]（已在 5× 尺度）
-            gt_flows:   GT flow [B, 2, H, W]（已在 5× 尺度）
-
-        Returns:
-            标量 loss
-        """
-        tau = self._div_eps
-
-        with torch.no_grad():
-            div_gt = self._compute_divergence(gt_flows)
-            core = (div_gt > tau).float()                     # [B, 1, H-2, W-2]
-            dilated = F.max_pool2d(core, kernel_size=3, stride=1, padding=1)
-            dilated = (dilated > 0.5).float()
-            neg = 1.0 - dilated                               # ignore = dilated - core
-
-        div_pred = self._compute_divergence(pred_flows)
-
-        neg_violation = neg * (div_pred > tau).float()
-
-        loss_pos = (core * F.relu(tau - div_pred)).sum() / (core.sum() + 1e-6)
-        loss_neg = (neg * F.relu(div_pred - tau)).sum() / (neg_violation.sum() + 1e-6)
-
-        return loss_pos + loss_neg
-
     def _loss_fn_seg(
-        self, lbl: torch.Tensor, y: torch.Tensor, device: torch.device
+        self,
+        lbl: torch.Tensor,
+        y: torch.Tensor,
+        device: torch.device,
+        semantic_mask: Optional[torch.Tensor] = None,
+        semantic_ignore_valid: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         """
         Calculates the loss function between true labels lbl and prediction y.
@@ -160,30 +130,90 @@ class CellposePipeline(BasePipeline):
             torch.Tensor: Loss value.
         """
         criterion = nn.MSELoss(reduction="mean")
-        criterion2 = nn.BCEWithLogitsLoss(reduction="mean")
-        
-        veci = 5.0 * lbl[:, -2:]  
+
+        # lbl: [mask, flow_y, flow_x]
+        # y:   [pred_flow_y, pred_flow_x, pred_cellprob_logit]
+        cell_mask = (lbl[:, -3:-2] > 0.5).to(y.dtype)
+        veci = 5.0 * lbl[:, -2:]
         pred_flows = y[:, -3:-1]
-        loss_mse = criterion(pred_flows, veci)  
+
+        loss_mse = criterion(pred_flows, veci)
         loss_mse /= 2.0
-        
-        loss_bce = criterion2(y[:, -1], (lbl[:, -3] > 0.5).to(y.dtype))
 
-        # loss_div = self._divergence_loss(pred_flows, veci)
-        loss_div = torch.tensor(0.0)
+        if semantic_mask is None:
+            loss_bce = F.binary_cross_entropy_with_logits(y[:, -1], cell_mask[:, 0])
+        else:
+            semantic_mask = (semantic_mask > 0.5).to(
+                device=y.device, dtype=torch.bool
+            )
+            if semantic_mask.ndim != 4 or semantic_mask.shape[1] != 1:
+                raise ValueError(
+                    f"semantic_mask should be [B,1,H,W], got {tuple(semantic_mask.shape)}"
+                )
+            if semantic_mask.shape[0] != cell_mask.shape[0]:
+                raise ValueError(
+                    "semantic_mask batch size does not match cell_mask: "
+                    f"{semantic_mask.shape[0]} vs {cell_mask.shape[0]}"
+                )
+            if semantic_mask.shape[-2:] != cell_mask.shape[-2:]:
+                semantic_mask = F.interpolate(
+                    semantic_mask.float(),
+                    size=cell_mask.shape[-2:],
+                    mode="nearest",
+                ).to(dtype=torch.bool)
+            if semantic_ignore_valid is None:
+                semantic_ignore_valid = torch.ones(
+                    (cell_mask.shape[0], 1, 1, 1),
+                    device=y.device,
+                    dtype=torch.bool,
+                )
+            else:
+                semantic_ignore_valid = semantic_ignore_valid.to(
+                    device=y.device, dtype=torch.bool
+                )
+                if semantic_ignore_valid.ndim == 1:
+                    semantic_ignore_valid = semantic_ignore_valid.view(-1, 1, 1, 1)
+                elif semantic_ignore_valid.ndim == 2:
+                    semantic_ignore_valid = semantic_ignore_valid.view(
+                        semantic_ignore_valid.shape[0], 1, 1, 1
+                    )
+                elif semantic_ignore_valid.ndim == 3:
+                    semantic_ignore_valid = semantic_ignore_valid.unsqueeze(1)
+                if (
+                    semantic_ignore_valid.ndim != 4
+                    or semantic_ignore_valid.shape[0] != cell_mask.shape[0]
+                    or semantic_ignore_valid.shape[1] != 1
+                ):
+                    raise ValueError(
+                        "semantic_ignore_valid should be broadcastable to [B,1,H,W], "
+                        f"got {tuple(semantic_ignore_valid.shape)}"
+                    )
+            instance_foreground = cell_mask > 0.5
+            ignore_mask = (
+                semantic_ignore_valid
+                & semantic_mask
+                & (~instance_foreground)
+            )
+            bce = F.binary_cross_entropy_with_logits(
+                y[:, -1:], cell_mask, reduction="none"
+            )
+            bce_weight = torch.ones_like(bce)
+            bce_weight = torch.where(
+                ignore_mask,
+                bce_weight.new_full((), self.semantic_ignore_weight),
+                bce_weight,
+            )
+            loss_bce = (bce * bce_weight).sum() / bce_weight.sum().clamp_min(1.0)
 
-        loss = loss_mse + loss_bce + self._div_lambda * loss_div
-        # logger.info("loss_mse: %.4f, loss_bce: %.4f, loss_div: %.4f", loss_mse.item(), loss_bce.item(), loss_div.item())
+        loss = loss_mse + loss_bce
 
         if self.model.training:
             self._train_flows_loss_sum += loss_mse.item()
             self._train_cellprob_loss_sum += loss_bce.item()
-            self._train_div_loss_sum += loss_div.item()
             self._train_loss_count += 1
         else:
             self._val_flows_loss_sum += loss_mse.item()
             self._val_cellprob_loss_sum += loss_bce.item()
-            self._val_div_loss_sum += loss_div.item()
             self._val_loss_count += 1
 
         return loss
@@ -302,14 +332,63 @@ class CellposePipeline(BasePipeline):
             if flow is not None:
                 flow = self._to_float_tensor(flow)
 
-        mask = (mask > 0.5).float() 
-        targets = {"mask": mask.to(self.device)}
+        mask = (mask > 0.5).float()
+        targets = {
+            "mask": mask.to(self.device),
+        }
+        semantic_mask = data.get("semantic_mask", None)
+        if semantic_mask is not None:
+            semantic_mask = self._to_float_tensor(semantic_mask)
+            if semantic_mask.ndim == 2:
+                semantic_mask = semantic_mask.unsqueeze(0).unsqueeze(0)
+            elif semantic_mask.ndim == 3:
+                if label.ndim == 4 and semantic_mask.shape[0] == label.shape[0]:
+                    semantic_mask = semantic_mask.unsqueeze(1)
+                else:
+                    semantic_mask = semantic_mask.unsqueeze(0)
+            if semantic_mask.ndim != 4 or semantic_mask.shape[1] != 1:
+                raise ValueError(
+                    f"semantic_mask should be [B,1,H,W], got {tuple(semantic_mask.shape)}"
+                )
+            targets["semantic_mask"] = (semantic_mask > 0.5).float().to(self.device)
+            ratio = data.get("ratio", None)
+            coverage = data.get("coverage", None)
+            if ratio is not None and coverage is not None:
+                ratio = self._to_float_tensor(ratio).to(self.device).view(-1)
+                coverage = self._to_float_tensor(coverage).to(self.device).view(-1)
+                if ratio.shape[0] != semantic_mask.shape[0]:
+                    raise ValueError(
+                        "ratio batch size does not match semantic_mask: "
+                        f"{ratio.shape[0]} vs {semantic_mask.shape[0]}"
+                    )
+                if coverage.shape[0] != semantic_mask.shape[0]:
+                    raise ValueError(
+                        "coverage batch size does not match semantic_mask: "
+                        f"{coverage.shape[0]} vs {semantic_mask.shape[0]}"
+                    )
+                semantic_ignore_valid = (
+                    torch.isfinite(ratio)
+                    & torch.isfinite(coverage)
+                    & (ratio >= self.semantic_ignore_ratio_min)
+                    & (ratio <= self.semantic_ignore_ratio_max)
+                    & (coverage >= self.semantic_ignore_coverage_min)
+                )
+                targets["semantic_ignore_valid"] = semantic_ignore_valid.to(
+                    self.device
+                )
         if flow is not None:
             targets["flow"] = flow.to(self.device)
         elif label_type_str == "flow_labels":
             logger.warning("未找到流场数据，Cellpose模型可能无法正常工作")
 
         return {"input": image, "targets": targets}
+
+    @staticmethod
+    def _unwrap_predictions(predictions):
+        """Support models that return either y or (y, feature_vec)."""
+        if isinstance(predictions, (tuple, list)):
+            return predictions[0]
+        return predictions
 
     def compute_loss(
         self, predictions: torch.Tensor, targets: Dict[str, torch.Tensor]
@@ -323,14 +402,42 @@ class CellposePipeline(BasePipeline):
         Returns:
             torch.Tensor: 损失值
         """
+        predictions = self._unwrap_predictions(predictions)
         mask_target = targets["mask"]
         flow_target = targets.get("flow", None)
+        semantic_mask = targets.get("semantic_mask", None)
+        semantic_ignore_valid = targets.get("semantic_ignore_valid", None)
 
         if flow_target is None:
             raise ValueError("Cellpose损失计算需要流场数据，但 targets 中未包含 'flow'")
 
         lbl = torch.cat([mask_target, flow_target], dim=1)  # [B, 3, H, W]
-        return self._loss_fn_seg(lbl, predictions, self.device)
+        loss = self._loss_fn_seg(
+            lbl,
+            predictions,
+            self.device,
+            semantic_mask=semantic_mask,
+            semantic_ignore_valid=semantic_ignore_valid,
+        )
+        return loss
+
+    def train_step(self, batch_data: Dict[str, Any]) -> Dict[str, float]:
+        """训练步骤。"""
+        processed_data = self.prepare_data(batch_data)
+
+        amp_enabled = self.use_bfloat16 or self.use_amp
+        amp_dtype = torch.bfloat16 if self.use_bfloat16 else torch.float16
+
+        with torch.amp.autocast(
+            device_type=self.device.type, enabled=amp_enabled, dtype=amp_dtype
+        ):
+            predictions = self.model(processed_data["input"])
+            loss = self.compute_loss(predictions, processed_data["targets"])
+
+        return {
+            "loss_tensor": loss,
+            "predictions": self._unwrap_predictions(predictions),
+        }
 
     
     def postprocess_predictions(self, predictions: torch.Tensor) -> Dict[str, Any]:
@@ -342,6 +449,7 @@ class CellposePipeline(BasePipeline):
         Returns:
             Dict[str, Any]: 包含原始预测值的字典
         """
+        predictions = self._unwrap_predictions(predictions)
         return {
             "predictions": predictions.detach(),
         }
@@ -354,7 +462,7 @@ class CellposePipeline(BasePipeline):
             data_loader: 数据加载器
             output_dir: 输出目录
         """
-        self.logger.info(f"推理功能未实现，跳过 {dataset_name} 数据集的推理")
+        self.logger.warning(f"推理功能未实现，跳过 {dataset_name} 数据集的推理")
 
     def _init_wandb(self, mode: str = "train"):
         """初始化 wandb。mode 与 BasePipeline.run_inference 一致：inference 时使用 {project}-inference。"""
@@ -393,11 +501,9 @@ class CellposePipeline(BasePipeline):
         super().on_epoch_start(epoch)
         self._train_flows_loss_sum = 0.0
         self._train_cellprob_loss_sum = 0.0
-        self._train_div_loss_sum = 0.0
         self._train_loss_count = 0
         self._val_flows_loss_sum = 0.0
         self._val_cellprob_loss_sum = 0.0
-        self._val_div_loss_sum = 0.0
         self._val_loss_count = 0
         if self.enable_wandb_logging:
             self.epoch_start_time = time.time()
@@ -423,11 +529,6 @@ class CellposePipeline(BasePipeline):
         ``vis_max_images`` 张样本做 wandb 拼图（与原先随机索引后再 forward 等价随机性，
         且不额外跑一遍模型）。
         """
-        ema_applied = False
-        if use_ema and self.ema is not None:
-            self.ema.apply_shadow()
-            ema_applied = True
-
         self.model.eval()
         total_loss = 0.0
         num_batches_val = 0
@@ -436,7 +537,11 @@ class CellposePipeline(BasePipeline):
         amp_dtype = torch.bfloat16 if self.use_bfloat16 else torch.float16
 
         do_vis = self._should_run_val_visualization() and split == "val"
-        k = max(1, self.vis_max_images)
+        k = max(
+            1,
+            self.vis_max_images,
+            self.flow_frequency_vis_max_images if self.flow_frequency_vis_enabled else 0,
+        )
         reservoir: List[dict] = []
         rng = np.random.default_rng()
         sample_count = 0
@@ -452,6 +557,7 @@ class CellposePipeline(BasePipeline):
                 ):
                     predictions = self.model(inputs)
                     loss = self.compute_loss(predictions, targets)
+                    predictions = self._unwrap_predictions(predictions)
 
                 total_loss += loss.item()
                 num_batches_val += 1
@@ -473,19 +579,17 @@ class CellposePipeline(BasePipeline):
                             if j <= k:
                                 reservoir[j - 1] = item
 
-        if ema_applied:
-            self.ema.restore()
-
         if do_vis and reservoir:
             step = self.get_global_step()
             try:
                 vis_image = self._build_flow_visual_wandb_from_reservoir(reservoir)
-                div_image = self._build_div_visual_wandb_from_reservoir(reservoir)
+                freq_images, freq_metrics = self._build_flow_frequency_wandb_from_reservoir(reservoir)
                 payload = {}
                 if vis_image is not None:
-                    payload[f"visual/step_{step}"] = vis_image
-                if div_image is not None:
-                    payload[f"div_visual/step_{step}"] = div_image
+                    payload["visual"] = vis_image
+                for name, freq_image in freq_images.items():
+                    payload[f"flow_frequency_reservoir_{name}"] = freq_image
+                payload.update(freq_metrics)
                 if payload:
                     wandb.log(payload, step=step, commit=False)
             except Exception as e:
@@ -499,7 +603,7 @@ class CellposePipeline(BasePipeline):
         if not reservoir:
             return None
         images_list = []
-        for s in reservoir:
+        for s in reservoir[: self.vis_max_images]:
             img_np = s["img_np"]
             pred_np = s["pred_np"]
             gt_flow = s["gt_flow"]
@@ -521,48 +625,449 @@ class CellposePipeline(BasePipeline):
         caption = "Input | GT Flow | Pred Flow | GT CellProb | Pred CellProb"
         return wandb.Image(grid, caption=caption)
 
-    def _build_div_visual_wandb_from_reservoir(self, reservoir: List[dict]):
-        """与主流场使用同一批水库样本，避免第二次 forward。"""
-        if not reservoir:
-            return None
-        device = self.device
-        gt_stack = torch.stack(
-            [torch.from_numpy(s["gt_flow"]).float() for s in reservoir]
-        ).to(device)
-        pred_stack = torch.stack(
-            [torch.from_numpy(s["pred_np"][:2]).float() for s in reservoir]
-        ).to(device)
-        gt_flows_5x = 5.0 * gt_stack
-        pred_flows = pred_stack
-        div_gt_all = self._compute_divergence(gt_flows_5x)
-        div_pred_all = self._compute_divergence(pred_flows)
-        mask_f = (div_gt_all > self._div_eps).float()
-        mask_f = F.max_pool2d(mask_f, kernel_size=3, stride=1, padding=1)
-        mask_bool = mask_f > 0.5
-        n = len(reservoir)
-        rows = []
-        for i in range(n):
-            dg = div_gt_all[i, 0].cpu().numpy()
-            dp = div_pred_all[i, 0].cpu().numpy()
-            m = mask_bool[i, 0].cpu().numpy().astype(np.uint8) * 255
-            gt_heat = self._div_to_heatmap(dg)
-            pred_heat = self._div_to_heatmap(dp)
-            mask_rgb = np.stack([m, m, m], axis=-1)
-            rows.append(np.concatenate([gt_heat, pred_heat, mask_rgb], axis=1))
-        grid = np.concatenate(rows, axis=0)
-        caption = "GT Div | Pred Div | Mask (dilated)"
-        return wandb.Image(grid, caption=caption)
+    @staticmethod
+    def _safe_float_array(x: np.ndarray) -> np.ndarray:
+        arr = np.asarray(x, dtype=np.float32)
+        return np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0)
 
     @staticmethod
-    def _div_to_heatmap(div: np.ndarray) -> np.ndarray:
-        """将单通道散度图 [H, W] 映射为 RGB 热力图 [H, W, 3] uint8。
-        蓝→白→红 对应 负→零→正。"""
-        vmax = max(abs(div.min()), abs(div.max()), 1e-6)
-        normed = np.clip(div / vmax, -1.0, 1.0)  # [-1, 1]
-        r = np.clip((normed * 127.5 + 127.5), 0, 255).astype(np.uint8)
-        b = np.clip((-normed * 127.5 + 127.5), 0, 255).astype(np.uint8)
-        g = np.clip(255 - np.abs(normed) * 255, 0, 255).astype(np.uint8)
-        return np.stack([r, g, b], axis=-1)
+    def _normalize_to_unit(
+        x: np.ndarray, vmin: Optional[float] = None, vmax: Optional[float] = None
+    ) -> np.ndarray:
+        arr = CellposePipeline._safe_float_array(x)
+        if vmin is None:
+            vmin = float(np.percentile(arr, 1.0))
+        if vmax is None:
+            vmax = float(np.percentile(arr, 99.0))
+        if vmax - vmin < 1e-8:
+            return np.zeros_like(arr, dtype=np.float32)
+        return np.clip((arr - vmin) / (vmax - vmin), 0.0, 1.0).astype(np.float32)
+
+    @staticmethod
+    def _to_heatmap_uint8(
+        x: np.ndarray, vmin: Optional[float] = None, vmax: Optional[float] = None
+    ) -> np.ndarray:
+        normed = CellposePipeline._normalize_to_unit(x, vmin=vmin, vmax=vmax)
+        anchors = np.array(
+            [
+                [0, 0, 64],
+                [0, 128, 255],
+                [0, 255, 128],
+                [255, 255, 0],
+                [255, 0, 0],
+            ],
+            dtype=np.float32,
+        )
+        pos = normed * (len(anchors) - 1)
+        lo = np.floor(pos).astype(np.int32)
+        hi = np.clip(lo + 1, 0, len(anchors) - 1)
+        frac = (pos - lo)[..., None]
+        rgb = anchors[lo] * (1.0 - frac) + anchors[hi] * frac
+        return np.clip(rgb, 0, 255).astype(np.uint8)
+
+    def _fft_power(self, flow_ch: np.ndarray) -> np.ndarray:
+        arr = self._safe_float_array(flow_ch)
+        if self.flow_frequency_subtract_mean:
+            arr = arr - float(arr.mean())
+        if self.flow_frequency_use_hann and arr.ndim == 2:
+            wy = np.hanning(arr.shape[0]).astype(np.float32)
+            wx = np.hanning(arr.shape[1]).astype(np.float32)
+            arr = arr * wy[:, None] * wx[None, :]
+        fft = np.fft.fftshift(np.fft.fft2(arr))
+        return np.abs(fft).astype(np.float64) ** 2
+
+    def _fft_power_image_triplet(
+        self, gt_ch: np.ndarray, pred_ch: np.ndarray, residual_ch: np.ndarray
+    ) -> List[np.ndarray]:
+        powers = [
+            self._fft_power(gt_ch),
+            self._fft_power(pred_ch),
+            self._fft_power(residual_ch),
+        ]
+        logs = [np.log1p(power) for power in powers]
+        joined = np.concatenate([log.ravel() for log in logs])
+        vmin = float(np.percentile(joined, 1.0))
+        vmax = float(np.percentile(joined, 99.5))
+        return [self._to_heatmap_uint8(log, vmin=vmin, vmax=vmax) for log in logs]
+
+    @staticmethod
+    def _hstack_with_separator(panels: List[np.ndarray], sep: int = 2) -> np.ndarray:
+        if not panels:
+            return np.zeros((1, 1, 3), dtype=np.uint8)
+        height = max(panel.shape[0] for panel in panels)
+        padded = []
+        for panel in panels:
+            if panel.shape[0] < height:
+                pad = np.zeros((height - panel.shape[0], panel.shape[1], 3), dtype=np.uint8)
+                panel = np.concatenate([panel, pad], axis=0)
+            padded.append(panel)
+        separator = np.full((height, sep, 3), 255, dtype=np.uint8)
+        row = padded[0]
+        for panel in padded[1:]:
+            row = np.concatenate([row, separator, panel], axis=1)
+        return row
+
+    @staticmethod
+    def _pad_width(image: np.ndarray, width: int) -> np.ndarray:
+        if image.shape[1] >= width:
+            return image
+        pad = np.zeros((image.shape[0], width - image.shape[1], 3), dtype=np.uint8)
+        return np.concatenate([image, pad], axis=1)
+
+    @staticmethod
+    def _resize_image_uint8(image: np.ndarray, height: int, width: int) -> np.ndarray:
+        image = np.asarray(image, dtype=np.uint8)
+        try:
+            import cv2
+
+            return cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA)
+        except Exception:
+            y_idx = np.linspace(0, image.shape[0] - 1, height).round().astype(np.int32)
+            x_idx = np.linspace(0, image.shape[1] - 1, width).round().astype(np.int32)
+            return image[y_idx][:, x_idx]
+
+    @staticmethod
+    def _with_title(image: np.ndarray, title: str) -> np.ndarray:
+        image = np.asarray(image, dtype=np.uint8)
+        title_h = 20
+        bar = np.full((title_h, image.shape[1], 3), 245, dtype=np.uint8)
+        try:
+            import cv2
+
+            cv2.putText(
+                bar,
+                title[:40],
+                (4, 14),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.42,
+                (20, 20, 20),
+                1,
+                cv2.LINE_AA,
+            )
+        except Exception:
+            pass
+        return np.concatenate([bar, image], axis=0)
+
+    @staticmethod
+    def _vstack_with_separator(rows: List[np.ndarray], sep: int = 4) -> np.ndarray:
+        if not rows:
+            return np.zeros((1, 1, 3), dtype=np.uint8)
+        width = max(row.shape[1] for row in rows)
+        padded = [CellposePipeline._pad_width(row, width) for row in rows]
+        separator = np.full((sep, width, 3), 255, dtype=np.uint8)
+        grid = padded[0]
+        for row in padded[1:]:
+            grid = np.concatenate([grid, separator, row], axis=0)
+        return grid
+
+    @staticmethod
+    def _radial_power_spectrum(power: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        power = np.asarray(power, dtype=np.float64)
+        h, w = power.shape
+        yy, xx = np.indices((h, w))
+        cy = (h - 1) / 2.0
+        cx = (w - 1) / 2.0
+        radius = np.sqrt((yy - cy) ** 2 + (xx - cx) ** 2)
+        max_radius = max(float(radius.max()), 1e-8)
+        radius_norm = radius / max_radius
+        n_bins = max(16, min(128, int(max(h, w) // 2)))
+        bin_idx = np.minimum((radius_norm * n_bins).astype(np.int32), n_bins - 1)
+        sums = np.bincount(bin_idx.ravel(), weights=power.ravel(), minlength=n_bins)
+        counts = np.bincount(bin_idx.ravel(), minlength=n_bins).clip(min=1)
+        centers = (np.arange(n_bins, dtype=np.float32) + 0.5) / n_bins
+        return centers, sums / counts
+
+    @staticmethod
+    def _render_radial_spectrum_plot(
+        spectra: List[np.ndarray],
+        height: int,
+        width: int,
+        title: str,
+        labels: Optional[List[str]] = None,
+    ) -> np.ndarray:
+        image = np.full((height, width, 3), 255, dtype=np.uint8)
+        if not spectra:
+            return image
+
+        logs = [np.log1p(CellposePipeline._safe_float_array(s)) for s in spectra]
+        if labels is None:
+            labels = [f"curve_{i}" for i in range(len(logs))]
+
+        try:
+            import os
+
+            os.environ.setdefault("MPLCONFIGDIR", "/tmp/matplotlib")
+            os.makedirs(os.environ["MPLCONFIGDIR"], exist_ok=True)
+
+            from matplotlib.backends.backend_agg import FigureCanvasAgg
+            from matplotlib.figure import Figure
+
+            dpi = 100
+            fig = Figure(figsize=(width / dpi, height / dpi), dpi=dpi)
+            canvas = FigureCanvasAgg(fig)
+            ax = fig.add_subplot(111)
+            for log_spectrum, label in zip(logs, labels):
+                x = np.linspace(0.0, 1.0, len(log_spectrum), dtype=np.float32)
+                ax.plot(x, log_spectrum, linewidth=1.4, label=label)
+            ax.set_title(title, fontsize=9)
+            ax.set_xlabel("normalized radial frequency", fontsize=8)
+            ax.set_ylabel("log1p(mean power)", fontsize=8)
+            ax.grid(True, alpha=0.25, linewidth=0.6)
+            ax.legend(loc="upper right", fontsize=7, framealpha=0.85)
+            ax.tick_params(axis="both", labelsize=7)
+            fig.tight_layout(pad=0.7)
+            canvas.draw()
+            rgba = np.asarray(canvas.buffer_rgba())
+            return rgba[..., :3].copy()
+        except Exception:
+            logger.debug("matplotlib radial spectrum rendering failed", exc_info=True)
+
+        colors = [
+            np.array([31, 119, 180], dtype=np.uint8),
+            np.array([214, 39, 40], dtype=np.uint8),
+            np.array([44, 160, 44], dtype=np.uint8),
+        ]
+        joined = np.concatenate([log.ravel() for log in logs])
+        vmin = float(np.percentile(joined, 1.0))
+        vmax = float(np.percentile(joined, 99.0))
+        if vmax - vmin < 1e-8:
+            return image
+
+        left = 6
+        right = max(left + 1, width - 4)
+        top = 4
+        bottom = max(top + 1, height - 6)
+        image[bottom : bottom + 1, left:right] = 0
+        image[top:bottom, left : left + 1] = 0
+
+        for curve_idx, log_spectrum in enumerate(logs):
+            normed = np.clip((log_spectrum - vmin) / (vmax - vmin), 0.0, 1.0)
+            xs = np.linspace(left, right - 1, len(normed))
+            ys = bottom - normed * (bottom - top)
+            color = colors[curve_idx % len(colors)]
+            for i in range(len(xs) - 1):
+                n = int(max(abs(xs[i + 1] - xs[i]), abs(ys[i + 1] - ys[i]))) + 1
+                line_x = np.linspace(xs[i], xs[i + 1], n).round().astype(np.int32)
+                line_y = np.linspace(ys[i], ys[i + 1], n).round().astype(np.int32)
+                valid = (
+                    (line_x >= 0)
+                    & (line_x < width)
+                    & (line_y >= 0)
+                    & (line_y < height)
+                )
+                image[line_y[valid], line_x[valid]] = color
+
+        legend_y = 4
+        for idx, color in enumerate(colors[: len(spectra)]):
+            x0 = width - 36
+            y0 = legend_y + idx * 8
+            image[y0 : y0 + 4, x0 : x0 + 24] = color
+        return image
+
+    def _high_freq_ratio(self, power: np.ndarray) -> float:
+        power = np.asarray(power, dtype=np.float64)
+        h, w = power.shape
+        yy, xx = np.indices((h, w))
+        cy = (h - 1) / 2.0
+        cx = (w - 1) / 2.0
+        radius = np.sqrt((yy - cy) ** 2 + (xx - cx) ** 2)
+        radius_norm = radius / max(float(radius.max()), 1e-8)
+        total = float(power.sum())
+        if total <= 1e-12:
+            return 0.0
+        cutoff = float(np.clip(self.flow_frequency_high_freq_cutoff, 0.0, 1.0))
+        return float(power[radius_norm > cutoff].sum() / total)
+
+    @staticmethod
+    def _flow_gradient_magnitude(flow: np.ndarray) -> np.ndarray:
+        flow = CellposePipeline._safe_float_array(flow)
+        if flow.shape[-2] < 2 or flow.shape[-1] < 2:
+            return np.zeros(flow.shape[-2:], dtype=np.float32)
+        fy = flow[0]
+        fx = flow[1]
+        dfy_dy, dfy_dx = np.gradient(fy)
+        dfx_dy, dfx_dx = np.gradient(fx)
+        grad = np.sqrt(dfy_dy ** 2 + dfy_dx ** 2 + dfx_dy ** 2 + dfx_dx ** 2)
+        return grad.astype(np.float32)
+
+    def _flow_frequency_metrics_for_sample(
+        self, gt_flow: np.ndarray, pred_flow: np.ndarray
+    ) -> Dict[str, float]:
+        metrics = {}
+        residual = pred_flow - gt_flow
+        for axis_name, axis_idx in (("y", 0), ("x", 1)):
+            ratios = {}
+            for name, flow in (
+                ("gt", gt_flow),
+                ("pred", pred_flow),
+                ("residual", residual),
+            ):
+                ratio = self._high_freq_ratio(self._fft_power(flow[axis_idx]))
+                ratios[name] = ratio
+                metrics[f"high_freq_ratio_{name}_{axis_name}"] = ratio
+            metrics[f"high_freq_ratio_delta_pred_minus_gt_{axis_name}"] = (
+                ratios["pred"] - ratios["gt"]
+            )
+        return metrics
+
+    def _build_flow_frequency_wandb_from_reservoir(
+        self, reservoir: List[dict]
+    ) -> tuple[Dict[str, wandb.Image], Dict[str, float]]:
+        if not self.flow_frequency_vis_enabled or not reservoir:
+            return {}, {}
+
+        fft_rows = []
+        gradient_rows = []
+        radial_spectra: Dict[str, Dict[str, List[np.ndarray]]] = {
+            "y": {"gt": [], "pred": [], "residual": []},
+            "x": {"gt": [], "pred": [], "residual": []},
+        }
+        metric_values: Dict[str, List[float]] = {}
+        samples = reservoir[: self.flow_frequency_vis_max_images]
+        panel_size = self.flow_frequency_panel_size
+        for sample_idx, sample in enumerate(samples):
+            gt_flow = 5.0 * self._safe_float_array(sample["gt_flow"][:2])
+            pred_flow = self._safe_float_array(sample["pred_np"][:2])
+            residual = pred_flow - gt_flow
+
+            for key, value in self._flow_frequency_metrics_for_sample(gt_flow, pred_flow).items():
+                metric_values.setdefault(key, []).append(value)
+
+            row_fft_panels = []
+            for axis_name, axis_idx in (("y", 0), ("x", 1)):
+                axis_fft_panels = self._fft_power_image_triplet(
+                    gt_flow[axis_idx],
+                    pred_flow[axis_idx],
+                    residual[axis_idx],
+                )
+                labels = (
+                    f"s{sample_idx} gt_{axis_name}",
+                    f"s{sample_idx} pred_{axis_name}",
+                    f"s{sample_idx} residual_{axis_name}",
+                )
+                row_fft_panels.extend(
+                    [
+                        self._with_title(
+                            self._resize_image_uint8(panel, panel_size, panel_size),
+                            label,
+                        )
+                        for panel, label in zip(axis_fft_panels, labels)
+                    ]
+                )
+
+                for name, flow in (
+                    ("gt", gt_flow),
+                    ("pred", pred_flow),
+                    ("residual", residual),
+                ):
+                    power = self._fft_power(flow[axis_idx])
+                    radial_spectra[axis_name][name].append(
+                        self._radial_power_spectrum(power)[1]
+                    )
+            fft_rows.append(self._hstack_with_separator(row_fft_panels))
+
+            gt_grad = self._flow_gradient_magnitude(gt_flow)
+            pred_grad = self._flow_gradient_magnitude(pred_flow)
+            residual_grad = self._flow_gradient_magnitude(residual)
+            grad_error = np.abs(pred_grad - gt_grad)
+            grad_joined = np.concatenate(
+                [
+                    gt_grad.ravel(),
+                    pred_grad.ravel(),
+                    grad_error.ravel(),
+                    residual_grad.ravel(),
+                ]
+            )
+            grad_vmin = float(np.percentile(grad_joined, 1.0))
+            grad_vmax = float(np.percentile(grad_joined, 99.0))
+            gradient_panels = (
+                ("gt_grad", gt_grad),
+                ("pred_grad", pred_grad),
+                ("abs_grad_error", grad_error),
+                ("residual_grad", residual_grad),
+            )
+            gradient_rows.append(
+                self._hstack_with_separator(
+                    [
+                        self._with_title(
+                            self._resize_image_uint8(
+                                self._to_heatmap_uint8(
+                                    panel,
+                                    vmin=grad_vmin,
+                                    vmax=grad_vmax,
+                                ),
+                                panel_size,
+                                panel_size,
+                            ),
+                            f"s{sample_idx} {label}",
+                        )
+                        for label, panel in gradient_panels
+                    ]
+                )
+            )
+
+        if not fft_rows and not gradient_rows:
+            return {}, {}
+
+        radial_panels = []
+        for axis_name in ("y", "x"):
+            mean_spectra = []
+            for name in ("gt", "pred", "residual"):
+                spectra = radial_spectra[axis_name][name]
+                if spectra:
+                    mean_spectra.append(np.mean(np.stack(spectra, axis=0), axis=0))
+            if mean_spectra:
+                radial_plot = self._render_radial_spectrum_plot(
+                    mean_spectra,
+                    height=max(panel_size, 220),
+                    width=max(panel_size * 3, 520),
+                    title=f"Reservoir Mean Radial Power Spectrum - flow_{axis_name}",
+                    labels=["GT mean", "Pred mean", "Residual mean"],
+                )
+                radial_panels.append(radial_plot)
+
+        images = {}
+        if fft_rows:
+            fft_grid = self._vstack_with_separator(fft_rows)
+            images["fft"] = wandb.Image(
+                fft_grid,
+                caption=(
+                    "Rows are reservoir samples. Columns: "
+                    "gt_y, pred_y, residual_y, gt_x, pred_x, residual_x. "
+                    "Residual = Pred - GT. GT flow scaled by 5.0."
+                ),
+            )
+        if radial_panels:
+            radial_grid = self._hstack_with_separator(radial_panels, sep=8)
+            images["radial"] = wandb.Image(
+                radial_grid,
+                caption=(
+                    "Reservoir mean radial power spectra. Blue=GT, red=Pred, "
+                    "green=Residual. Residual = Pred - GT."
+                ),
+            )
+        if gradient_rows:
+            gradient_grid = self._vstack_with_separator(gradient_rows)
+            images["gradient"] = wandb.Image(
+                gradient_grid,
+                caption=(
+                    "Rows are reservoir samples. Columns: GT |grad flow|, "
+                    "Pred |grad flow|, abs gradient error, |grad residual flow|. "
+                    "Gradient is computed on the combined 2D flow field."
+                ),
+            )
+
+        metrics = {
+            f"flow_frequency_reservoir/{key}": float(np.mean(values))
+            for key, values in metric_values.items()
+            if values
+        }
+        metrics["flow_frequency_reservoir/samples"] = float(len(samples))
+        metrics["flow_frequency_reservoir/high_freq_cutoff"] = float(
+            np.clip(self.flow_frequency_high_freq_cutoff, 0.0, 1.0)
+        )
+
+        return images, metrics
 
     def on_epoch_callback(
         self, epoch: int, train_metrics: Dict[str, float], val_metrics: Dict[str, float]
@@ -588,7 +1093,6 @@ class CellposePipeline(BasePipeline):
         if self._train_loss_count > 0:
             log_data["train_metrics/flows_loss"] = self._train_flows_loss_sum / self._train_loss_count
             log_data["train_metrics/cellprob_loss"] = self._train_cellprob_loss_sum / self._train_loss_count
-            log_data["train_metrics/div_loss"] = self._train_div_loss_sum / self._train_loss_count
 
         if "loss" in val_metrics:
             log_data["val_loss"] = val_metrics["loss"]
@@ -596,7 +1100,6 @@ class CellposePipeline(BasePipeline):
         if self._val_loss_count > 0:
             log_data["val_metrics/flows_loss"] = self._val_flows_loss_sum / self._val_loss_count
             log_data["val_metrics/cellprob_loss"] = self._val_cellprob_loss_sum / self._val_loss_count
-            log_data["val_metrics/div_loss"] = self._val_div_loss_sum / self._val_loss_count
 
         if epoch_time is not None:
             log_data["timing/epoch_time"] = epoch_time

@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import logging
+os.environ.setdefault("MPLCONFIGDIR", "/tmp/matplotlib")
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -54,6 +55,12 @@ class CellposePipelineV2(InstanceMetricPipeline):
         self.niter = pipeline_config.get("niter", 200)
         self.stitch_threshold = pipeline_config.get("stitch_threshold", 0.0)
         self.do_3D = pipeline_config.get("do_3D", False)
+        self.tile_bsize = int(
+            pipeline_config.get(
+                "bsize",
+                config.get("model", {}).get("bsize", 256),
+            )
+        )
 
         # 可视化配置
         vis_cfg = config.get("visualization", {})
@@ -61,6 +68,28 @@ class CellposePipelineV2(InstanceMetricPipeline):
         self.val_visual_images = int(vis_cfg.get("val_visual_images", 4))
         self.test_visual_images = int(vis_cfg.get("test_visual_images", 4))
         self.train_visual_images = int(vis_cfg.get("train_visual_images", 0))
+        self.inference_visualize_all = bool(
+            vis_cfg.get("inference_visualize_all", True)
+        )
+        self.inference_visual_max_images = int(
+            vis_cfg.get("inference_visual_max_images", 0)
+        )
+        self.inference_visual_log_batch_size = max(
+            1,
+            int(vis_cfg.get("inference_visual_log_batch_size", 16)),
+        )
+        flow_freq_cfg = vis_cfg.get("flow_frequency", {})
+        self.flow_frequency_vis_enabled = bool(flow_freq_cfg.get("enabled", True))
+        self.flow_frequency_max_images = int(flow_freq_cfg.get("max_images", 0))
+        self.flow_frequency_high_freq_cutoff = float(
+            flow_freq_cfg.get("high_freq_cutoff", 0.35)
+        )
+        self.flow_frequency_use_hann = bool(
+            flow_freq_cfg.get("use_hann_window", True)
+        )
+        self.flow_frequency_subtract_mean = bool(
+            flow_freq_cfg.get("subtract_mean", True)
+        )
 
         # wandb 配置
         self.wandb_config = config.get("wandb", {})
@@ -74,6 +103,19 @@ class CellposePipelineV2(InstanceMetricPipeline):
         # 推理计时
         self.inference_start_time: Optional[float] = None
         self.inference_times: Dict[str, float] = {}
+
+    def _model_tile_bsize(
+        self,
+        model: Optional[torch.nn.Module] = None,
+        default: Optional[int] = None,
+    ) -> int:
+        model = self.model if model is None else model
+        bsize = getattr(model, "bsize", None)
+        if bsize is None and hasattr(model, "_orig_mod"):
+            bsize = getattr(model._orig_mod, "bsize", None)
+        if bsize is not None:
+            return int(bsize)
+        return int(self.tile_bsize if default is None else default)
 
     # ================================================================== #
     #  数据准备（仅推理所需；不含 degradation/训练增强）
@@ -109,6 +151,10 @@ class CellposePipelineV2(InstanceMetricPipeline):
         )
 
         if label_type_str == "flow_labels":
+            if label.shape[1] < 3:
+                raise ValueError(
+                    "label_type='flow_labels' 需要 label 为 [mask, flow_y, flow_x]"
+                )
             mask = label[:, 0:1]
             flow = label[:, 1:3]
         else:
@@ -121,10 +167,6 @@ class CellposePipelineV2(InstanceMetricPipeline):
             )
         if image.ndim == 3:
             image = image.unsqueeze(0)
-        # 与 repeat 成 [phase,phase,phase] 的 DataLoader 对齐：仅保留相位通道（同 cellpose_pipeline）
-        if image.ndim == 4 and image.shape[1] > 1:
-            image = image[:, 0:1, :, :]
-
         image = image.to(self.device, non_blocking=True).float()
         mask = mask.to(self.device, non_blocking=True).float()
         if flow is not None:
@@ -132,6 +174,16 @@ class CellposePipelineV2(InstanceMetricPipeline):
                 flow = torch.from_numpy(flow).to(self.device, non_blocking=True).float()
             else:
                 flow = flow.to(self.device, non_blocking=True).float()
+            if flow.ndim == 3:
+                flow = flow.unsqueeze(0)
+            if flow.shape[1] >= 3:
+                # Some datasets store flow labels as [instance_mask, flow_y, flow_x].
+                # Frequency diagnostics should only compare the vector field channels.
+                flow = flow[:, 1:3]
+            elif flow.shape[1] != 2:
+                raise ValueError(
+                    f"flow 需要为 [flow_y, flow_x] 或 [mask, flow_y, flow_x]，实际通道数={flow.shape[1]}"
+                )
 
         targets = {"mask": mask}
         if flow is not None:
@@ -142,6 +194,21 @@ class CellposePipelineV2(InstanceMetricPipeline):
             "targets": targets,
             "mask_path": data.get("mask_path"),
         }
+
+    @staticmethod
+    def _cellpose_model_input(inputs: torch.Tensor) -> np.ndarray:
+        """Build the 3-channel input distribution used by the training pipeline."""
+        inputs_np = inputs.detach().cpu().contiguous().numpy()
+        if inputs_np.shape[1] >= 3:
+            model_input = inputs_np[:, :3]
+        elif inputs_np.shape[1] == 2:
+            third = inputs_np.mean(axis=1, keepdims=True)
+            model_input = np.concatenate([inputs_np, third], axis=1)
+        elif inputs_np.shape[1] == 1:
+            model_input = np.repeat(inputs_np, 3, axis=1)
+        else:
+            raise ValueError(f"输入通道数必须 >=1，实际为 {inputs_np.shape[1]}")
+        return model_input.astype(np.float32, copy=False)
 
     # ================================================================== #
     #  训练接口占位（推理专用 pipeline 不支持训练）
@@ -277,8 +344,11 @@ class CellposePipelineV2(InstanceMetricPipeline):
             original_target_size = dataset._target_size
             dataset._target_size = None
 
-        results = {"pred_mask": [], "cell_probability": [], "gt_mask": []}
-        results_lock = threading.Lock()
+        online_metrics = bool(getattr(self, "enable_metrics", False))
+        if online_metrics:
+            self.reset()
+        metrics_lock = threading.Lock()
+        metric_counts = {"success": 0, "failed": 0, "skipped": 0}
 
         total_batches = len(data_loader)
         postprocess_done = [0]
@@ -326,29 +396,16 @@ class CellposePipelineV2(InstanceMetricPipeline):
                         method="Euler",
                     )
 
-                    with results_lock:
-                        if masks.ndim == 3:
-                            bs = masks.shape[0]
-                            mp = (
-                                mask_path
-                                if isinstance(mask_path, (list, tuple))
-                                else [mask_path] * bs
+                    if online_metrics:
+                        with metrics_lock:
+                            counts = self.update_inference_metric_batch(
+                                masks,
+                                mask_path,
+                                cellprob=cell_prob,
+                                batch_idx=batch_idx,
                             )
-                            results["pred_mask"].extend([masks[i] for i in range(bs)])
-                            results["cell_probability"].extend(
-                                [cell_prob[i] for i in range(bs)]
-                            )
-                            results["gt_mask"].extend(
-                                [mp[i] if i < len(mp) else mp[0] for i in range(bs)]
-                            )
-                        else:
-                            results["pred_mask"].append(masks)
-                            results["cell_probability"].append(cell_prob)
-                            results["gt_mask"].append(
-                                mask_path[0]
-                                if isinstance(mask_path, (list, tuple)) and mask_path
-                                else mask_path
-                            )
+                            for key in metric_counts:
+                                metric_counts[key] += counts[key]
 
                     with counter_lock:
                         postprocess_done[0] += 1
@@ -423,17 +480,13 @@ class CellposePipelineV2(InstanceMetricPipeline):
                     if self.ensemble_enabled and self.model1 is not None:
                         predictions = self._cascade_inference(inputs, data_loader.batch_size)
                     else:
-                        inputs_np = inputs.cpu().contiguous().numpy()
-                        mask_np = mask.cpu().contiguous().numpy()
-                        zeros_ch = np.zeros_like(inputs_np)
-                        model_input = np.concatenate(
-                            [inputs_np, zeros_ch, zeros_ch],
-                            axis=1,
-                        ).astype(np.float32)
+                        model_input = self._cellpose_model_input(inputs)
                         predictions = net_utils.run_net_tiled(
                             self.model, model_input,
                             batch_size=data_loader.batch_size,
-                            augment=False, tile_overlap=0.1, bsize=256,
+                            augment=False,
+                            tile_overlap=0.1,
+                            bsize=self._model_tile_bsize(self.model),
                         )
 
                     cell_prob = predictions[:, :, :, 2:3].squeeze(axis=3)
@@ -506,18 +559,28 @@ class CellposePipelineV2(InstanceMetricPipeline):
             f"{dataset_name} 数据集推理完成 | "
             f"GPU={total_batches}, Mask={postprocess_done[0]}, IO={io_done[0]}"
         )
-        return results
+        if online_metrics:
+            return {
+                "metrics": self.finalize_inference_metrics(
+                    success=metric_counts["success"],
+                    failed=metric_counts["failed"],
+                    skipped=metric_counts["skipped"],
+                )
+            }
+        return None
 
     def _cascade_inference(self, inputs: torch.Tensor, batch_size: int) -> np.ndarray:
         pad_width = 128
         inputs_padded = torch.nn.functional.pad(
-            inputs, pad=(pad_width, pad_width, pad_width, pad_width), mode="reflect"
+            inputs[:,0:1,:,:], pad=(pad_width, pad_width, pad_width, pad_width), mode="reflect"
         )
         inputs_padded = inputs_padded.cpu().contiguous().numpy()
-        # inputs_padded = np.pad(inputs_padded, ((0, 0), (0, max(0, 3 - inputs_padded.shape[1])), (0, 0), (0, 0)), mode="constant")
         predictions = net_utils.run_net_tiled(
             self.model1, inputs_padded,
-            batch_size=batch_size, augment=False, tile_overlap=0.1, bsize=256,
+            batch_size=batch_size,
+            augment=False,
+            tile_overlap=0.1,
+            bsize=self._model_tile_bsize(self.model1, default=256),
         )
         if predictions.ndim == 4:
             predictions = predictions[:, pad_width:-pad_width, pad_width:-pad_width, :]
@@ -525,7 +588,7 @@ class CellposePipelineV2(InstanceMetricPipeline):
             predictions = predictions[pad_width:-pad_width, pad_width:-pad_width, :]
 
         model1_output = np.maximum(predictions, 0).transpose((0, 3, 1, 2))
-        inputs_np = inputs.cpu().contiguous().numpy()
+        inputs_np = inputs[:,0:1,:,:].cpu().contiguous().numpy()
         zeros_ch = np.zeros_like(inputs_np)
         model_input = np.concatenate(
             [inputs_np, 0.5 * model1_output, zeros_ch],
@@ -534,7 +597,10 @@ class CellposePipelineV2(InstanceMetricPipeline):
 
         return net_utils.run_net_tiled(
             self.model, model_input,
-            batch_size=batch_size, augment=False, tile_overlap=0.1, bsize=256,
+            batch_size=batch_size,
+            augment=False,
+            tile_overlap=0.1,
+            bsize=self._model_tile_bsize(self.model),
         )
 
     def save_inference_results(
@@ -643,98 +709,448 @@ class CellposePipelineV2(InstanceMetricPipeline):
             return self.data_manager.create_test_loader()
         return None
 
-    @torch.no_grad()
-    def _sample_and_visualize(
-        self, split: str, max_images: int
-    ) -> Tuple[List[np.ndarray], List[np.ndarray], List[np.ndarray]]:
-        loader = self._get_loader_by_split(split)
-        if loader is None:
-            return [], [], []
-
-        dataset = getattr(loader, "dataset", None)
+    def _select_visualization_indices(self, dataset, max_images: int) -> List[int]:
         if dataset is None or len(dataset) == 0 or max_images <= 0:
-            return [], [], []
+            return []
+
+        if self.inference_visualize_all:
+            n = len(dataset)
+            if self.inference_visual_max_images > 0:
+                n = min(n, self.inference_visual_max_images)
+            return list(range(n))
 
         k = min(max_images, len(dataset))
         seed = self.config.get("seed")
         rng = np.random.default_rng(seed if seed is not None else None)
-        indices = rng.choice(len(dataset), size=k, replace=False).tolist()
+        return rng.choice(len(dataset), size=k, replace=False).tolist()
 
-        samples = []
-        for i in indices:
-            try:
-                samples.append(dataset[int(i)])
-            except Exception as e:
-                logger.warning(f"获取样本 {i} 失败: {e}")
-        if not samples:
-            return [], [], []
+    @staticmethod
+    def _get_sample_path(image_paths: Any, index: int) -> Optional[Any]:
+        if isinstance(image_paths, (list, tuple)) and index < len(image_paths):
+            return image_paths[index]
+        if image_paths:
+            return image_paths
+        return None
+
+    @staticmethod
+    def _prepare_raw_image_for_visualization(image: np.ndarray) -> Optional[np.ndarray]:
+        arr = np.asarray(image)
+        arr = np.squeeze(arr)
+        while arr.ndim > 3:
+            arr = arr[0]
+
+        if arr.ndim == 3 and arr.shape[0] <= 4 and arr.shape[-1] > 4:
+            arr = np.moveaxis(arr, 0, -1)
+
+        if arr.ndim == 3:
+            if arr.shape[-1] == 1:
+                arr = arr[..., 0]
+            elif arr.shape[-1] == 2:
+                zero = np.zeros_like(arr[..., :1])
+                arr = np.concatenate([arr, zero], axis=-1)
+            elif arr.shape[-1] > 3:
+                arr = arr[..., :3]
+
+        if arr.ndim not in (2, 3):
+            return None
+        return np.ascontiguousarray(arr)
+
+    @classmethod
+    def _load_raw_image_for_visualization(cls, image_path: Any) -> Optional[np.ndarray]:
+        if image_path is None:
+            return None
+        path_str = str(image_path)
+        if not path_str:
+            return None
+
+        path = Path(path_str)
+        if not path.exists():
+            logger.warning(f"可视化原图不存在: {path}")
+            return None
 
         try:
-            batch = default_collate(samples)
+            if path.suffix.lower() in {".tif", ".tiff"}:
+                import tifffile
+
+                image = tifffile.imread(str(path))
+            else:
+                image = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+                if image is None:
+                    logger.warning(f"cv2.imread 无法加载可视化原图: {path}")
+                    return None
+                if image.ndim == 3:
+                    if image.shape[-1] == 4:
+                        image = cv2.cvtColor(image, cv2.COLOR_BGRA2RGB)
+                    elif image.shape[-1] >= 3:
+                        image = cv2.cvtColor(image[..., :3], cv2.COLOR_BGR2RGB)
+            return cls._prepare_raw_image_for_visualization(image)
         except Exception as e:
-            logger.warning(f"组装 batch 失败: {e}")
-            return [], [], []
+            logger.warning(f"加载可视化原图失败 {path}: {e}")
+            return None
+
+    @staticmethod
+    def _raw_image_matches_masks(
+        raw_image: Optional[np.ndarray],
+        gt_mask: Optional[np.ndarray],
+        pred_mask: Optional[np.ndarray],
+    ) -> bool:
+        if raw_image is None:
+            return False
+        image_shape = raw_image.shape[:2]
+        for mask in (gt_mask, pred_mask):
+            if mask is None:
+                continue
+            mask_arr = np.asarray(mask).squeeze()
+            if mask_arr.ndim < 2 or mask_arr.shape[-2:] != image_shape:
+                return False
+        return True
+
+    @torch.no_grad()
+    def _run_visualization_inference(
+        self, split: str, max_images: int
+    ) -> Tuple[List[np.ndarray], List[np.ndarray], List[np.ndarray], List[Dict[str, Any]]]:
+        loader = self._get_loader_by_split(split)
+        if loader is None:
+            return [], [], [], []
+
+        dataset = getattr(loader, "dataset", None)
+        indices = self._select_visualization_indices(dataset, max_images)
+        if not indices:
+            return [], [], [], []
 
         self.model.eval()
-        processed = self.prepare_data(batch)
-        inputs = processed["input"]
-        targets = processed["targets"]
-        mask = targets["mask"]
+        images: List[np.ndarray] = []
+        gt_masks: List[np.ndarray] = []
+        pred_list: List[np.ndarray] = []
+        frequency_records: List[Dict[str, Any]] = []
 
-        # 与 inference_dataset 完全一致：tiling / 级联（避免单次 self.model() 结果与推理脱节导致 pred 近似全空、轮廓不可见）
-        bs = inputs.shape[0]
-        with torch.no_grad():
+        chunk_size = int(getattr(loader, "batch_size", None) or 1)
+        chunk_size = max(1, min(chunk_size, self.inference_visual_log_batch_size))
+        for start in range(0, len(indices), chunk_size):
+            chunk_indices = indices[start : start + chunk_size]
+            samples = []
+            kept_indices = []
+            for i in chunk_indices:
+                try:
+                    samples.append(dataset[int(i)])
+                    kept_indices.append(int(i))
+                except Exception as e:
+                    logger.warning(f"获取样本 {i} 失败: {e}")
+            if not samples:
+                continue
+
+            try:
+                batch = default_collate(samples)
+            except Exception as e:
+                logger.warning(f"组装 batch 失败: {e}")
+                continue
+
+            processed = self.prepare_data(batch)
+            inputs = processed["input"]
+            targets = processed["targets"]
+
+            # 与 inference_dataset 完全一致：tiling / 级联，避免可视化和实际推理路径不一致。
+            bs = inputs.shape[0]
             if self.ensemble_enabled and self.model1 is not None:
                 pred_np = self._cascade_inference(inputs, bs)
             else:
-                inputs_np = inputs.cpu().contiguous().numpy()
-                mask_np = mask.cpu().contiguous().numpy()
-                zeros_np = np.zeros_like(inputs_np)
-                model_input = np.concatenate(
-                    [inputs_np, 0.5 * mask_np, zeros_np], axis=1
-                ).astype(np.float32)
+                model_input = self._cellpose_model_input(inputs)
                 pred_np = net_utils.run_net_tiled(
                     self.model,
                     model_input,
                     batch_size=bs,
                     augment=False,
                     tile_overlap=0.1,
-                    bsize=256,
+                    bsize=self._model_tile_bsize(self.model),
                 )
-        # tiled / cascade 输出 [B, H, W, C]，postprocess 需要 [B, C, H, W]
-        preds_raw = (
-            torch.from_numpy(np.ascontiguousarray(pred_np))
-            .permute(0, 3, 1, 2)
-            .float()
-        )
-        if inputs.is_cuda:
-            preds_raw = preds_raw.to(inputs.device, non_blocking=True)
-        post = self.postprocess_predictions(preds_raw)
-        pred_masks = post.get("pred_masks", None)
 
-        images: List[np.ndarray] = []
-        gt_masks: List[np.ndarray] = []
-        pred_list: List[np.ndarray] = []
+            # tiled / cascade 输出 [B, H, W, C]，postprocess 需要 [B, C, H, W]
+            preds_raw = (
+                torch.from_numpy(np.ascontiguousarray(pred_np))
+                .permute(0, 3, 1, 2)
+                .float()
+            )
+            if inputs.is_cuda:
+                preds_raw = preds_raw.to(inputs.device, non_blocking=True)
+            post = self.postprocess_predictions(preds_raw)
+            pred_masks = post.get("pred_masks", None)
+            image_paths = batch.get("image_path", [])
+            gt_flow = targets.get("flow", None)
 
-        n = min(k, inputs.shape[0])
-        for j in range(n):
-            img = inputs[j, 0].detach().cpu().numpy()
-            images.append(np.clip(img, 0.0, 1.0))
+            n = min(bs, inputs.shape[0])
+            for j in range(n):
+                sample_path = self._get_sample_path(image_paths, j)
 
-            gt = targets["mask"][j].detach().cpu().numpy()
-            if gt.ndim == 3 and gt.shape[0] == 1:
-                gt = gt[0]
-            gt_masks.append(gt)
+                gt = targets["mask"][j].detach().cpu().numpy()
+                if gt.ndim == 3 and gt.shape[0] == 1:
+                    gt = gt[0]
 
-            if pred_masks is not None:
-                pm = pred_masks[j] if pred_masks.ndim == 3 else pred_masks
-                if pm.ndim == 3 and pm.shape[0] == 1:
-                    pm = pm[0]
+                if pred_masks is not None:
+                    pm = pred_masks[j] if pred_masks.ndim == 3 else pred_masks
+                    if pm.ndim == 3 and pm.shape[0] == 1:
+                        pm = pm[0]
+                else:
+                    pm = None
+
+                raw_img = self._load_raw_image_for_visualization(sample_path)
+                if self._raw_image_matches_masks(raw_img, gt, pm):
+                    img = raw_img
+                else:
+                    if raw_img is not None:
+                        logger.warning(
+                            "可视化原图尺寸与 mask 不一致，使用模型输入作为底图: "
+                            f"{sample_path}"
+                        )
+                    img = inputs[j].detach().cpu().numpy()
+
+                images.append(img)
+                gt_masks.append(gt)
                 pred_list.append(pm)
-            else:
-                pred_list.append(None)
 
-        return images, gt_masks, pred_list
+                if gt_flow is None or pred_np.shape[-1] < 2:
+                    continue
+                sample_name = (
+                    Path(sample_path).stem
+                    if sample_path is not None
+                    else f"{split}_{kept_indices[j]}"
+                )
+                frequency_records.append(
+                    {
+                        "sample_index": kept_indices[j],
+                        "sample_name": sample_name,
+                        "image_path": str(sample_path) if sample_path is not None else "",
+                        "gt_flow": gt_flow[j].detach().cpu().float().numpy()[:2],
+                        "pred_flow": pred_np[j, :, :, :2].transpose(2, 0, 1).astype(np.float32),
+                    }
+                )
+
+        return images, gt_masks, pred_list, frequency_records
+
+    @staticmethod
+    def _safe_float_array(x: np.ndarray) -> np.ndarray:
+        arr = np.asarray(x, dtype=np.float32)
+        return np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0)
+
+    def _fft_power(self, flow_ch: np.ndarray) -> np.ndarray:
+        arr = self._safe_float_array(flow_ch)
+        if self.flow_frequency_subtract_mean:
+            arr = arr - float(arr.mean())
+        if self.flow_frequency_use_hann and arr.ndim == 2:
+            wy = np.hanning(arr.shape[0]).astype(np.float32)
+            wx = np.hanning(arr.shape[1]).astype(np.float32)
+            arr = arr * wy[:, None] * wx[None, :]
+        fft = np.fft.fftshift(np.fft.fft2(arr))
+        return np.abs(fft).astype(np.float64) ** 2
+
+    @staticmethod
+    def _radial_power_spectrum(power: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        power = np.asarray(power, dtype=np.float64)
+        h, w = power.shape
+        yy, xx = np.indices((h, w))
+        cy = (h - 1) / 2.0
+        cx = (w - 1) / 2.0
+        radius = np.sqrt((yy - cy) ** 2 + (xx - cx) ** 2)
+        radius_norm = radius / max(float(radius.max()), 1e-8)
+        n_bins = max(16, min(128, int(max(h, w) // 2)))
+        bin_idx = np.minimum((radius_norm * n_bins).astype(np.int32), n_bins - 1)
+        sums = np.bincount(bin_idx.ravel(), weights=power.ravel(), minlength=n_bins)
+        counts = np.bincount(bin_idx.ravel(), minlength=n_bins).clip(min=1)
+        centers = (np.arange(n_bins, dtype=np.float32) + 0.5) / n_bins
+        return centers, sums / counts
+
+    def _high_freq_ratio(self, power: np.ndarray) -> float:
+        power = np.asarray(power, dtype=np.float64)
+        h, w = power.shape
+        yy, xx = np.indices((h, w))
+        cy = (h - 1) / 2.0
+        cx = (w - 1) / 2.0
+        radius = np.sqrt((yy - cy) ** 2 + (xx - cx) ** 2)
+        radius_norm = radius / max(float(radius.max()), 1e-8)
+        total = float(power.sum())
+        if total <= 1e-12:
+            return 0.0
+        cutoff = float(np.clip(self.flow_frequency_high_freq_cutoff, 0.0, 1.0))
+        return float(power[radius_norm > cutoff].sum() / total)
+
+    @staticmethod
+    def _flow_gradient_magnitude(flow: np.ndarray) -> np.ndarray:
+        flow = CellposePipelineV2._safe_float_array(flow)
+        if flow.shape[-2] < 2 or flow.shape[-1] < 2:
+            return np.zeros(flow.shape[-2:], dtype=np.float32)
+        fy = flow[0]
+        fx = flow[1]
+        dfy_dy, dfy_dx = np.gradient(fy)
+        dfx_dy, dfx_dx = np.gradient(fx)
+        return np.sqrt(dfy_dy ** 2 + dfy_dx ** 2 + dfx_dy ** 2 + dfx_dx ** 2)
+
+    def _flow_frequency_metrics(
+        self, gt_flow: np.ndarray, pred_flow: np.ndarray
+    ) -> Dict[str, float]:
+        residual = pred_flow - gt_flow
+        metrics: Dict[str, float] = {}
+        for axis_name, axis_idx in (("y", 0), ("x", 1)):
+            ratios = {}
+            for name, flow in (
+                ("gt", gt_flow),
+                ("pred", pred_flow),
+                ("residual", residual),
+            ):
+                ratio = self._high_freq_ratio(self._fft_power(flow[axis_idx]))
+                ratios[name] = ratio
+                metrics[f"hf_{name}_{axis_name}"] = ratio
+            metrics[f"hf_delta_pred_minus_gt_{axis_name}"] = (
+                ratios["pred"] - ratios["gt"]
+            )
+        return metrics
+
+    def _plot_flow_frequency_diagnostics(self, record: Dict[str, Any]) -> "wandb.Image":
+        gt_flow = 5.0 * self._safe_float_array(record["gt_flow"])
+        pred_flow = self._safe_float_array(record["pred_flow"])
+        residual = pred_flow - gt_flow
+
+        metrics = self._flow_frequency_metrics(gt_flow, pred_flow)
+        fig = plt.figure(figsize=(17, 18), constrained_layout=False)
+        gs = fig.add_gridspec(4, 12, height_ratios=[1.0, 1.0, 1.15, 1.0])
+        fig.suptitle(
+            f"{record['sample_name']} | Flow frequency diagnostics | Residual = Pred - GT",
+            fontsize=13,
+            fontweight="bold",
+        )
+
+        rows = (("flow_y", 0, 0), ("flow_x", 1, 1))
+        cols = (("GT", gt_flow), ("Pred", pred_flow), ("Residual", residual))
+        for row_idx, (axis_name, axis_idx, _) in enumerate(rows):
+            log_powers = [
+                np.log1p(self._fft_power(flow[axis_idx]))
+                for _, flow in cols
+            ]
+            joined = np.concatenate([p.ravel() for p in log_powers])
+            vmin = float(np.percentile(joined, 1.0))
+            vmax = float(np.percentile(joined, 99.5))
+            for col_idx, ((name, _), log_power) in enumerate(zip(cols, log_powers)):
+                ax = fig.add_subplot(gs[row_idx, col_idx * 4 : col_idx * 4 + 4])
+                im = ax.imshow(log_power, cmap="turbo", vmin=vmin, vmax=vmax)
+                ax.set_title(f"FFT power: {name} {axis_name}")
+                ax.set_xticks([])
+                ax.set_yticks([])
+                fig.colorbar(im, ax=ax, fraction=0.046, pad=0.03)
+
+        radial_axes = (
+            fig.add_subplot(gs[2, 0:6]),
+            fig.add_subplot(gs[2, 6:12]),
+        )
+        for ax, (axis_name, axis_idx) in zip(radial_axes, (("flow_y", 0), ("flow_x", 1))):
+            for label, flow in (
+                ("GT", gt_flow),
+                ("Pred", pred_flow),
+                ("Residual", residual),
+            ):
+                centers, spectrum = self._radial_power_spectrum(
+                    self._fft_power(flow[axis_idx])
+                )
+                ax.plot(centers, np.log1p(spectrum), linewidth=1.5, label=label)
+            ax.axvline(
+                self.flow_frequency_high_freq_cutoff,
+                color="black",
+                linestyle="--",
+                linewidth=1.0,
+                alpha=0.65,
+                label="high-freq cutoff",
+            )
+            ax.set_title(
+                f"Radial spectrum {axis_name} | "
+                f"hf GT={metrics[f'hf_gt_{axis_name[-1]}']:.3f}, "
+                f"Pred={metrics[f'hf_pred_{axis_name[-1]}']:.3f}, "
+                f"Residual={metrics[f'hf_residual_{axis_name[-1]}']:.3f}"
+            )
+            ax.set_xlabel("normalized radial frequency")
+            ax.set_ylabel("log1p(mean power)")
+            ax.grid(True, alpha=0.3)
+            ax.legend(fontsize=8)
+
+        gt_grad = self._flow_gradient_magnitude(gt_flow)
+        pred_grad = self._flow_gradient_magnitude(pred_flow)
+        grad_error = np.abs(pred_grad - gt_grad)
+        residual_grad = self._flow_gradient_magnitude(residual)
+
+        panels = (
+            ("GT |grad flow|", gt_grad),
+            ("Pred |grad flow|", pred_grad),
+            ("Abs grad error", grad_error),
+            ("|grad residual flow|", residual_grad),
+        )
+        joined = np.concatenate([panel.ravel() for _, panel in panels])
+        vmin = float(np.percentile(joined, 1.0))
+        vmax = float(np.percentile(joined, 99.0))
+
+        gradient_axes = [
+            fig.add_subplot(gs[3, 0:3]),
+            fig.add_subplot(gs[3, 3:6]),
+            fig.add_subplot(gs[3, 6:9]),
+            fig.add_subplot(gs[3, 9:12]),
+        ]
+        for ax, (title, panel) in zip(gradient_axes, panels):
+            im = ax.imshow(panel, cmap="turbo", vmin=vmin, vmax=vmax)
+            ax.set_title(title)
+            ax.set_xticks([])
+            ax.set_yticks([])
+            fig.colorbar(im, ax=ax, fraction=0.046, pad=0.03)
+
+        caption = (
+            f"{record['sample_name']} | "
+            f"hf_y GT={metrics['hf_gt_y']:.4f}, Pred={metrics['hf_pred_y']:.4f}, "
+            f"Residual={metrics['hf_residual_y']:.4f}, Delta={metrics['hf_delta_pred_minus_gt_y']:.4f}; "
+            f"hf_x GT={metrics['hf_gt_x']:.4f}, Pred={metrics['hf_pred_x']:.4f}, "
+            f"Residual={metrics['hf_residual_x']:.4f}, Delta={metrics['hf_delta_pred_minus_gt_x']:.4f}"
+        )
+        fig.tight_layout(rect=[0.0, 0.0, 1.0, 0.97])
+        img = wandb.Image(fig, caption=caption)
+        plt.close(fig)
+        return img
+
+    def _log_flow_frequency_visualization(
+        self, split: str, records: List[Dict[str, Any]]
+    ):
+        if not records or not self.flow_frequency_vis_enabled or not self._wandb_enabled():
+            return
+        if self.flow_frequency_max_images > 0:
+            records = records[: self.flow_frequency_max_images]
+
+        aggregate: Dict[str, List[float]] = {}
+        diagnostic_images: List[wandb.Image] = []
+        for record in records:
+            gt_flow = 5.0 * self._safe_float_array(record["gt_flow"])
+            pred_flow = self._safe_float_array(record["pred_flow"])
+            metrics = self._flow_frequency_metrics(gt_flow, pred_flow)
+            for key, value in metrics.items():
+                aggregate.setdefault(key, []).append(value)
+            diagnostic_images.append(self._plot_flow_frequency_diagnostics(record))
+
+        payload: Dict[str, Any] = {}
+        for chunk_idx, start in enumerate(
+            range(0, len(diagnostic_images), self.inference_visual_log_batch_size)
+        ):
+            payload[f"{split}/flow_frequency/chunk_{chunk_idx:04d}"] = (
+                diagnostic_images[start : start + self.inference_visual_log_batch_size]
+            )
+        for key, values in aggregate.items():
+            payload[f"{split}/flow_frequency_summary/{key}"] = float(np.mean(values))
+        payload[f"{split}/flow_frequency_summary/samples"] = len(records)
+        payload[f"{split}/flow_frequency_summary/high_freq_cutoff"] = (
+            self.flow_frequency_high_freq_cutoff
+        )
+        wandb.log(payload)
+
+    @staticmethod
+    def _chunk_triplets(
+        images: List[np.ndarray],
+        gts: List[np.ndarray],
+        preds: List[np.ndarray],
+        chunk_size: int,
+    ):
+        for start in range(0, len(images), chunk_size):
+            end = start + chunk_size
+            yield start // chunk_size, images[start:end], gts[start:end], preds[start:end]
 
     def _log_split_visualization(self, split: str, max_images: int, wandb_key: str):
         if not self.enable_visualization or not self._wandb_enabled():
@@ -742,16 +1158,28 @@ class CellposePipelineV2(InstanceMetricPipeline):
         if max_images <= 0:
             return
         try:
-            images, gts, preds = self._sample_and_visualize(split, max_images)
+            images, gts, preds, frequency_records = self._run_visualization_inference(
+                split, max_images
+            )
             if not images:
                 return
-            vis = _generate_sample_visualizations_instance(
-                images, gts, preds,
-                split.capitalize(), max_images,
-                epoch=0, global_step=0,
-            )
-            if vis:
-                wandb.log({wandb_key: vis})
+            for chunk_idx, img_chunk, gt_chunk, pred_chunk in self._chunk_triplets(
+                images, gts, preds, self.inference_visual_log_batch_size
+            ):
+                vis = _generate_sample_visualizations_instance(
+                    img_chunk, gt_chunk, pred_chunk,
+                    split.capitalize(), len(img_chunk),
+                    epoch=0, global_step=0,
+                )
+                if vis:
+                    key = (
+                        wandb_key
+                        if len(images) <= self.inference_visual_log_batch_size
+                        else f"{wandb_key}/chunk_{chunk_idx:04d}"
+                    )
+                    wandb.log({key: vis})
+
+            self._log_flow_frequency_visualization(split, frequency_records)
         except Exception as e:
             logger.warning(f"[{split}] 可视化失败: {e}")
 
@@ -760,7 +1188,10 @@ class CellposePipelineV2(InstanceMetricPipeline):
     # ================================================================== #
     _METRIC_GROUPS = {
         "Detection": ["precision", "recall", "f1_score"],
-        "Panoptic & AP": ["pq", "sq", "rq", "ap_50", "jaccard_50", "paper_ap", "error_rate"],
+        "Panoptic & AP": ["pq", "sq", "rq", "paper_ap"],
+    }
+    _METRIC_DISPLAY_NAMES = {
+        "paper_ap": "ap",
     }
 
     def _log_inference_metrics_grouped(
@@ -811,7 +1242,8 @@ class CellposePipelineV2(InstanceMetricPipeline):
                     ha="center", va="bottom", fontsize=9, fontweight="bold")
 
         ax.set_xticks(list(x))
-        ax.set_xticklabels(names, rotation=30, ha="right")
+        labels = [CellposePipelineV2._METRIC_DISPLAY_NAMES.get(k, k) for k in names]
+        ax.set_xticklabels(labels, rotation=30, ha="right")
         ax.set_ylabel("Value")
         ax.set_title(title, fontweight="bold")
         ax.set_ylim(bottom=0, top=max(m + s for m, s in zip(means, stds)) * 1.18)

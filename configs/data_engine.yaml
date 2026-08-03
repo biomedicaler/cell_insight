@@ -24,8 +24,8 @@ inference:
   save_format: tif
   skip_existing: true
   materialize_legacy_base_masks: true
-  image_batch_size: 8
-  tile_batch_size: 64
+  image_batch_size: 1
+  tile_batch_size: 32
   read_workers: 8
   read_prefetch: 32
   save_workers: 4
@@ -124,7 +124,7 @@ stability:
   tta_transforms:
     - horizontal_flip
     - light_blur
-    - resize_down
+    # - resize_down
 
 image_mask_consistency:
   separation_std_scale: 0.75
