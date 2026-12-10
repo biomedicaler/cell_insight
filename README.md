@@ -1,259 +1,129 @@
-# CellInsight - 深度学习细胞分割项目
+# CellInsight
 
-## 项目简介
+面向细胞图像的模型训练、整图推理、离线评估和 ONNX 导出项目。当前定位是**模块化训练与推理项目**；尚未实现部署服务、任务调度平台或模型注册中心。
 
-CellInsight 是一个基于深度学习的细胞分割项目，专门用于处理显微镜图像中的细胞检测和分割任务。该项目提供了完整的深度学习流水线，包括数据处理、模型训练、质量评估和结果可视化等功能。
+## 支持范围
 
-## 项目特性
+| 模型族 | 实现 | 任务 |
+| --- | --- | --- |
+| Cellpose | SAM / Hiera-SAM2 / DINOv3 | 离线 mask + flow 监督，输出流场与前景概率，重建实例 mask |
+| UNet | 经典 UNet / UNetCNNNet | 图像到图像预测，现有任务为 phase → 荧光强度 |
 
-- 🧬 **专业细胞分割**: 基于 Cellpose 和 Vision Transformer 的先进分割算法
-- 🔄 **大图处理**: 支持大尺寸图像的分块处理和结果合并
-- 📊 **质量评估**: 多种评估指标和可视化工具
-- 🎨 **丰富可视化**: 交互式结果展示和分析工具
-- 🧪 **自动化测试**: 完整的测试框架确保代码质量
-- ⚡ **高性能**: 优化的数据处理和模型推理流程
-- 🔧 **模块化设计**: 高度可扩展的架构，支持多种模型和数据处理方式
-- 📈 **实验跟踪**: 集成 WandB 进行实验管理和可视化
+训练与评估统一使用 CSV。W&B 可选，默认关闭。没有旧模型兼容入口；旧配置迁移见 [精简说明](docs/PROJECT_SIMPLIFICATION.md)。
 
-## 项目结构
+## 目录与职责
 
-```
-CellInsight/
-├── README.md                     # 项目说明文档
-├── requirements.txt              # Python依赖包
-├── setup.py                     # 项目安装配置
-├── environment.yml               # Conda环境配置
-├── train_models.py              # 主训练脚本
-├── src/                         # 源代码目录
-│   ├── __init__.py
-│   ├── models/                  # 神经网络模型
-│   │   ├── __init__.py
-│   │   ├── base_model.py        # 基础模型类
-│   │   ├── auto_factory.py      # 模型自动工厂
-│   │   ├── auto_discovery.py    # 模型自动发现
-│   │   ├── registry.py          # 模型注册器
-│   │   ├── cellpose/            # Cellpose模型实现
-│   │   │   ├── __init__.py
-│   │   │   ├── model.py         # Cellpose模型包装器
-│   │   │   ├── models.py        # Cellpose原始模型
-│   │   │   ├── transformer_mp.py # TransformerMP网络
-│   │   │   ├── vit_sam.py       # ViT-SAM模型
-│   │   │   └── config.yaml      # Cellpose配置
-│   │   └── cell_insight/        # CellInsight模型实现
-│   │       ├── __init__.py
-│   │       └── transformer_mp.py
-│   ├── dataloader/              # 数据加载器
-│   │   ├── __init__.py
-│   │   ├── base_data_manager.py # 基础数据管理器
-│   │   ├── image_data_manager.py # 图像数据管理器
-│   │   ├── coco_data_manager.py # COCO数据管理器
-│   │   ├── data_manager_factory.py # 数据管理器工厂
-│   │   ├── image_dataset.py     # 图像数据集
-│   │   └── coco_dataset.py      # COCO数据集
-│   ├── pipeline/                # 训练流水线
-│   │   ├── __init__.py
-│   │   ├── base_pipeline.py     # 基础流水线
-│   │   ├── cellpose_pipeline.py # Cellpose流水线
-│   │   ├── wandb_pipeline.py    # WandB流水线
-│   │   ├── wandb_cellpose_pipeline.py # WandB Cellpose流水线
-│   │   ├── metric_pipeline.py   # 指标流水线
-│   │   └── visualization_pipeline.py # 可视化流水线
-│   ├── evaluation/              # 质量评估组件
-│   │   ├── __init__.py
-│   │   ├── base_metrics.py      # 评估指标基类
-│   │   └── segmentation_metrics.py # 分割评估指标
-│   ├── training/                # 训练相关
-│   │   ├── __init__.py
-│   │   └── ...
-│   ├── utils/                   # 工具函数
-│   │   ├── __init__.py
-│   │   └── ...
-│   └── visualization/           # 可视化组件
-│       ├── __init__.py
-│       └── ...
-├── tests/                       # 测试目录
-│   ├── __init__.py
-│   └── ...
-├── results/                     # 结果目录
-│   └── base_config.yaml
-├── logs/                        # 日志目录
-├── wandb/                       # WandB实验跟踪目录
-└── __pycache__/                 # Python缓存目录
+```text
+train_models.py                  训练命令；配置合并、日志、训练结果
+predict.py                       独立推理；不构造训练器或 optimizer
+evaluate.py                      对保存的预测进行 CSV 对齐评估
+export_onnx/transfer_to_onnx.py    模型网络导出
+src/
+  dataloader/                    CSV 读取、采样、缓存、变换、共享预处理
+  models/                        显式延迟注册；Cellpose / UNet
+  pipeline/                      BasePipeline + 两个任务的监督逻辑
+  training/                      Checkpoint、权重加载、Scheduler、LoRA、可选 W&B
+  inference/                     Predictor；训练后推理和 CLI 共用
+  evaluation/                    二值指标、实例指标
+  visualization/                 本地比较图及独立绘图进程
+  utils/                         配置合并、图像变换、tiling
+configs/                         模型运行示例与可选 W&B 元数据
+tools/                          CSV 生成/检查、离线 flow 生成和组合
+tests/                          unittest 回归测试
 ```
 
-## 核心组件
+`tools/` 和 `tests/` 位于项目根目录。模型与 Pipeline 均只有 `cellpose`、`unet` 两个正式注册名。
 
-### 1. 模型系统 (Models)
-- **CellposeModel**: 基于 Cellpose 的细胞分割模型
-- **TransformerMP**: 基于 Vision Transformer 的多尺度分割网络
-- **ViT-SAM**: 结合 SAM 的 Vision Transformer 模型
-- **自动模型工厂**: 支持动态模型加载和配置
+## 数据与尺寸约定
 
-### 2. 数据加载系统 (DataLoader)
-- **ImageDataManager**: 图像数据管理器，支持多种格式
-- **COCODataManager**: COCO格式数据管理器
-- **数据增强**: 自动数据增强和预处理
-- **内存优化**: 高效的大数据集处理
+训练 CSV 至少包含 `image_path`、所配置的 target 列、`split`。`split` 使用 `train`、`val`、`test`；缺列直接报错。路径相对于 `csv.data_root`，未设置时相对于工作目录。
 
-### 3. 训练流水线 (Pipeline)
-- **BasePipeline**: 基础训练流水线
-- **CellposePipeline**: 专门的 Cellpose 训练流水线
-- **WandBPipeline**: 集成 WandB 的实验跟踪流水线
-- **指标流水线**: 训练过程中的指标计算和记录
-
-### 4. 评估系统 (Evaluation)
-- **分割指标**: IoU, Dice, F1, 精确度, 召回率等
-- **细胞计数**: 细胞数量统计和准确性评估
-- **边界质量**: 分割边界质量分析
-
-### 5. 可视化系统 (Visualization)
-- **结果展示**: 分割结果的可视化展示
-- **指标图表**: 训练指标和评估结果的可视化
-- **交互式查看**: 支持交互式结果查看
-
-## 快速开始
-
-### 环境配置
-
-#### 使用 Conda 创建环境
-
-```bash
-# 创建环境
-conda env create -f environment.yml
-
-# 激活环境
-conda activate cell_insight
+```csv
+image_path,flow_path,mask_path,split
+images/a.tif,targets/a.npy,masks/a.tif,train
+images/b.tif,targets/b.npy,masks/b.tif,val
+images/c.tif,targets/c.npy,masks/c.tif,test
 ```
 
-#### 使用 pip 安装
+- Cellpose target：NPY `[foreground_or_mask, dy, dx]`，形状 `[3,H,W]`。训练中 mask 二值化，不把训练 mask ID 当作实例身份使用；flow 监督保留现有乘 5 的约定。
+- UNet target：`mask_path` 对应现有强度图；保持归一化后的加权 MSE。额外 flow 约束仍是显式可选的任务实验，不作为基础框架必需能力。
+- 实例评估使用原始 `mask_path` 中的实例 label map，不使用训练时二值化的 target 替代实例 GT。
+- 训练/验证的 `target_size: [256,256]` 是独立尺寸要求。`enable_augmentation: false` 仍执行确定性中心裁剪/补零；验证不需要打开随机增强。
+- 整图推理显式使用 `target_size: null`，然后按模型固定输入尺寸 tiling。不同尺寸图像逐张送入 predictor，`inference.tile_batch_size` 控制网络 tile batch。
+- 输入数组采用 HW 或 HWC；验证与独立推理共用确定性通道和归一化逻辑。缺少的通道补零。UNet 依据 `model.n_channels` 使用 1 或 3 通道。
 
-```bash
-# 安装依赖
-pip install -r requirements.txt
+CSV 自动划分工具仍按样本划分；同一视野、同一来源的相关图像需要业务侧预先分组并固定 split，不能把它视为已实现的 group leakage 防护。
+
+## 使用现有环境
+
+本轮验证环境：`C:\Users\CellS\anaconda3\envs\cellspace_wsy\python.exe`。未安装或升级任何依赖。
+
+依赖定义统一在 [setup.py](setup.py)。`environment.yml` 仅为新环境引导模板，不是当前环境的完整 lock file。SAM2、DINOv3、scellseg 等架构依赖需按所选模型单独准备；缺少它们不会阻止经典 UNet 或模型目录查询。
+
+以下命令在项目根目录执行；`python` 应指向上述环境。示例中的数据、checkpoint 路径需要替换成实际路径。
+
+```powershell
+python train_models.py --list-models
+python train_models.py --models unet --config configs/unet.yaml --device cuda
+python train_models.py --models cellpose --config configs/cellpose_sam2.yaml --device cuda
+python train_models.py --models unet --config configs/unet.yaml --resume outputs/runs/RUN_ID/checkpoints/checkpoint_epoch_0010.pth
 ```
 
-### 基本使用
+配置优先级：显式 CLI / `--set` > 一份实验 YAML > 稳定的 Python 默认值。模型目录中的 `config.yaml` 是完整模板，不再隐式叠加。每次运行在 `experiment.output_dir` 下创建独立目录，保存输入 YAML、最终配置、命令、代码状态、日志与产物。完整规则和迁移变化见 [配置与实验追溯](docs/CONFIGURATION.md)。`configs/unet_cnnnet.yaml` 显式选择 CNNNet encoder。正式运行前应设置 CSV、预训练权重、训练轮数和实验名称。
 
-#### 训练模型
+任意已定义参数均可通过 CLI 覆盖，例如：
 
-```bash
-# 训练 Cellpose 模型
-python train_models.py --models cellpose --epochs 100
-
-# 训练多个模型
-python train_models.py --models cellpose,cell_insight --epochs 50
-
-# 指定数据目录和输出目录
-python train_models.py --models cellpose --data_dir /path/to/data --output_dir /path/to/results
+```powershell
+python train_models.py --model unet --config configs/unet.yaml --set experiment.name=unet_run001 --set training.batch_size=16 --set training.optimizer.differential_lr.enabled=false --learning_rate 0.0001
 ```
 
-#### 配置模型
+## 推理
 
-每个模型都有独立的配置文件，位于 `src/models/{model_name}/config.yaml`：
-
-```yaml
-# 模型配置示例
-model:
-  name: "CellposeModel"
-  pretrained_model: "cpsam"
-  backbone: "vit_b"
-  patch_size: 8
-  bsize: 256
-  rdrop: 0.4
-
-# 训练配置
-training:
-  learning_rate: 0.001
-  batch_size: 8
-  num_epochs: 100
-  optimizer:
-    type: "adam"
-    lr: 0.001
-    weight_decay: 0.0001
-
-# 数据配置
-data:
-  data_dir: "/path/to/your/dataset"
-  image_formats: [".tif", ".tiff", ".png", ".jpg"]
-  label_type: "flow_labels"
+```powershell
+python predict.py --model cellpose --config configs/cellpose_sam2.yaml --checkpoint outputs/runs/RUN_ID/checkpoints/best_model.pth --csv data/infer.csv --set inference.save_results=true --output-dir outputs/prediction_run --device cuda
+python predict.py --model unet --config configs/unet.yaml --checkpoint outputs/runs/RUN_ID/checkpoints/best_model.pth --images data/a.tif data/b.tif --output-dir outputs/unet_predict --device cuda
 ```
 
-## 支持的模型
+推理 CSV 只需要 `image_path`，无需 target 或 split；相对路径可配 `--data-root`。输出同名 TIFF 和 `manifest.json`。输入同名冲突、输出覆盖、权重不匹配直接报错。UNet TIFF 为现有归一化 uint8 输出；API 同时返回未量化的预测值。Cellpose 保存整数实例 ID。
 
-### Cellpose
-- **描述**: 基于 Cellpose 的细胞分割模型
-- **特点**: 支持多种细胞类型，高精度分割
-- **配置**: `src/models/cellpose/config.yaml`
+独立 API：
 
-### Cell Insight
-- **描述**: 自定义的细胞分割模型
-- **特点**: 基于 Transformer 架构，支持多尺度特征提取
-- **配置**: `src/models/cell_insight/config.yaml`
-
-## 数据格式
-
-### 支持的数据格式
-- **图像格式**: TIFF, PNG, JPEG, JPG
-- **标签格式**: 流场标签 (flow_labels)
-- **数据结构**: 支持预分割的数据集结构
-
-### 数据目录结构
-```
-data/
-├── train/          # 训练数据
-│   ├── images/     # 训练图像
-│   ├── masks/      # 训练掩码
-│   └── flows/      # 训练流场
-├── val/            # 验证数据
-│   ├── images/     # 验证图像
-│   ├── masks/      # 验证掩码
-│   └── flows/      # 验证流场
-└── test/           # 测试数据
-    ├── images/     # 测试图像
-    ├── masks/      # 测试掩码
-    └── flows/      # 测试流场
+```python
+from src.inference import Predictor
+predictor = Predictor.from_checkpoint("unet", full_config, "model.pth", device="cpu")
+result = predictor.predict_image(image_hwc)
 ```
 
-## 实验跟踪
+`full_config` 需包含匹配权重的模型结构与 `pipeline.type`。入口不加载训练数据、不创建 optimizer、不启动 W&B。当前正式推理范围为独立二维图像，不支持三维体数据拼接。
 
-项目集成了 WandB 进行实验跟踪：
+## 评估与导出
 
-- **项目**: cellinsight
-- **实体**: crxc
-- **功能**: 训练指标可视化、模型权重保存、超参数调优
-
-## 测试
-
-运行测试套件：
-
-```bash
-# 运行所有测试
-pytest tests/
-
-# 运行特定测试
-pytest tests/test_models.py -v
-
-# 运行集成测试
-pytest tests/test_integration.py -v
+```powershell
+python evaluate.py --csv data/dataset.csv --split test --mode instance --prediction-dir model_a=outputs/run_a --prediction-dir model_b=outputs/run_b --output-dir outputs/comparison
+python evaluate.py --csv data/dataset.csv --split test --mode binary --prediction-dir unet=outputs/unet_predict --output-dir outputs/unet_evaluation --plot-bad-cases
+python export_onnx/transfer_to_onnx.py --model unet --config configs/unet.yaml --checkpoint outputs/runs/RUN_ID/checkpoints/best_model.pth --output_dir outputs/export --static_input
 ```
 
-## 开发指南
+评估在同一 CSV 样本集比较模型，缺少 GT/预测时直接失败；输出 `metrics.json` 和 `samples.csv`。无置信度的离线实例评估不会输出伪 AP；`jaccard_50` 与置信度排序 AP 分开命名。图表通过不导入 PyTorch 的独立进程生成，避免当前 Windows 环境的 OpenMP 冲突。W&B 标量上传需显式加 `--wandb`。
 
-### 添加新模型
+ONNX 仅导出网络，不包含文件读取、归一化、tiling 和 Cellpose dynamics。固定输入网络应优先用 `--static_input`；本轮未执行真实模型导出及 Runtime 数值对齐，不能把导出脚本存在等同于部署验收通过。
 
-1. 在 `src/models/` 下创建新的模型目录
-2. 实现模型类，继承 `BaseModel`
-3. 创建配置文件 `config.yaml`
-4. 在 `src/models/registry.py` 中注册模型
+## 离线数据工具
 
-### 添加新数据管理器
+```powershell
+python -m tools.create_dataset_csv --help
+python -m tools.validate_dataset --csv_path data/dataset.csv --check_images --check_masks --check_flows
+python -m tools.mask_to_flows --help
+python -m tools.combine_mask_flows --help
+```
 
-1. 在 `src/dataloader/` 下创建新的数据管理器
-2. 继承 `BaseDataManager` 类
-3. 在 `src/dataloader/data_manager_factory.py` 中注册
+生成/转换工具会写入输出；检查工具的具体参数可通过 `--help` 查看。本轮没有对业务数据执行这些转换。
 
-### 添加新流水线
+## 回归验证
 
-1. 在 `src/pipeline/` 下创建新的流水线
-2. 继承 `BasePipeline` 类
-3. 实现必要的抽象方法
+```powershell
+$env:PYTHONDONTWRITEBYTECODE = '1'
+& 'C:\Users\CellS\anaconda3\envs\cellspace_wsy\python.exe' tests/run_tests.py
+```
+
+测试使用临时数据、小型 CPU 网络和部分 mock；覆盖训练控制流、恢复状态、数据尺寸、权重加载、独立推理、CSV 对齐评估与实际图表生成。详细测试边界与迁移记录见 [精简说明](docs/PROJECT_SIMPLIFICATION.md)。

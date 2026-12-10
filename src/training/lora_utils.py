@@ -108,6 +108,8 @@ def is_peft_model(model: nn.Module) -> bool:
     Returns:
         bool: 如果是PeftModel返回True
     """
+    if not hasattr(model, "peft_config"):
+        return False
     try:
         from peft import PeftModel
         return isinstance(model, PeftModel)

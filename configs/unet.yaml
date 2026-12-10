@@ -1,0 +1,255 @@
+# 独立实验配置：代码默认值 < 本 YAML < 显式 CLI / --set。
+# 此文件不会被程序反写；每次运行保存 input_config.yaml 和 resolved_config.yaml。
+# 模型目录中的 config.yaml 仅为完整模板，不会在运行时隐式读取。
+# seed: null 不固定种子；device: null 自动选择设备。
+# 输出目录为 null 时使用本次独立实验目录；相对路径以项目根目录为基准。
+# training.epoch_samples 是每个 cell_type 的采样基数，不是整个 epoch 总量。
+# lr_scheduler.config.max_epochs: null 跟随 training.epochs。
+# differential_lr.encoder/decoder: null 分别使用基础 LR 的 0.1 倍 / 1 倍。
+# inference.images / inference.csv_path 二选一；evaluation.prediction_dirs 使用 NAME: DIR。
+# 导出固定 CPU；experiment.output_dir 是每次实验记录的父目录。
+device: cuda
+seed: 42
+experiment:
+  name: unet
+  output_dir: outputs/runs
+data:
+  type: csv
+csv:
+  csv_path: data/dataset.csv
+  secondary_csv: null
+  mix_ratio: 1.0
+  image_key: image_path
+  target_key: mask_path
+  weight_key: sample_weight
+  data_root: null
+  label_type: mask
+  repeat: 1
+  filter_config: {}
+preprocessing:
+  normalize: true
+  invert: false
+transform:
+  target_size:
+  - 256
+  - 256
+  enable_augmentation: true
+  scale_range: 0.5
+  rescale: null
+  do_flip: true
+  rotate: true
+  invert: false
+  skip_file_check: true
+  channel_augment:
+    enabled: false
+    copy_zero_channels_prob: 0.1
+    brightness_std: 0.2
+    contrast_uniform_low: -2.0
+    contrast_uniform_high: 2.0
+  degradation:
+    enabled: false
+    batch_level: false
+    prob: 0.5
+    poisson_noise: true
+    poisson_lam_range:
+    - 0.5
+    - 5.0
+    gaussian_blur: true
+    gaussian_sigma_range:
+    - 2.0
+    - 8.0
+    downsample: true
+    downsample_factor_range:
+    - 2.0
+    - 10.0
+    aniso_blur: true
+    aniso_factor_range:
+    - 2.0
+    - 12.0
+cache:
+  enabled: true
+  maxsize: 1000
+  memory_mb: 2048
+training:
+  epochs: 200
+  batch_size: 64
+  accumulation_steps: 1
+  epoch_samples: 6400
+  use_bfloat16: true
+  use_amp: false
+  max_grad_norm: null
+  use_compile: false
+  compile_mode: reduce-overhead
+  num_workers: 4
+  prefetch_factor: 2
+  persistent_workers: true
+  lora:
+    enabled: false
+    r: 16
+    lora_alpha: 32
+    target_modules:
+    - qkv
+    - attn.proj
+    - lin1
+    - lin2
+    lora_dropout: 0.1
+    bias: all
+    modules_to_save:
+    - out
+  optimizer:
+    type: adamw
+    lr: 1.0e-05
+    weight_decay: 0.01
+    betas:
+    - 0.9
+    - 0.999
+    momentum: 0.9
+    differential_lr:
+      enabled: true
+      encoder: 1.0e-05
+      decoder: 1.0e-05
+lr_scheduler:
+  enabled: true
+  type: diff_warmup_cosine
+  config:
+    step_size: 30
+    gamma: 0.1
+    milestones:
+    - 30
+    - 60
+    - 90
+    T_max: 100
+    eta_min: 0.0
+    mode: min
+    factor: 0.1
+    patience: 10
+    threshold: 0.0001
+    min_lr: 0.0
+    T_0: 10
+    T_mult: 1
+    warmup_epochs: 10
+    max_epochs: 200
+    target_lr: null
+    warmup_start_lr: 0.0
+    min_lr_ratio: 0.01
+    warmup_start_factor: 0.0
+validation:
+  frequency: 1
+  validate_train: false
+  validate_val: true
+early_stopping:
+  enabled: true
+  patience: 100
+  min_delta: 0.0005
+  monitor: loss
+  mode: min
+checkpoint:
+  enabled: true
+  save_dir: null
+  save_frequency: 10
+  save_last_epoch: true
+  save_best: true
+  max_checkpoints: 20
+  monitor: loss
+  monitor_mode: min
+  load_checkpoint:
+    enabled: false
+    path: null
+    load_weight: true
+    load_optimizer: false
+    load_lr_scheduler: false
+    resume_epoch: false
+logging:
+  level: INFO
+  log_dir: null
+  step_frequency: 100
+  epoch_frequency: 1
+visualization:
+  enabled: false
+  log_frequency: 8
+  max_images: 8
+wandb:
+  enabled: false
+  project: unet_semseg
+  name: null
+  entity: null
+  tags:
+  - unet
+  mode: online
+pipeline:
+  type: unet
+  config:
+    tile_bsize: 256
+    flow_threshold: 0.4
+    cellprob_threshold: 0.0
+    min_size: 15
+    max_size_fraction: 0.4
+    niter: 200
+    stitch_threshold: 0.0
+    do_3D: false
+    semantic_ignore_filter:
+      ratio_min: 0.5
+      ratio_max: 1.1
+      coverage_min: 0.9
+      ignore_weight: 0.1
+inference:
+  run_after_train: false
+  output_dir: null
+  checkpoint_path: null
+  weights: current
+  datasets:
+    train: true
+    val: true
+    test: true
+  images: []
+  csv_path: null
+  tile_batch_size: 8
+  tile_overlap: 0.1
+  context_pad: 128
+  output_quantiles:
+  - 0.1
+  - 0.99
+  auxiliary_scale: 0.5
+  empty_cache_before_run_after_train: true
+  ensemble:
+    enabled: false
+    model1_type: unet
+    model1_path: null
+    model1_config: {}
+  save_results: true
+  compute_metrics: true
+evaluation:
+  csv_path: null
+  prediction_dirs: {}
+  output_dir: null
+  split: test
+  mode: instance
+  threshold: 0.5
+  iou_threshold: 0.5
+  min_pixels: 10
+  plot_bad_cases: false
+  bad_case_threshold: 0.7
+  max_plots: 50
+export:
+  checkpoint_path: null
+  output_dir: null
+  output_name: null
+  batch_size: 1
+  height: null
+  width: null
+  opset: 17
+  dynamic_input: true
+model:
+  name: unet
+  architecture: unet
+  n_channels: 3
+  n_classes: 1
+  bilinear: true
+  pretrained_model: null
+  depths:
+  - 32
+  - 64
+  - 128
+  - 256
+  cnn_encoder_sz: 3
+  cnn_residual_on: true

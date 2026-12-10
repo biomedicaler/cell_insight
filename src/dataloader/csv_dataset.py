@@ -40,6 +40,13 @@ class ThreadSafeLRUCache:
         self.hits = 0
         self.misses = 0
     
+    def __getstate__(self):
+        # Windows spawn must not serialize locks or duplicate a populated cache.
+        return {"maxsize": self.maxsize, "max_memory_mb": self.max_memory_bytes / (1024 * 1024)}
+
+    def __setstate__(self, state):
+        self.__init__(**state)
+
     def _estimate_size(self, value) -> int:
         if isinstance(value, np.ndarray):
             return value.nbytes
@@ -136,6 +143,9 @@ def clear_all_caches():
     if _global_target_cache:
         _global_target_cache.clear()
     logger.info("已清空所有图像缓存")
+
+
+from .preprocessing import evaluation_channels
 
 
 class CSVDataset(Dataset):
@@ -336,6 +346,9 @@ class CSVDataset(Dataset):
         if len(image.shape) != 3:
             raise ValueError(f"不支持的图像维度: {image.shape}")
 
+        if not self.is_training:
+            return evaluation_channels(image)
+
         num_channels = image.shape[2]
         if num_channels == 1:
             phase = image[:, :, 0]
@@ -463,10 +476,8 @@ class CSVDataset(Dataset):
         if self._target_size is None:
             return image, label, semantic_mask
 
-        if not self._enable_augmentation:
-            return image, label, semantic_mask
-
-        if not self.is_training:
+        # Input sizing is independent of random training augmentation.
+        if not self.is_training or not self._enable_augmentation:
             image = self._center_crop_or_pad_hwc(image, self._target_size)
             label = self._center_crop_or_pad_label(label, self._target_size)
             if semantic_mask is not None:
@@ -936,7 +947,7 @@ def create_dataset(
             else:
                 logger.warning(f"未找到split '{split}'的样本，将创建空数据集")
     else:
-        logger.warning("CSV does not contain 'split' column, using all samples")
+        raise ValueError(f"CSV {csv_path} is missing required 'split' column (train/val/test)")
 
     if filter_config:
         for col, val in filter_config.items():
@@ -1023,8 +1034,6 @@ def create_dataloader(
     """
     if is_training and prefetch_factor is None and num_workers > 0:
         prefetch_factor = 2  # 训练时默认预取2个batch
-    if is_training and num_workers > 0:
-        persistent_workers = True  # 训练时默认保持worker存活
     
     ds_primary = create_dataset(
         csv_path=primary_csv_path,

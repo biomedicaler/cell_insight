@@ -42,7 +42,7 @@ class WorkerInitFnWrapper:
 
 class SeededDataLoader:
     """
-    带种子的数据加载器包装器 - 与 ImageDataManager 保持一致
+    带种子的数据加载器包装器
     确保每个epoch和batch都有不同的随机种子，并处理 ConcatDataset 的情况
     """
 
@@ -83,6 +83,9 @@ class CSVDataManager(BaseDataManager):
     """CSV数据管理器 - CSV格式数据集"""
 
     def __init__(self, config: Dict[str, Any]):
+        from ..utils.config import resolve_config
+        name = config.get("model", {}).get("name") or config.get("pipeline", {}).get("type") or "unet"
+        config = resolve_config(name, config)
         super().__init__(config)
 
         self.seed = config.get("seed", None)
@@ -127,7 +130,7 @@ class CSVDataManager(BaseDataManager):
 
         self.repeat = csv_config.get("repeat", 1)
 
-        self.loader_config = config.get("training", config.get("loader", {}))
+        self.loader_config = config["training"]
         self.batch_size = self.loader_config.get("batch_size", 4)
         self.num_workers = self.loader_config.get("num_workers", 4)
 
@@ -141,7 +144,7 @@ class CSVDataManager(BaseDataManager):
         self.cache_maxsize = cache_config.get("maxsize", 1000)
         self.cache_memory_mb = cache_config.get("memory_mb", 2048.0)
 
-        self.transform_config = config.get("transform", {})
+        self.transform_config = copy.deepcopy(config["transform"])
         preprocessing_config = config.get("preprocessing", {})
         if preprocessing_config:
             self.transform_config["preprocessing"] = preprocessing_config
@@ -198,6 +201,12 @@ class CSVDataManager(BaseDataManager):
 
             # 使用 SeededDataLoader 包装
             self.train_loader = SeededDataLoader(raw_train_loader)
+            sampler_name = type(raw_train_loader.sampler).__name__
+            logger.info("Training sampler=%s, samples/epoch=%s, repeat=%s", sampler_name,
+                        len(raw_train_loader.sampler), self.repeat)
+            if self.epoch_samples is not None and sampler_name != "SubsamplingEpochSampler":
+                logger.warning("training.epoch_samples=%s is not used by %s; grouped sampling requires a single CSV with cell_type and %s",
+                               self.epoch_samples, sampler_name, self.weight_key)
 
             val_dataloader_kwargs = dataloader_kwargs.copy()
             val_dataloader_kwargs["is_training"] = False
@@ -304,12 +313,14 @@ class CSVDataManager(BaseDataManager):
     
     def _rebuild_loaders_for_inference(self):
         """推理时重建 train/val/test loader：全量遍历、无子采样、无transform、repeat=1"""
+        inference_transform = self._no_transform_config()
+        inference_transform["target_size"] = None
         inference_kwargs = {
-            "batch_size": self.batch_size,
+            "batch_size": 1,
             "num_workers": self.num_workers,
             "prefetch_factor": self.prefetch_factor,
             "persistent_workers": self.persistent_workers,
-            "transform_config": self._no_transform_config(),
+            "transform_config": inference_transform,
             "image_key": self.image_key,
             "target_key": self.target_key,
             "data_root": self.data_root,

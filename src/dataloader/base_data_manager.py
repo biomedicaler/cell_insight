@@ -31,6 +31,23 @@ class BaseDataManager(ABC):
         self.test_loader = None
         self.dataset_info = {}
 
+    def set_training_mode(self, is_training: bool):
+        """Only the training split may use training-time transforms."""
+        def set_mode(dataset, enabled):
+            if hasattr(dataset, "datasets"):
+                for child in dataset.datasets:
+                    set_mode(child, enabled)
+            elif hasattr(dataset, "set_training_mode"):
+                dataset.set_training_mode(enabled)
+
+        for split in ("train", "val", "test"):
+            loader = getattr(self, f"{split}_loader", None)
+            if loader is not None:
+                set_mode(loader.dataset, bool(is_training and split == "train"))
+
+    def set_inference_mode(self):
+        self.set_training_mode(False)
+
     @abstractmethod
     def create_train_loader(self) -> DataLoader:
         """创建训练数据加载器"""

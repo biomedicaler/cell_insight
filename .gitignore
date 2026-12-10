@@ -256,3 +256,5 @@ conda-meta/
 wandb/
 reports/
 training_results/
+# Detached process output
+nohup.out

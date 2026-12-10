@@ -4,23 +4,28 @@
 
 from pathlib import Path
 import os
-import torch
 import numpy as np
 from PIL import Image
 from typing import Union, Dict, Any, Optional, Tuple, List
-import wandb
 import matplotlib.pyplot as plt
 from matplotlib.patches import Patch
 
-# 尝试导入必要的图像处理库
-try:
-    from skimage.segmentation import find_boundaries
-    from skimage.color import label2rgb, hsv2rgb
+from matplotlib.colors import hsv_to_rgb as hsv2rgb
 
-    SKIMAGE_AVAILABLE = True
-except ImportError:
-    SKIMAGE_AVAILABLE = False
-    find_boundaries = None
+
+def find_boundaries(labels, mode="thick"):
+    """Mark both sides of each 4-neighbor label transition for display."""
+    if mode != "thick":
+        raise ValueError("Only thick boundaries are used by this visualizer")
+    boundary = np.zeros(labels.shape, dtype=bool)
+    rows = labels[1:, :] != labels[:-1, :]
+    cols = labels[:, 1:] != labels[:, :-1]
+    boundary[1:, :] |= rows
+    boundary[:-1, :] |= rows
+    boundary[:, 1:] |= cols
+    boundary[:, :-1] |= cols
+    return boundary
+
 
 try:
     import cv2
@@ -77,8 +82,6 @@ class SegmentationComparator:
         self.alpha = alpha
         self.iou_threshold = iou_threshold
 
-        if not SKIMAGE_AVAILABLE:
-            print("警告: scikit-image 未安装。边界对比图和彩色实例图将不可用。")
 
     def _compute_instance_matching(
         self, 
@@ -280,7 +283,7 @@ class SegmentationComparator:
                 raise ValueError(f"无法打开图像文件: {img_input}. 错误: {e}")
         elif isinstance(img_input, Image.Image):
             img_array = np.array(img_input)
-        elif isinstance(img_input, torch.Tensor):
+        elif hasattr(img_input, "detach") and hasattr(img_input, "cpu"):
             tensor = img_input.cpu().detach()
             if tensor.ndim == 3 and tensor.shape[0] in [1, 3, 4]:
                 tensor = tensor.permute(1, 2, 0)
@@ -343,12 +346,6 @@ class SegmentationComparator:
             output_mode: str = 'show',
             save_path: Optional[str] = None
     ) -> Optional[Any]:
-        if output_mode == 'wandb' and wandb is None:
-            print("错误: wandb 未安装。")
-            return None
-        if not SKIMAGE_AVAILABLE:
-            print("错误: scikit-image 未安装，无法绘图。")
-            return None
 
         try:
             # 准备数据
@@ -403,7 +400,7 @@ class SegmentationComparator:
 
             axes[0, 3].axis('off')  # 第一行第四列留空
 
-            wandb_caption = "Segmentation Comparison:"
+            caption = "Segmentation Comparison:"
 
             # --- 后续行：模型预测 ---
             for i, (model_name, results) in enumerate(predictions.items()):
@@ -520,7 +517,7 @@ class SegmentationComparator:
                     ax_err_map.legend(handles=legend_elements, loc='lower right', fontsize='x-small')
                     ax_err_map.set_title(f'Foreground Error Map')
 
-                wandb_caption += f" {model_name}: M1={dice_str}, M2={iou_str};"
+                caption += f" {model_name}: M1={dice_str}, M2={iou_str};"
 
             for ax in axes.flatten():
                 ax.axis('off')
@@ -532,10 +529,6 @@ class SegmentationComparator:
                     fig.savefig(save_path, bbox_inches='tight', dpi=150)
                 else:
                     print("错误: output_mode='save' 需要 save_path")
-            elif output_mode == 'wandb':
-                wandb_image = wandb.Image(fig, caption=wandb_caption)
-                plt.close(fig)
-                return wandb_image
             plt.close(fig)
 
         except Exception as e:
@@ -571,8 +564,8 @@ def plot_model_summary(results_dict: Dict[str, Dict[str, Union[List[float], floa
             {'dice': (0.5, 1.0), 'iou': (0.5, 1.0)}
 
     Returns:
-        wandb.Image or matplotlib.figure.Figure:
-            如果 wandb 已安装并初始化，则返回可直接上传的 wandb.Image 对象。
+        matplotlib.figure.Figure:
+            返回 Figure；调用方负责保存和关闭。
             否则返回 Matplotlib 的 Figure 对象。
             如果没有数据可供绘图，则返回 None。
     """
@@ -687,14 +680,6 @@ def plot_model_summary(results_dict: Dict[str, Dict[str, Union[List[float], floa
 
     plt.tight_layout(rect=[0, 0, 0.9, 0.95]) # 调整tight_layout避免与suptitle和legend冲突
 
-    try:
-        if wandb and wandb.run is not None:
-            img = wandb.Image(fig)
-            plt.close(fig) # 关闭图像，防止在notebook中重复显示
-            return img
-    except (ImportError, NameError):
-        pass
-    
     return fig
 
 
@@ -720,7 +705,7 @@ def plot_score_distribution(
             如果不提供，则使用模型名称作为横坐标标签。
 
     Returns:
-        dict: 一个字典，键是指标名 (str)，值是对应的 wandb.Image对象。
+        dict: 一个字典，键是指标名 (str)，值是对应的 matplotlib Figure对象。
     """
     if not results_dict:
         print("输入的 results_dict 为空。")
@@ -796,7 +781,6 @@ def plot_score_distribution(
         ax.set_xticklabels(display_labels, rotation=25, ha="right", fontsize=11)
         ax.legend(title="Score Range")
         fig.tight_layout()
-        generated_objects[metric] = wandb.Image(fig)
-        plt.close(fig)
+        generated_objects[metric] = fig
             
     return generated_objects

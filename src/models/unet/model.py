@@ -20,8 +20,8 @@ class UnetModel(BaseModel):
     """
 
     def __init__(self, config: Dict[str, Any]=None):
-        if config is None:
-            config = self._load_config()
+        from ...utils.config import code_defaults, merge_configs
+        config = merge_configs(config or {}, code_defaults("unet")["model"])
 
         super().__init__(config)
 
@@ -36,14 +36,11 @@ class UnetModel(BaseModel):
         
         self._build_model()
 
-        if self._is_unet_cnnnet():
-            if self.pretrained_model and os.path.exists(str(self.pretrained_model)):
+        if self.pretrained_model:
+            if self._is_unet_cnnnet():
                 self._load_cnnnet_encoder_pretrained(str(self.pretrained_model))
-            elif self.pretrained_model:
-                print(
-                    f"⚠️ UNetCNNNet: pretrained_model 路径未找到: {self.pretrained_model}，"
-                    f"encoder 将随机初始化。"
-                )
+            else:
+                self.load_model(str(self.pretrained_model))
 
     def _architecture_name(self) -> str:
         return str(self.config.get("architecture", "unet")).strip().lower()
@@ -51,30 +48,13 @@ class UnetModel(BaseModel):
     def _is_unet_cnnnet(self) -> bool:
         return self._architecture_name() in ("unet_cnnnet", "cnnnet_unet")
 
-    def _load_cnnnet_encoder_pretrained(self, weight_path: str) -> None:
-        """Microsnoop/CNNNet：CPU load、``checkpoint['model']``、strip ``module.``，仅写入 encoder。"""
-        try:
-            checkpoint = torch.load(
-                weight_path, map_location="cpu", weights_only=False
-            )
-        except Exception as e:
-            print(f"❌ UNetCNNNet encoder 预训练读取失败: {weight_path}, err={e}")
-            return
-        state_dict = (
-            checkpoint["model"]
-            if isinstance(checkpoint, dict) and "model" in checkpoint
-            else checkpoint
-        )
-        if not isinstance(state_dict, dict):
-            print(f"❌ UNetCNNNet: checkpoint 无可用 state dict: {weight_path}")
-            return
-        clean_state_dict = {k.replace("module.", ""): v for k, v in state_dict.items()}
-        if not isinstance(self.model, UNetCNNNet):
-            print("❌ 当前 backbone 非 UNetCNNNet，跳过 encoder 预训练加载")
-            return
+    def _load_cnnnet_encoder_pretrained(self, weight_path):
+        from ...training.weight_loading import extract_state_dict
+        checkpoint = torch.load(weight_path, map_location="cpu", weights_only=False)
+        state_dict = extract_state_dict(checkpoint)
+        clean_state_dict = {k.removeprefix("module."): v for k,v in state_dict.items()}
         clean_state_dict = self._adapt_cnnnet_input_channels(clean_state_dict)
         self.model.load_encoder_state_dict(clean_state_dict, strict=False)
-        print(f"✅ UNetCNNNet encoder 预训练已加载: {weight_path} (strict=False)")
 
     def _adapt_cnnnet_input_channels(self, state_dict: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
         """将单通道 CNNNet encoder 的首个卷积权重扩展到当前输入通道数。"""
@@ -132,11 +112,12 @@ class UnetModel(BaseModel):
         return None
 
     def _load_config(self) -> dict:
-        config_path = Path(__file__).parent / "config.yaml"
-        with open(config_path, "r", encoding="utf-8") as f:
-            return yaml.safe_load(f)
+        from ...utils.config import code_defaults
+        return code_defaults("unet")["model"]
 
     def _build_model(self):
+        if self._architecture_name() not in ("unet", "unet_cnnnet", "cnnnet_unet"):
+            raise ValueError(f"Unsupported UNet architecture: {self._architecture_name()}")
         if self._is_unet_cnnnet():
             depths = self.config.get("depths", [32, 64, 128, 256])
             if depths is not None and not isinstance(depths, list):
@@ -164,8 +145,7 @@ class UnetModel(BaseModel):
         output = self.model(x)
         return output
 
-    def predict():
-        return self.forward(x)
+
 
     def get_model_info(self):
         info = super().get_model_info()
@@ -180,53 +160,15 @@ class UnetModel(BaseModel):
         )
         return info
     
-    def load_model(self, model_path: str):
-        if os.path.exists(model_path):
-            try:
-                checkpoint = torch.load(model_path, map_location=self.device, weights_only=False)
-                
-                # 获取要加载的state_dict
-                # 优先使用checkpoint格式中的model_state_dict，否则直接使用整个checkpoint
-                if "model_state_dict" in checkpoint:
-                    state_dict = checkpoint["model_state_dict"]
-                else:
-                    state_dict = checkpoint
-                
-                # 处理键名：如果checkpoint保存的是UnetModel的state_dict（有"model."前缀），
-                # 需要去掉"model."前缀以匹配UNet的键名
-                if state_dict and any(key.startswith("model.") for key in state_dict.keys()):
-                    # 去掉"model."前缀
-                    new_state_dict = {}
-                    for key, value in state_dict.items():
-                        if key.startswith("model."):
-                            new_key = key[6:]  # 去掉"model."前缀（6个字符）
-                            new_state_dict[new_key] = value
-                        else:
-                            new_state_dict[key] = value
-                    state_dict = new_state_dict
-                
-                # 加载到self.model（UNet实例）
-                self.model.load_state_dict(state_dict, strict=False)
-                print(f"✅ 模型权重加载成功: {model_path}")
-            except Exception as e2:
-                print(f"❌ 模型权重加载失败: {e2}")
-        else:
-            print(f"⚠️ 模型文件不存在: {model_path}")
+    def load_model(self, model_path):
+        from ...training.weight_loading import load_model_weights
+        checkpoint = torch.load(model_path, map_location="cpu", weights_only=False)
+        return load_model_weights(self, checkpoint, strict=True)
 
-    def save_model(self, model_path: str) -> None:
-        """保存模型权重"""
-        os.makedirs(os.path.dirname(model_path), exist_ok=True)
-        try:
-            torch.save(
-                {
-                    "model_state_dict": self.model.state_dict(),
-                    "config": self.config,
-                },
-                model_path,
-            )
-            print(f"✅ 模型权重保存成功: {model_path}")
-        except Exception as e2:
-            print(f"❌ 模型权重保存失败: {e2}")
+    def save_model(self, model_path):
+        path = Path(model_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        torch.save({"model_state_dict": self.state_dict(), "config": self.config}, path)
 
 
 def create_unet_model(config: dict = None):

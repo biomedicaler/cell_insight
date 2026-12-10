@@ -89,21 +89,9 @@ class Transformer(nn.Module):
         return x1, torch.randn((x.shape[0], 256), device=x.device)
 
     def load_model(self, PATH, device, strict=False):
-        state_dict = torch.load(PATH, map_location=device, weights_only=True)
-        keys = [k for k in state_dict.keys()]
-        if keys[0][:7] == "module.":
-            from collections import OrderedDict
-
-            new_state_dict = OrderedDict()
-            for k, v in state_dict.items():
-                name = k[7:]  # remove 'module.' of DataParallel/DistributedDataParallel
-                new_state_dict[name] = v
-            self.load_state_dict(new_state_dict, strict=strict)
-        else:
-            self.load_state_dict(state_dict, strict=strict)
-
-        if self.dtype != torch.float32:
-            self = self.to(self.dtype)
+        from ...training.weight_loading import load_model_weights
+        checkpoint = torch.load(PATH, map_location=device, weights_only=False)
+        return load_model_weights(self, checkpoint, strict=strict)
 
     @property
     def device(self):

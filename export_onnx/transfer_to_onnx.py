@@ -32,117 +32,41 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.models.auto_factory import AutoModelFactory, list_models
-from src.models.registry import ModelRegistry
+from src.models.registry import ModelRegistry, list_models
 from src.utils.yaml_loader import load_model_config_with_wandb_vars
 
 # ONNX 导出固定使用 CPU，避免 GPU 环境差异；推理设备由 ONNX Runtime provider 另行指定
 EXPORT_DEVICE = "cpu"
 
 
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="将模型权重导出为 ONNX")
-    parser.add_argument(
-        "--model",
-        default=None,
-        help="注册模型名称，例如 unet / mae_unet / cellpose；"
-        "省略时可通过 --config 路径自动推断",
-    )
-    parser.add_argument(
-        "--checkpoint",
-        required=True,
-        help="权重 checkpoint 路径（运行时指定，不从 config 读取）",
-    )
-    parser.add_argument(
-        "--output_dir",
-        required=True,
-        help="ONNX 文件输出目录",
-    )
-    parser.add_argument(
-        "--config",
-        default=None,
-        help="可选：自定义 config.yaml 路径；默认使用 src/models/<model>/config.yaml",
-    )
-    parser.add_argument(
-        "--output_name",
-        default=None,
-        help="可选：输出 ONNX 文件名；默认为 <model>.onnx",
-    )
-    parser.add_argument(
-        "--batch_size",
-        type=int,
-        default=1,
-        help="导出时使用的 batch size，默认 1",
-    )
-    parser.add_argument(
-        "--height",
-        type=int,
-        default=None,
-        help="输入高度；默认从 config 推断",
-    )
-    parser.add_argument(
-        "--width",
-        type=int,
-        default=None,
-        help="输入宽度；默认从 config 推断",
-    )
-    parser.add_argument(
-        "--opset",
-        type=int,
-        default=17,
-        help="ONNX opset 版本，默认 17",
-    )
-    parser.add_argument(
-        "--dynamic_batch",
-        action="store_true",
-        help=(
-            "兼容旧参数：当前默认已启用 dynamic_axes，"
-            "batch(0) + height(2) + width(3) 均为动态维度"
-        ),
-    )
-    parser.add_argument(
-        "--static_input",
-        action="store_true",
-        help="关闭 dynamic_axes，导出固定 batch/height/width 的 ONNX 输入",
-    )
+def parse_args():
+    from src.utils.config import add_set_argument
+    parser=argparse.ArgumentParser(description="Export a checkpoint to ONNX using the shared experiment config")
+    parser.add_argument("--model")
+    parser.add_argument("--config")
+    parser.add_argument("--checkpoint")
+    for key,kind in (("output_dir",str),("output_name",str),("batch_size",int),("height",int),("width",int),("opset",int)):
+        flags=["--"+key]
+        if "_" in key:
+            flags.append("--"+key.replace("_","-"))
+        parser.add_argument(*flags,dest=key,type=kind,default=None)
+    parser.add_argument("--dynamic_batch",action="store_true",default=None,help="Compatibility alias: dynamic input")
+    parser.add_argument("--static_input","--static-input",action="store_true",default=None)
+    add_set_argument(parser)
     return parser.parse_args()
 
 
-MODEL_FOLDER_ALIASES = {
-    "hiera": "hiera_mae",
-}
-
-
-def infer_model_name_from_config(config_path: str) -> str:
-    """根据 config 路径推断注册模型名。"""
+def infer_model_name_from_config(config_path):
     path = Path(config_path).expanduser().resolve()
-    models_root = (PROJECT_ROOT / "src" / "models").resolve()
-    matches: List[str] = []
-
-    for name, info in ModelRegistry._models.items():
-        config_file = info.get("config_file")
-        if not config_file:
-            continue
-        default_path = (models_root / config_file).resolve()
-        if default_path == path:
-            matches.append(name)
-
-    if len(matches) == 1:
-        return matches[0]
-    if len(matches) > 1:
-        raise ValueError(
-            f"配置文件 {path} 对应多个模型 {matches}，请显式指定 --model"
-        )
-
-    if path.is_relative_to(models_root) and path.name == "config.yaml":
-        folder = path.parent.name
-        candidate = MODEL_FOLDER_ALIASES.get(folder, folder)
-        if candidate in ModelRegistry._models:
+    import yaml
+    config = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    name = config.get("model", {}).get("name")
+    if name in ModelRegistry.list_models():
+        return name
+    for candidate in ModelRegistry.list_models():
+        if path == (PROJECT_ROOT / "src/models" / candidate / "config.yaml").resolve():
             return candidate
-
-    raise ValueError(
-        f"无法从配置文件推断模型名: {path}，请显式指定 --model"
-    )
+    raise ValueError("Cannot infer model from config; specify --model")
 
 
 def resolve_model_name(model_name: Optional[str], config_path: Optional[str]) -> str:
@@ -155,22 +79,9 @@ def resolve_model_name(model_name: Optional[str], config_path: Optional[str]) ->
     raise ValueError("请指定 --model，或通过 --config 提供配置文件以便自动推断模型名")
 
 
-def load_full_config(model_name: str, config_path: Optional[str]) -> Dict[str, Any]:
-    if config_path:
-        path = Path(config_path).expanduser().resolve()
-        if not path.exists():
-            raise FileNotFoundError(f"配置文件不存在: {path}")
-        return load_model_config_with_wandb_vars(model_name, str(path))
-
-    model_info = ModelRegistry.get_model(model_name)
-    if not model_info or not model_info.get("config_file"):
-        raise ValueError(f"未找到模型 {model_name} 的默认配置文件")
-
-    config_file = Path(__file__).resolve().parent.parent / "src" / "models" / model_info["config_file"]
-    if not config_file.exists():
-        raise FileNotFoundError(f"默认配置文件不存在: {config_file}")
-
-    return load_model_config_with_wandb_vars(model_name, str(config_file))
+def load_full_config(model_name, config_path):
+    from src.utils.config import resolve_config
+    return resolve_config(model_name,config_path=config_path,mode="export")
 
 
 def extract_model_config(full_config: Dict[str, Any]) -> Dict[str, Any]:
@@ -183,6 +94,7 @@ def extract_model_config(full_config: Dict[str, Any]) -> Dict[str, Any]:
 def prepare_model_config(model_config: Dict[str, Any]) -> Dict[str, Any]:
     prepared = dict(model_config)
     prepared.pop("pretrained_model", None)
+    prepared["hiera_checkpoint"] = None
     prepared["device"] = EXPORT_DEVICE
     prepared["use_bfloat16"] = False
     return prepared
@@ -224,125 +136,14 @@ def infer_input_shape(
     return channels, final_h, final_w
 
 
-def _strip_module_prefix(state_dict: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
-    if not state_dict:
-        return state_dict
-    if not any(key.startswith("model.") for key in state_dict):
-        return state_dict
-    return {
-        key[6:] if key.startswith("model.") else key: value
-        for key, value in state_dict.items()
-    }
-
-
-def _extract_state_dict(checkpoint: Any) -> Dict[str, torch.Tensor]:
-    if not isinstance(checkpoint, dict):
-        raise ValueError("checkpoint 格式不支持，期望 dict 或包含 state_dict 的 dict")
-
-    for key in ("model_state_dict", "model", "state_dict"):
-        if key in checkpoint and isinstance(checkpoint[key], dict):
-            return checkpoint[key]
-
-    tensor_items = {
-        key: value
-        for key, value in checkpoint.items()
-        if isinstance(value, torch.Tensor)
-    }
-    if tensor_items:
-        return tensor_items
-
-    raise ValueError("checkpoint 中未找到可用的模型权重")
-
-
-def _warn_load_state_dict_result(
-    result: Any,
-    target_name: str,
-    checkpoint_path: Path,
-) -> None:
-    missing_keys = list(getattr(result, "missing_keys", []) or [])
-    unexpected_keys = list(getattr(result, "unexpected_keys", []) or [])
-
-    if missing_keys:
-        print(
-            f"⚠️ [{target_name}] checkpoint 存在 missing keys "
-            f"({len(missing_keys)}): {checkpoint_path}"
-        )
-        for key in missing_keys[:20]:
-            print(f"   - {key}")
-        if len(missing_keys) > 20:
-            print(f"   ... 还有 {len(missing_keys) - 20} 个")
-
-    if unexpected_keys:
-        print(
-            f"⚠️ [{target_name}] checkpoint 存在 unexpected keys "
-            f"({len(unexpected_keys)}): {checkpoint_path}"
-        )
-        for key in unexpected_keys[:20]:
-            print(f"   - {key}")
-        if len(unexpected_keys) > 20:
-            print(f"   ... 还有 {len(unexpected_keys) - 20} 个")
-
-
-def _load_state_dict_with_warnings(
-    module: nn.Module,
-    state_dict: Dict[str, torch.Tensor],
-    target_name: str,
-    checkpoint_path: Path,
-    strict: bool = False,
-) -> Any:
-    result = module.load_state_dict(state_dict, strict=strict)
-    _warn_load_state_dict_result(result, target_name, checkpoint_path)
-    print(f"✅ 权重已加载到 {target_name}: {checkpoint_path}")
-    return result
-
-
 def load_checkpoint_weights(model: nn.Module, checkpoint_path: str) -> None:
+    from src.training.weight_loading import load_model_weights
+
     path = Path(checkpoint_path).expanduser().resolve()
-    if not path.exists():
-        raise FileNotFoundError(f"checkpoint 不存在: {path}")
-
     checkpoint = torch.load(str(path), map_location="cpu", weights_only=False)
-    state_dict = _extract_state_dict(checkpoint)
-    state_dict = _strip_module_prefix(state_dict)
-
-    loaded = False
-    if hasattr(model, "model") and isinstance(model.model, nn.Module):
-        try:
-            _load_state_dict_with_warnings(
-                model.model, state_dict, "model.model", path
-            )
-            loaded = True
-        except Exception as exc:
-            print(f"⚠️ 加载到 model.model 失败: {exc}")
-
-    if not loaded and hasattr(model, "net") and isinstance(model.net, nn.Module):
-        if hasattr(model.net, "load_model"):
-            try:
-                model.net.load_model(
-                    str(path),
-                    device=torch.device(EXPORT_DEVICE),
-                    strict=False,
-                )
-                print(f"✅ 权重已通过 net.load_model 加载: {path}")
-                print(
-                    "⚠️ net.load_model 未返回 missing/unexpected keys，"
-                    "若需校验请检查 cellpose 内部实现"
-                )
-                loaded = True
-            except Exception as exc:
-                print(f"⚠️ net.load_model 失败: {exc}")
-
-        if not loaded:
-            try:
-                _load_state_dict_with_warnings(
-                    model.net, state_dict, "model.net", path
-                )
-                loaded = True
-            except Exception as exc:
-                print(f"⚠️ 加载到 model.net 失败: {exc}")
-
-    if not loaded:
-        _load_state_dict_with_warnings(model, state_dict, "model", path)
+    # Export must represent the complete requested checkpoint, not partial defaults.
+    load_model_weights(model, checkpoint, strict=True)
+    print(f"Weights loaded and verified: {path}")
 
 
 def _resolve_output_names(output: Any) -> List[str]:
@@ -439,59 +240,49 @@ def export_onnx(
 
 
 def main() -> None:
-    args = parse_args()
-    model_name = resolve_model_name(args.model, args.config)
-
-    available_models = list_models()
-    if model_name not in available_models:
-        hint = ""
-        if model_name == "cellpose":
-            hint = "（cellpose 依赖 sam2，请先安装并确保 src.models.cellpose 可正常 import）"
-        elif model_name == "unet":
-            hint = "（unet 若使用 unet_cnnnet 架构，依赖 scellseg）"
-        raise ValueError(
-            f"未知或未成功注册的模型: {model_name}{hint}。"
-            f"当前可用: {', '.join(available_models) or '无'}"
-        )
-
-    full_config = load_full_config(model_name, args.config)
-    model_config = extract_model_config(full_config)
-    model_config = prepare_model_config(model_config)
-
-    print(f"ℹ️  ONNX 导出固定使用设备: {EXPORT_DEVICE}")
-
-    factory = AutoModelFactory()
-    model = factory.create_model(model_name, model_config)
-
-    load_checkpoint_weights(model, args.checkpoint)
-
-    channels, height, width = infer_input_shape(
-        full_config,
-        model_config,
-        args.height,
-        args.width,
-    )
-
-    output_dir = Path(args.output_dir).expanduser().resolve()
-    output_name = args.output_name or f"{model_name}.onnx"
-    output_path = output_dir / output_name
-
-    export_onnx(
-        model=model,
-        output_path=output_path,
-        batch_size=args.batch_size,
-        channels=channels,
-        height=height,
-        width=width,
-        opset=args.opset,
-        dynamic_input=not args.static_input,
-    )
-
-    print(
-        f"模型={model_name}, checkpoint={args.checkpoint}, "
-        f"device={EXPORT_DEVICE}, "
-        f"input=[{args.batch_size}, {channels}, {height}, {width}]"
-    )
+    from src.utils.config import parse_overrides,resolve_config,read_experiment,model_settings
+    from src.utils.run_record import create_run,finish_run,write_record
+    args=parse_args()
+    supplied=read_experiment(args.config)
+    name=args.model or supplied.get("model",{}).get("name")
+    if not name:
+        raise ValueError("Specify --model or model.name in the experiment YAML")
+    named={f"export.{key}":value for key,value in {
+        "checkpoint_path":args.checkpoint,"output_dir":args.output_dir,"output_name":args.output_name,
+        "batch_size":args.batch_size,"height":args.height,"width":args.width,"opset":args.opset}.items() if value is not None}
+    if args.static_input and args.dynamic_batch:
+        raise ValueError("--static_input and --dynamic_batch conflict")
+    if args.static_input is not None or args.dynamic_batch is not None:
+        named["export.dynamic_input"]=not bool(args.static_input)
+    config=resolve_config(name,config_path=args.config,overrides=parse_overrides(args.set,named),mode="export")
+    settings=config["export"]
+    if not settings["checkpoint_path"]:
+        raise ValueError("Export requires export.checkpoint_path or --checkpoint")
+    model_config=prepare_model_config(model_settings(config))
+    if "use_bfloat16" in config["model"]:
+        config["model"]["use_bfloat16"]=False
+    channels,height,width=infer_input_shape(config,model_config,settings["height"],settings["width"])
+    settings.update(height=height,width=width)
+    if settings["output_name"] is None:
+        settings["output_name"]=f"{name}.onnx"
+    if Path(settings["output_name"]).name != settings["output_name"]:
+        raise ValueError("export.output_name must be a filename, not a path")
+    run_dir=create_run(config,"export")
+    try:
+        model=ModelRegistry.create_model(name,model_config)
+        load_checkpoint_weights(model,settings["checkpoint_path"])
+        output=Path(settings["output_dir"])/settings["output_name"]
+        if output.exists():
+            raise FileExistsError(f"Export already exists: {output}")
+        export_onnx(model=model,output_path=output,batch_size=settings["batch_size"],channels=channels,
+                    height=height,width=width,opset=settings["opset"],dynamic_input=settings["dynamic_input"])
+        write_record(run_dir,"export_result.json",{"artifact":str(output),"device":"cpu",
+                    "input_shape":[settings["batch_size"],channels,height,width]})
+        finish_run(run_dir)
+    except Exception as error:
+        finish_run(run_dir,error)
+        raise
+    print(f"Exported {output}; run record: {run_dir}")
 
 
 if __name__ == "__main__":

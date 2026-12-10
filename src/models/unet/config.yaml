@@ -1,219 +1,255 @@
-
-model:
-  name: "unet"
-  # architecture: unet              # 默认；经典 UNet，pretrained_model 不在 __init__ 自动加载
-  architecture: unet_cnnnet     
-  n_channels: 3        
-  n_classes: 1         
-  bilinear: true
-  device: "cuda"
-  pretrained_model: "/home/wsy_cellspace/data/Microsnoop_cnn_trData-microsnoop_trMode-mae_batchSize-16_inputSize-224_inChans-1_embedDim-256_maskRatio-0.25_epoch-999.pth"
-
+# 独立实验配置：代码默认值 < 本 YAML < 显式 CLI / --set。
+# 此文件不会被程序反写；每次运行保存 input_config.yaml 和 resolved_config.yaml。
+# 模型目录中的 config.yaml 仅为完整模板，不会在运行时隐式读取。
+# seed: null 不固定种子；device: null 自动选择设备。
+# 输出目录为 null 时使用本次独立实验目录；相对路径以项目根目录为基准。
+# training.epoch_samples 是每个 cell_type 的采样基数，不是整个 epoch 总量。
+# lr_scheduler.config.max_epochs: null 跟随 training.epochs。
+# differential_lr.encoder/decoder: null 分别使用基础 LR 的 0.1 倍 / 1 倍。
+# inference.images / inference.csv_path 二选一；evaluation.prediction_dirs 使用 NAME: DIR。
+# 导出固定 CPU；experiment.output_dir 是每次实验记录的父目录。
+device: cuda
+seed: 42
+experiment:
+  name: unet
+  output_dir: outputs/runs
 data:
-  type: "csv"                        # CSVDataManager -> create_dataloader -> CSVDataset
-
+  type: csv
 csv:
-  # csv_path: "/home/wsy_cellspace/data/gt.csv"       
-
-  # csv_path: "/home/wsy_cellspace/data/all_phase_cell_type1.csv" # for test task
-  # csv_path: "/home/wsy_cellspace/data/aux_dataset_nuc.csv"    # for nuc task
-
-  # csv_path: "/home/wsy_cellspace/data/semseg_low_quality.csv"     # for semseg task
-  csv_path: "/home/wsy_cellspace/data/sam2_train1.csv" 
-
-  # 双 CSV 混合（可选；create_dataloader 中 ConcatDataset + WeightedRandomSampler）
+  csv_path: data/dataset.csv
   secondary_csv: null
   mix_ratio: 1.0
-
-  image_key: "image_path"            # CSV 中图像路径列
-  target_key: "mask_path"           # 掩码/流场训练时请改为 mask_path 或 flow 对应列
-  weight_key: "sample_weight"        # 可选；无此列则权重全 1；配合 SubsamplingEpochSampler 与 cell_type
-
-  data_root: ""                      # 空：CSV 内为绝对路径；否则路径相对 data_root
-  label_type: "mask"                 # mask / flow / flow_labels
-  imread_flag: -1                    # 与历史 yaml 兼容；CSVDataset 固定 tifffile+cv2，不读该字段
-  repeat: 1                          # 逻辑放大 len(dataset)；repeat>1 建议开 cache
-
-  # 筛选（可选），对应 create_dataset(..., filter_config=...)
-  # filter_config:
-  #   cell_type: ["mEC-25", "A172", "A549"]
-  #   source: ["finetune", "train"]
-  #   condition: "control"
-
-# 仅 normalize_img（见 src/utils/transforms）
+  image_key: image_path
+  target_key: mask_path
+  weight_key: sample_weight
+  data_root: null
+  label_type: mask
+  repeat: 1
+  filter_config: {}
 preprocessing:
   normalize: true
   invert: false
-
-# 与 CSVDataset._apply_transforms 一致；CSVDataManager 会合并 preprocessing 进 transform_config
 transform:
-  target_size: [256, 256]
+  target_size:
+  - 256
+  - 256
   enable_augmentation: true
-  enable_cache: true                 # 与顶层 cache.enabled 双开关，见 csv_dataset CSVDataset.__init__
   scale_range: 0.5
   rescale: null
   do_flip: true
   rotate: true
   invert: false
-  skip_file_check: true              # true：跳过存在性检查以加速 I/O（需确认文件已就绪）
-
-  rgb_input_channel_aug:
-    enabled: false
-    single_channel_zero_prob: 0.1
-    rgb_grayscale_prob: 0.1
-
+  skip_file_check: true
   channel_augment:
     enabled: false
     copy_zero_channels_prob: 0.1
     brightness_std: 0.2
     contrast_uniform_low: -2.0
     contrast_uniform_high: 2.0
-
-  # w_unet 的 prepare_data 未做 batch 级退化，故 batch_level: false 时在 Dataset 内逐样本执行
   degradation:
     enabled: false
     batch_level: false
     prob: 0.5
     poisson_noise: true
-    poisson_lam_range: [0.5, 5.0]
+    poisson_lam_range:
+    - 0.5
+    - 5.0
     gaussian_blur: true
-    gaussian_sigma_range: [2.0, 8.0]
+    gaussian_sigma_range:
+    - 2.0
+    - 8.0
     downsample: true
-    downsample_factor_range: [2.0, 10.0]
+    downsample_factor_range:
+    - 2.0
+    - 10.0
     aniso_blur: true
-    aniso_factor_range: [2.0, 12.0]
-
-# LRU：get_image_cache / get_target_cache
+    aniso_factor_range:
+    - 2.0
+    - 12.0
 cache:
   enabled: true
   maxsize: 1000
   memory_mb: 2048
-
-# 训练参数
 training:
   epochs: 200
   batch_size: 64
   accumulation_steps: 1
-  epoch_samples: 6400                  # 每epoch采样总基数N，每个cell_type采样 N×sample_weight 个样本
-                                       # 若cell_type样本不足则有放回重复采样，配合数据增强保证多样性
-                                       # 设为null则回退到旧逻辑（sample_weight×该cell_type样本数）
-  
-  # 混合精度训练（二选一，bfloat16优先）
-  use_bfloat16: true                 # bfloat16混合精度，数值稳定，推荐使用
-  use_amp: false                     # fp16混合精度（需要GradScaler），与bfloat16互斥
-  
-  # 梯度优化
-  max_grad_norm: null                 # 梯度裁剪，建议值：1.0-5.0，有助于稳定训练
-  
-  # torch.compile加速（PyTorch 2.0+）
-  use_compile: false                 # 是否启用torch.compile加速，首次编译较慢
-  compile_mode: "reduce-overhead"    # 编译模式: "default", "reduce-overhead", "max-autotune"
-  
-  # DataLoader 性能优化参数
-  num_workers: 4                     # 数据加载工作进程数，建议4-8，不超过CPU核心数
-  prefetch_factor: 2                 # 每个worker预取的批次数，建议值：2-4
-  persistent_workers: true           # 是否保持worker进程存活，训练时建议True
-  
+  epoch_samples: 6400
+  use_bfloat16: true
+  use_amp: false
+  max_grad_norm: null
+  use_compile: false
+  compile_mode: reduce-overhead
+  num_workers: 4
+  prefetch_factor: 2
+  persistent_workers: true
+  lora:
+    enabled: false
+    r: 16
+    lora_alpha: 32
+    target_modules:
+    - qkv
+    - attn.proj
+    - lin1
+    - lin2
+    lora_dropout: 0.1
+    bias: all
+    modules_to_save:
+    - out
   optimizer:
-    type: "adamw"
-    lr: 0.00001                      # 未启用 differential_lr 时生效
+    type: adamw
+    lr: 1.0e-05
     weight_decay: 0.01
-    betas: [0.9, 0.999]
+    betas:
+    - 0.9
+    - 0.999
+    momentum: 0.9
     differential_lr:
-      enabled: true                  # UNetCNNNet: model.encoder.*；Cellpose: net.encoder.*
-      encoder: 1.0e-5
-      decoder: 1.0e-4
-
+      enabled: true
+      encoder: 1.0e-05
+      decoder: 0.0001
 lr_scheduler:
   enabled: true
-  type: "diff_warmup_cosine"         # 各 param_group 按 base_lr 同倍率 warmup + cosine
+  type: diff_warmup_cosine
   config:
+    step_size: 30
+    gamma: 0.1
+    milestones:
+    - 30
+    - 60
+    - 90
+    T_max: 100
+    eta_min: 0.0
+    mode: min
+    factor: 0.1
+    patience: 10
+    threshold: 0.0001
+    min_lr: 0.0
+    T_0: 10
+    T_mult: 1
     warmup_epochs: 10
-    max_epochs: 200                  # 与 training.epochs 一致
-    min_lr_ratio: 0.01               # 衰减到 base_lr 的 5%
+    max_epochs: 200
+    target_lr: null
+    warmup_start_lr: 0.0
+    min_lr_ratio: 0.01
     warmup_start_factor: 0.0
-
-# 验证配置
 validation:
-  frequency: 1  
-  validate_train: false  
+  frequency: 1
+  validate_train: false
   validate_val: true
-
-# 早停配置
 early_stopping:
-  enabled: true  
-  patience: 100   
-  min_delta: 0.0005  
-  monitor: "loss" 
-  mode: "min"     
-
-seed: null 
-
-# 检查点配置
+  enabled: true
+  patience: 100
+  min_delta: 0.0005
+  monitor: loss
+  mode: min
 checkpoint:
   enabled: true
-  save_dir: "/home/wsy_cellspace/data/checkpoint/unet_semseg/0621" 
-  save_frequency: 10  
-  save_best: true  
+  save_dir: null
+  save_frequency: 10
+  save_last_epoch: true
+  save_best: true
   max_checkpoints: 20
-  iou_threshold: 0.5  
-
-  monitor: "loss"   
-  monitor_mode: "min" 
-
-  # 检查点加载配置（用于恢复训练或微调）
+  monitor: loss
+  monitor_mode: min
   load_checkpoint:
-    enabled: true              # 是否启用检查点加载
-    path: "/home/wsy_cellspace/data/checkpoint/unet_semseg/0621/best_model.pth"                    # fine-tune
-    # path: "/home/wsy_cellspace/data/checkpoint/unet_second_stage/0415/checkpoint_epoch_0100.pth"                   # unet pre-trianed
-    load_weight: true            # 是否加载模型权重（与优化器/调度器无关）
-    load_optimizer: false        # 是否加载优化器状态（默认 false；恢复训练请显式 true）
-    load_lr_scheduler: false     # 是否加载学习率调度器（默认 false）
-    resume_epoch: false 
-
-
-# Pipeline配置
-pipeline:
-  type: "unet"                      # unet or w_unet
-  config:
-    diameter: 30.0
-    flow_threshold: 0.4
-    cellprob_threshold: 0.0
-    normalize: true             # prepare data时候的norm，目前无用
-    # ensemble 时 middle 通道 = alpha * sigmoid(unet_out)，alpha=sigmoid(alpha_logit)，默认可学习；初始 alpha 见下
-    flows_blend_alpha_init: 0.5
-    min_size: 15
-    stitch_threshold: 0.0
-
-# 可视化配置（可选）
+    enabled: false
+    path: null
+    load_weight: true
+    load_optimizer: false
+    load_lr_scheduler: false
+    resume_epoch: false
+logging:
+  level: INFO
+  log_dir: null
+  step_frequency: 100
+  epoch_frequency: 1
 visualization:
   enabled: false
-  type: "wandb"
   log_frequency: 8
-  log_images: true
-  log_metrics: true
-  max_images: 8                      
-  train_visual_images: 4             
-  val_visual_images: 8               
-  test_visual_images: 4              
-
-# WandB配置
+  max_images: 8
 wandb:
-  enabled: false                      
-  project: "unet_semseg"
-  name: "0621"
-  entity: "crxc"
-  tags: ["unet"]
-
+  enabled: false
+  project: unet_semseg
+  name: null
+  entity: null
+  tags:
+  - unet
+  mode: online
+pipeline:
+  type: unet
+  config:
+    tile_bsize: 256
+    flow_threshold: 0.4
+    cellprob_threshold: 0.0
+    min_size: 15
+    max_size_fraction: 0.4
+    niter: 200
+    stitch_threshold: 0.0
+    do_3D: false
+    semantic_ignore_filter:
+      ratio_min: 0.5
+      ratio_max: 1.1
+      coverage_min: 0.9
+      ignore_weight: 0.1
 inference:
-  run_after_train: true
-  output_dir: "/home/wsy_cellspace/data/results/gt/unet_for_nuc"
+  run_after_train: false
+  output_dir: null
+  checkpoint_path: null
+  weights: current
   datasets:
     train: true
     val: true
     test: true
-  # 级联ensemble配置：数据先经过model1，model1的输出再经过cellpose
+  images: []
+  csv_path: null
+  tile_batch_size: 8
+  tile_overlap: 0.1
+  context_pad: 128
+  output_quantiles:
+  - 0.1
+  - 0.99
+  auxiliary_scale: 0.5
+  empty_cache_before_run_after_train: true
   ensemble:
     enabled: false
-    model1_type: "cellpose"            # 前置模型类型，通过工厂函数创建（如unet、deeplab等）
-    model1_path: "/home/wsy_cellspace/data/cpsam"                # 前置模型权重路径
+    model1_type: unet
+    model1_path: null
+    model1_config: {}
+  save_results: true
+  compute_metrics: true
+evaluation:
+  csv_path: null
+  prediction_dirs: {}
+  output_dir: null
+  split: test
+  mode: instance
+  threshold: 0.5
+  iou_threshold: 0.5
+  min_pixels: 10
+  plot_bad_cases: false
+  bad_case_threshold: 0.7
+  max_plots: 50
+export:
+  checkpoint_path: null
+  output_dir: null
+  output_name: null
+  batch_size: 1
+  height: null
+  width: null
+  opset: 17
+  dynamic_input: true
+model:
+  name: unet
+  architecture: unet
+  n_channels: 1
+  n_classes: 1
+  bilinear: true
+  pretrained_model: null
+  depths:
+  - 32
+  - 64
+  - 128
+  - 256
+  cnn_encoder_sz: 3
+  cnn_residual_on: true

@@ -6,41 +6,39 @@
 import os
 import torch
 import pickle
+from .weight_loading import load_model_weights
 from pathlib import Path
 from typing import Dict, Any, Optional, Union
 import logging
 
 logger = logging.getLogger(__name__)
 
-# 尝试导入peft相关模块
-try:
-    from peft import PeftModel
-    PEFT_AVAILABLE = True
-except ImportError:
-    PEFT_AVAILABLE = False
-    logger.warning("peft库未安装，LoRA功能将不可用")
+from .lora_utils import is_peft_model
 
 
 class CheckpointManager:
     """检查点管理器"""
 
-    def __init__(self, config: Dict[str, Any]):
+    def __init__(self, config: Dict[str, Any], create_directory: bool = True):
         """初始化检查点管理器
 
         Args:
             config: 检查点配置
         """
         self.config = config
-        self.save_dir = Path(config.get("save_dir", "./checkpoints"))
-        self.save_dir.mkdir(parents=True, exist_ok=True)
+        self.save_dir = Path(config["save_dir"] if config.get("save_dir") is not None else "./checkpoints")
+        if create_directory:
+            self.save_dir.mkdir(parents=True, exist_ok=True)
 
         # 保存配置
         # 支持 save_frequency 和 save_every_n_epochs 两种参数名
-        self.save_every_n_epochs = config.get("save_every_n_epochs") or config.get("save_frequency", 10)
+        self.save_every_n_epochs = config.get("save_frequency", 10)
         self.save_last_epoch = config.get("save_last_epoch", True)
         self.max_checkpoints = config.get("max_checkpoints", 5)  # 最多保存多少个检查点
         self.save_best = config.get("save_best", True)
-        self.monitor_metric = config.get("monitor_metric") or config.get("monitor", "loss")
+        self.monitor_metric = config.get("monitor", "loss")
+        if self.monitor_metric.startswith("val_"):
+            self.monitor_metric = self.monitor_metric[4:]
         self.monitor_mode = config.get("monitor_mode", "min")  # 'min' or 'max'
 
         # 内部状态
@@ -95,9 +93,7 @@ class CheckpointManager:
             str: 保存的文件路径
         """
         # 检查是否为PeftModel
-        is_peft = False
-        if PEFT_AVAILABLE:
-            is_peft = isinstance(model, PeftModel) or hasattr(model, "save_pretrained")
+        is_peft = is_peft_model(model)
         
         # 确定文件名和LoRA目录名
         if is_best:
@@ -142,7 +138,22 @@ class CheckpointManager:
 
         # 添加额外信息
         if additional_info is not None:
-            checkpoint["additional_info"] = additional_info
+            checkpoint["additional_info"] = dict(additional_info)
+            training_state = additional_info.get("training_state")
+            if training_state is not None:
+                training_state = dict(training_state)
+                best_path = training_state.get("best_checkpoint_path")
+                if is_best:
+                    # Set the first best snapshot's own reference before the
+                    # pipeline receives the return value of this save.
+                    training_state["best_checkpoint_path"] = filepath.name
+                elif best_path:
+                    try:
+                        training_state["best_checkpoint_path"] = os.path.relpath(best_path, filepath.parent.resolve())
+                    except ValueError:
+                        # Windows paths on different drives cannot be relative.
+                        training_state["best_checkpoint_path"] = str(Path(best_path).resolve())
+                checkpoint["additional_info"]["training_state"] = training_state
 
         # 保存检查点
         torch.save(checkpoint, filepath)
@@ -171,6 +182,8 @@ class CheckpointManager:
         optimizer: Optional[torch.optim.Optimizer] = None,
         lr_scheduler: Optional[Any] = None,
         load_weight: bool = True,
+        expected_config: Optional[Dict[str, Any]] = None,
+        restore_scheduler: bool = False,
     ) -> Dict[str, Any]:
         """加载检查点
 
@@ -188,7 +201,13 @@ class CheckpointManager:
         if not filepath.exists():
             raise FileNotFoundError(f"检查点文件不存在: {filepath}")
 
-        checkpoint = torch.load(filepath, map_location="cpu")
+        checkpoint = torch.load(filepath, map_location="cpu", weights_only=False)
+        if expected_config is not None:
+            from ..utils.config import validate_resume_config
+            validate_resume_config(expected_config, checkpoint.get("additional_info", {}).get("config", {}),
+                                   optimizer is not None, restore_scheduler)
+            if restore_scheduler and checkpoint.get("lr_scheduler_state_dict") is not None and lr_scheduler is None:
+                raise ValueError("Checkpoint has a scheduler; enable the matching scheduler for full resume")
 
         # 检查是否使用LoRA
         use_lora = checkpoint.get("use_lora", False)
@@ -196,13 +215,13 @@ class CheckpointManager:
 
         # 加载模型状态
         if load_weight:
-            if use_lora and lora_dir and PEFT_AVAILABLE:
+            if use_lora and lora_dir:
                 # 使用peft方式加载LoRA权重
                 try:
                     lora_path = filepath.parent / lora_dir
                     if lora_path.exists():
                         # 检查模型是否为PeftModel
-                        if isinstance(model, PeftModel):
+                        if is_peft_model(model):
                             # 模型已经是PeftModel，直接加载adapter
                             model.load_adapter(str(lora_path), adapter_name="default")
                             logger.info(f"LoRA权重已从检查点加载: {lora_path}")
@@ -227,7 +246,7 @@ class CheckpointManager:
                                 )
                             else:
                                 logger.warning(f"{error_msg}尝试使用标准方式加载...")
-                                model.load_state_dict(checkpoint["model_state_dict"], strict=False)
+                                load_model_weights(model, checkpoint, strict=False)
                                 logger.info(f"模型权重已从检查点加载（标准方式）: {filepath}")
                     else:
                         error_msg = f"LoRA目录不存在: {lora_path}"
@@ -241,7 +260,7 @@ class CheckpointManager:
                             )
                         else:
                             logger.warning(f"{error_msg}，尝试使用标准方式加载")
-                            model.load_state_dict(checkpoint["model_state_dict"], strict=False)
+                            load_model_weights(model, checkpoint, strict=False)
                             logger.info(f"模型权重已从检查点加载（标准方式）: {filepath}")
                 except Exception as e:
                     # 如果异常是RuntimeError或FileNotFoundError（我们刚抛出的），直接抛出
@@ -258,17 +277,22 @@ class CheckpointManager:
                         ) from e
                     else:
                         logger.warning(f"{error_msg}，尝试使用标准方式加载")
-                        model.load_state_dict(checkpoint["model_state_dict"], strict=False)
+                        load_model_weights(model, checkpoint, strict=False)
                         logger.info(f"模型权重已从检查点加载（标准方式）: {filepath}")
             else:
                 # 标准加载方式
                 if "model_state_dict" in checkpoint:
-                    model.load_state_dict(checkpoint["model_state_dict"])
+                    load_model_weights(model, checkpoint, strict=True)
                     logger.info(f"模型权重已从检查点加载: {filepath}")
                 else:
-                    logger.warning("检查点中未找到model_state_dict")
+                    load_model_weights(model, checkpoint, strict=True)
         else:
             logger.info(f"跳过模型权重加载（保留预训练权重）: {filepath}")
+
+        if optimizer is not None and "optimizer_state_dict" not in checkpoint:
+            raise ValueError("Resume requested optimizer state, but checkpoint does not contain it")
+        if lr_scheduler is not None and "lr_scheduler_state_dict" not in checkpoint:
+            raise ValueError("Resume requested scheduler state, but checkpoint does not contain it")
 
         # 加载优化器状态
         if optimizer is not None and "optimizer_state_dict" in checkpoint:
@@ -323,6 +347,10 @@ class CheckpointManager:
             return False
 
         current_metric = metrics[self.monitor_metric]
+        import math
+        if not math.isfinite(float(current_metric)):
+            logger.warning("Ignoring non-finite checkpoint metric: %s", current_metric)
+            return False
 
         if self.monitor_mode == "min":
             is_better = current_metric < self.best_metric

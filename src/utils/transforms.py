@@ -1045,7 +1045,7 @@ def build_pixel_degradation_batch_plan(
         np.ndarray: shape ``(batch,)``，``int64``。-1 表示不退化；否则为 0–3（与 ``random_pixel_degradation`` 分支一致）。
     """
     if rng is None:
-        rng = np.random.RandomState()
+        rng = np.random
     available: List[int] = []
     if poisson_noise:
         available.append(0)
@@ -1094,7 +1094,7 @@ def random_pixel_degradation(
         if seed is not None:
             rng = np.random.RandomState(seed)
         else:
-            rng = np.random.RandomState()
+            rng = np.random
 
     available = []
     if poisson_noise:

@@ -146,22 +146,9 @@ class DINOTransformer(nn.Module):
         )
 
     def load_model(self, path, device, strict=False):
-        try:
-            state_dict = torch.load(path, map_location=device, weights_only=True)
-        except TypeError:
-            state_dict = torch.load(path, map_location=device)
-
-        if "model_state_dict" in state_dict:
-            state_dict = state_dict["model_state_dict"]
-
-        keys = list(state_dict.keys())
-        if keys and keys[0].startswith("module."):
-            state_dict = OrderedDict((k[7:], v) for k, v in state_dict.items())
-
-        self.load_state_dict(state_dict, strict=strict)
-
-        if self.dtype != torch.float32:
-            self.to(self.dtype)
+        from ...training.weight_loading import load_model_weights
+        checkpoint = torch.load(path, map_location=device, weights_only=False)
+        return load_model_weights(self, checkpoint, strict=strict)
 
     @property
     def device(self):

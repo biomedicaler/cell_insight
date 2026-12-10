@@ -557,23 +557,10 @@ class HieraTransformer(nn.Module):
         feature_vec = x.mean(dim=(2, 3))
         return y, feature_vec
 
-    def load_model(self, PATH, device, strict=False):
-        state_dict = torch.load(PATH, map_location=device, weights_only=True)
-        keys = [k for k in state_dict.keys()]
-
-        if len(keys) > 0 and keys[0][:7] == "module.":
-            from collections import OrderedDict
-
-            new_state_dict = OrderedDict()
-            for k, v in state_dict.items():
-                name = k[7:]
-                new_state_dict[name] = v
-            self.load_state_dict(new_state_dict, strict=strict)
-        else:
-            self.load_state_dict(state_dict, strict=strict)
-
-        if self.dtype != torch.float32:
-            self.to(self.dtype)
+    def load_model(self, path, device, strict=False):
+        from ...training.weight_loading import load_model_weights
+        checkpoint = torch.load(path, map_location=device, weights_only=False)
+        return load_model_weights(self, checkpoint, strict=strict)
 
     @property
     def device(self):

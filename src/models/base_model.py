@@ -6,10 +6,9 @@ import torch
 import torch.nn as nn
 from typing import Dict, Any
 import numpy as np
-from .registry import AutoModelMeta
 
 
-class BaseModel(nn.Module, metaclass=AutoModelMeta):
+class BaseModel(nn.Module):
     """模型基类"""
 
     def __init__(self, config: dict):

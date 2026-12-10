@@ -13,7 +13,6 @@ import os
 
 from ..base_model import BaseModel
 from ..registry import register_model
-from .vit_sam import Transformer
 
 
 _MODEL_URL = "https://huggingface.co/mouseland/cellpose-sam/resolve/main/"
@@ -38,8 +37,8 @@ class CellposeModel(BaseModel):
         Args:
             config: 模型配置字典，如果为None则从配置文件加载
         """
-        if config is None:
-            config = self._load_config()
+        from ...utils.config import code_defaults, merge_configs
+        config = merge_configs(config or {}, code_defaults("cellpose")["model"])
 
         super().__init__(config)
 
@@ -84,7 +83,7 @@ class CellposeModel(BaseModel):
             if os.path.exists(self.pretrained_model):
                 self.load_model(self.pretrained_model)
             else:
-                print(f"⚠️ 'pretrained_model' 路径未找到: {self.pretrained_model}。模型将使用随机权重。")
+                raise FileNotFoundError(self.pretrained_model)
         else:
             print("⚠️ 未在配置中指定 'pretrained_model'。模型将使用随机权重。")
 
@@ -128,14 +127,8 @@ class CellposeModel(BaseModel):
         return None
 
     def _load_config(self) -> dict:
-        """从配置文件加载配置
-
-        Returns:
-            dict: 配置字典
-        """
-        config_path = Path(__file__).parent / "config.yaml"
-        with open(config_path, "r", encoding="utf-8") as f:
-            return yaml.safe_load(f)
+        from ...utils.config import code_defaults
+        return code_defaults("cellpose")["model"]
 
     def _build_model(self) -> None:
         """构建模型架构"""
@@ -173,6 +166,7 @@ class CellposeModel(BaseModel):
                 rdrop=self.rdrop,
             )
         else:
+            from .vit_sam import Transformer
             self.net = Transformer(
                 backbone=self.backbone,
                 ps=self.patch_size,
@@ -240,29 +234,11 @@ class CellposeModel(BaseModel):
         return info
 
     def load_model(self, model_path: str) -> None:
-        """加载模型权重
-
-        Args:
-            model_path: 模型文件路径
-        """
-        if os.path.exists(model_path):
-            try:
-                # 使用 TransformerMP 的加载方法
-                self.net.load_model(model_path, device=self.device, strict=False)
-                print(f"✅ 模型权重加载成功: {model_path}")
-            except Exception as e:
-                # 如果失败，尝试标准加载方法
-                try:
-                    checkpoint = torch.load(model_path, map_location=self.device)
-                    if "model_state_dict" in checkpoint:
-                        self.net.load_state_dict(checkpoint["model_state_dict"])
-                    else:
-                        self.net.load_state_dict(checkpoint)
-                    print(f"✅ 模型权重加载成功: {model_path}")
-                except Exception as e2:
-                    print(f"❌ 模型权重加载失败: {e2}")
-        else:
-            print(f"⚠️ 模型文件不存在: {model_path}")
+        """Load native net weights or a training checkpoint; fail on incompatibility."""
+        from ...training.weight_loading import load_model_weights
+        checkpoint = torch.load(model_path, map_location=self.device, weights_only=False)
+        load_model_weights(self.net, checkpoint, strict=False)
+        print(f"Model weights loaded: {model_path}")
 
     def save_model(self, model_path: str) -> None:
         """保存模型权重

@@ -1,5 +1,3 @@
-from typing import Callable, Dict, Optional
-
 import numpy as np
 import torch
 from src.utils import transforms
@@ -48,13 +46,9 @@ def _forward(net, x):
     Returns:
         Tuple[numpy.ndarray, numpy.ndarray]: The output predictions (flows and cellprob) and style features.
     """
-    # 获取设备，如果没有device属性则使用默认设备
-    device = getattr(
-        net, "device", torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    )
-
-    # 获取数据类型，如果没有dtype属性则使用默认类型
-    dtype = getattr(net, "dtype", torch.float32)
+    parameter = next(net.parameters())
+    device = parameter.device
+    dtype = parameter.dtype
 
     X = _to_device(x, device=device, dtype=dtype)
     net.eval()
@@ -263,11 +257,6 @@ def run_net_tiled(
         Tuple[numpy.ndarray, numpy.ndarray]: 网络输出 y 和 style
             y: 网络输出，形状为 [Lz x Ly x Lx x n_channels]，通道数取决于网络输出
     """
-    # 确保模型在GPU上
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    if hasattr(net, "to"):
-        net = net.to(device)
-
     # 1. 切片图像
     tile_data = tile_image_stack(imgi, bsize, tile_overlap, augment, rsz)
     tiles = tile_data["tiles"]
@@ -289,94 +278,3 @@ def run_net_tiled(
     yf = merge_tile_results(ya, tile_info, image_info, augment)
 
     return yf
-
-
-def extract_tile_features(
-    forward_fn: Callable[[torch.Tensor], torch.Tensor],
-    imgi: np.ndarray,
-    bsize: int = 256,
-    tile_overlap: float = 0.1,
-    augment: bool = False,
-    batch_size: int = 8,
-    rsz: Optional[float] = None,
-    device: Optional[torch.device] = None,
-    dtype: torch.dtype = torch.float32,
-) -> Dict[str, np.ndarray]:
-    """对大图做 tile 切片后，用 ``forward_fn`` 提取每个 tile 的特征向量。
-
-    与 :func:`run_net_tiled` 不同，本函数不再把每个 tile 的输出在空间维度上拼回原图，
-    而是直接返回每张原图所有 tile 的特征堆叠结果，便于做 image-level 聚合
-    （例如 mean / std / max）。这是为下游表征评估场景（如 cell_type 分类）准备的轻量入口。
-
-    Args:
-        forward_fn: 可调用对象。接受 tensor [B, nchan, bsize, bsize]，返回
-            tensor [B, feat_dim] 或 [B, feat_dim, 1, 1]。
-        imgi: 输入图像或图像堆栈。
-            - shape ``[Lz, nchan, Ly, Lx]``: 一次处理多张图
-            - shape ``[nchan, Ly, Lx]``: 自动加一维
-        bsize: tile 边长，默认 256。
-        tile_overlap: tile 重叠比例，默认 0.1。
-        augment: 是否使用翻转增强切片，默认 False（推理用 False 即可）。
-        batch_size: 每次送入 forward_fn 的 tile 数。
-        rsz: 可选缩放系数，含义同 :func:`tile_image_stack`。
-        device: forward_fn 所需 device；为 None 时不主动搬移。
-        dtype: forward_fn 输入 tensor 的 dtype。
-
-    Returns:
-        dict 含以下键:
-            - ``features``: ndarray ``[Lz, ntiles_per_image, feat_dim]``
-            - ``tile_info``: list，同 :func:`tile_image_stack`
-            - ``image_info``: dict，同 :func:`tile_image_stack`
-    """
-    if imgi.ndim == 3:
-        imgi = imgi[np.newaxis, ...]
-    elif imgi.ndim != 4:
-        raise ValueError(
-            f"extract_tile_features: imgi.ndim 必须为 3 或 4，实际为 {imgi.ndim}"
-        )
-
-    tile_data = tile_image_stack(imgi, bsize, tile_overlap, augment, rsz)
-    tiles = tile_data["tiles"]  # [N_total_tiles, nchan, bsize, bsize]
-    tile_info = tile_data["tile_info"]
-    image_info = tile_data["image_info"]
-    Lz = image_info["original_shape"][0]
-    ntiles_per_image = image_info["ntiles_per_image"]
-    N = tiles.shape[0]
-
-    feats_all = None
-    feat_dim = None
-
-    for j in range(0, N, batch_size):
-        bslc = slice(j, min(j + batch_size, N))
-        x_np = tiles[bslc]
-        x = torch.from_numpy(x_np).to(
-            device if device is not None else torch.device("cpu"), dtype=dtype
-        )
-        with torch.no_grad():
-            y = forward_fn(x)
-        if y.ndim == 4:
-            # [B, C, 1, 1] → [B, C]
-            y = y.flatten(2).mean(dim=-1)
-        elif y.ndim == 3:
-            y = y.flatten(1)
-        elif y.ndim != 2:
-            raise ValueError(
-                f"forward_fn 输出维度 {tuple(y.shape)} 不支持；期望 [B, feat_dim] 或 [B, C, 1, 1]"
-            )
-
-        y_np = y.detach().to(torch.float32).cpu().numpy()
-        if feats_all is None:
-            feat_dim = y_np.shape[1]
-            feats_all = np.zeros((N, feat_dim), dtype=np.float32)
-        feats_all[bslc] = y_np
-
-    if feats_all is None:
-        raise RuntimeError("extract_tile_features: 没有任何 tile 输出，可能输入为空")
-
-    features = feats_all.reshape(Lz, ntiles_per_image, feat_dim)
-
-    return {
-        "features": features,
-        "tile_info": tile_info,
-        "image_info": image_info,
-    }

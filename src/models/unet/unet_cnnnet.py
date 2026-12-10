@@ -4,7 +4,7 @@ CNNNet encoder (scellseg downsample) + 经典 UNet 式 skip decoder（双线性�
 用于 phase→荧光等 image-to-image：encoder 可加载 Microsnoop/CNNNet 预训练权重，
 decoder 随机初始化后监督微调。
 
-Encoder 与 ``CNNNet.encoder`` 一致，见 ``src.models.microsnoop.net_combine.CNN_encoder``。
+Encoder 与 ``CNNNet.encoder`` 一致，见 ``src.models.unet.cnn_encoder.CNN_encoder``。
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from typing import List, Optional, Sequence, Tuple
 import torch
 import torch.nn as nn
 
-from src.models.microsnoop.net_combine import CNN_encoder
+from .cnn_encoder import CNN_encoder
 
 from .architecture import OutConv, Up
 
@@ -115,4 +115,6 @@ class UNetCNNNet(nn.Module):
                     enc_sd[k[len(pref) :]] = v
                     break
 
-        return self.encoder.load_state_dict(enc_sd, strict=strict)
+        from ...training.weight_loading import load_model_weights
+        result = load_model_weights(self.encoder, enc_sd, strict=strict)
+        return tuple(result.missing_keys), tuple(result.unexpected_keys)
