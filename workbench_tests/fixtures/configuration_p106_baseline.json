@@ -1,0 +1,1620 @@
+{
+  "source_sha256": "f039cede94dc3d853584d1692999552341774e97f80ef073463d678397aa0207",
+  "captured_before": "P1-06 shared field rules migration",
+  "groups": {
+    "defaults": {
+      "unet-defaults": {
+        "result_sha256": "2a6fd9e87b7d23e6cc684295bd60f8ee6f21ea2889321f7cf97fd941ff33e97a",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "cellpose-defaults": {
+        "result_sha256": "3db253eff0f99fc0ea7b9aafbb335e3ffc606cb83ba3f11fde74d33f13ecf654",
+        "warnings": [],
+        "device_probe_calls": []
+      }
+    },
+    "modes": {
+      "unet-api": {
+        "result_sha256": "679e1f005c3da93473cd805e4215d76aaad3cb10accd4db69dbf8cc1701cf5f7",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "unet-train": {
+        "result_sha256": "679e1f005c3da93473cd805e4215d76aaad3cb10accd4db69dbf8cc1701cf5f7",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "unet-predict": {
+        "result_sha256": "679e1f005c3da93473cd805e4215d76aaad3cb10accd4db69dbf8cc1701cf5f7",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "unet-evaluate": {
+        "result_sha256": "679e1f005c3da93473cd805e4215d76aaad3cb10accd4db69dbf8cc1701cf5f7",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "unet-export": {
+        "result_sha256": "679e1f005c3da93473cd805e4215d76aaad3cb10accd4db69dbf8cc1701cf5f7",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "cellpose-api": {
+        "result_sha256": "d355ef84e883a75cc5a7d0cb602f708f2f73ccbb66c642cd4fc744759aa2c594",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "cellpose-train": {
+        "result_sha256": "d355ef84e883a75cc5a7d0cb602f708f2f73ccbb66c642cd4fc744759aa2c594",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "cellpose-predict": {
+        "result_sha256": "d355ef84e883a75cc5a7d0cb602f708f2f73ccbb66c642cd4fc744759aa2c594",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "cellpose-evaluate": {
+        "result_sha256": "d355ef84e883a75cc5a7d0cb602f708f2f73ccbb66c642cd4fc744759aa2c594",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "cellpose-export": {
+        "result_sha256": "d355ef84e883a75cc5a7d0cb602f708f2f73ccbb66c642cd4fc744759aa2c594",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "automatic-cpu": {
+        "result_sha256": "a3c2bc684177a283f46a320cc9490948cd2e81eda729552d6d8d648ce4ceac21",
+        "warnings": [],
+        "device_probe_calls": [
+          "cuda.is_available"
+        ]
+      },
+      "automatic-cuda": {
+        "result_sha256": "e2cdba9c26f4caee6ca0c0ad4ddeb5609924c25d7968d359755f6565d301816a",
+        "warnings": [],
+        "device_probe_calls": [
+          "cuda.is_available"
+        ]
+      },
+      "evaluate-forces-cpu": {
+        "result_sha256": "a73f26d18cf39b412dfd2bf0e2c272798990ed284b109f8dc903701478e7361a",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "export-clears-model-input-weights": {
+        "result_sha256": "981af5814f52a03b46e65522ee503e1295291c651890541e4307a6e06a97bd26",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "predict-clears-model-input-weights": {
+        "result_sha256": "a715c4ee8effa6a178827996afae6ad58717c39bd287a49d96d84ec7a2ed7866",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "train-missing-csv": {
+        "exception": "ValueError",
+        "message": "Training requires csv.csv_path",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "unknown-model": {
+        "exception": "ValueError",
+        "message": "Unknown model 'absent'; expected ['cellpose', 'unet']",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "selected-model-conflict": {
+        "exception": "ValueError",
+        "message": "Selected model conflicts with model.name / pipeline.type",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "pipeline-conflict": {
+        "exception": "ValueError",
+        "message": "Selected model conflicts with model.name / pipeline.type",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "resolved-object-reuse": {
+        "result_sha256": "215008bda605bb94cfa0e6ac86bd41c02215e3c344ab0b1757e7774ed217648a",
+        "warnings": [],
+        "device_probe_calls": []
+      }
+    },
+    "nullable": {
+      "device": {
+        "result_sha256": "b4fbc3d4150372358e49102d26a974d1aca135b2874c5f6d90a9c8c4eb5772bb",
+        "warnings": [],
+        "device_probe_calls": [
+          "cuda.is_available"
+        ]
+      },
+      "seed": {
+        "result_sha256": "0e31b0efeb52592fe25256f5af51787704029d614735f01d69f2f8c29f841df6",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "experiment.name": {
+        "result_sha256": "93fbc70f70318a3b9cf177b43d1ed9df4a52c1a63042a2601ac52e20880cdbe1",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "csv.csv_path": {
+        "result_sha256": "0af11fe197e395870ddc4dd0851d94cbface9314ed5b47b520c819c26f83de6d",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "csv.secondary_csv": {
+        "result_sha256": "3a85dec66c0cfddf6f77203630aed2dcc44ab42d6de05130518011b6cd4fe250",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "csv.data_root": {
+        "result_sha256": "2df94df7b89dbdacfda2da0c25c51a2068b69ac416017fc06ce100e2f887004c",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "training.epoch_samples": {
+        "result_sha256": "59694632e4e8b81fef147b7a16d9697b126732cfac6de3550de0447cf2426d06",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "training.max_grad_norm": {
+        "result_sha256": "dc7a448115273425ebd08582759763d1088e361024df89a1b8e6a1b42425cbeb",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "training.prefetch_factor": {
+        "result_sha256": "5c36015cbbf612831732febabd769d4e440d426429a021c1766540a966ef099f",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "training.optimizer.differential_lr.encoder": {
+        "result_sha256": "aca8e06ea84c3e3296db70541d7e7c6da79f15411738858bbf6bdaed4497a829",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "training.optimizer.differential_lr.decoder": {
+        "result_sha256": "b3c2744ec4c9c7bc9b392760f9d7e2cb18338582b19e0e33beca7a0c528a6160",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "transform.target_size": {
+        "result_sha256": "5e5c4201eab5937a5f537211c40baefa157e4e6137f66f01c458f8a0db2c2147",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "transform.scale_range": {
+        "result_sha256": "b507903046ff225e4f1fd16cfc81b739ab03694a64e56eb0da8aff27f9d49bc6",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "transform.rescale": {
+        "result_sha256": "33f1bd24d19fcd24d36c65140b528a4f95061fe472b90b5e2307512712192c49",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "checkpoint.save_dir": {
+        "result_sha256": "5e49c2b469442ddb908abc4ef886937af9beb087c800649337f76db4d513fcd4",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "checkpoint.load_checkpoint.path": {
+        "result_sha256": "b0e4d67165d5adb7abee567da78e75c09885de7dc936caae723837428a4d271d",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "checkpoint.load_checkpoint.resume_epoch": {
+        "result_sha256": "f7f328f7af8e4269ecb2ec43cef521a0a6e6000d5d40ee18be14081f90a11917",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "logging.log_dir": {
+        "result_sha256": "3a7bc533b02871fe1e53c1a8b31ad9eaea198f36b8f1bc1baf865f55ef3964ec",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "wandb.name": {
+        "result_sha256": "8993dfb97bca9bea68e6e7db134ce9033f89b7a35d44b7984a2457905ade3e2d",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "wandb.entity": {
+        "result_sha256": "acad3b32a5e291904d55b9f73aca963a7d313e041b375e38c89f62b7c8641307",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "model.pretrained_model": {
+        "result_sha256": "e42599c09e01e764629de647ad544030bef303d52ae2adfe90e0634d96d12494",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "model.dino_model_name": {
+        "result_sha256": "5c3a98f77655e4b0c8918cabfe4bcfc1083a38c152140672e9b1abf17c8d2ffc",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "model.hiera_checkpoint": {
+        "result_sha256": "3a509fef4d567c6fc034f860ba92ffc8e20a7a1be9f39303a1e218dbf0129bd3",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "lr_scheduler.config.max_epochs": {
+        "result_sha256": "4a1ac882065c88711db9d5ca7cc10995bc0036a89d1af8bac362369caaf66cea",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "lr_scheduler.config.target_lr": {
+        "result_sha256": "3c67c8173c6828fe1e275003ed8cb89aea35cc314328baa9ba43dcb571d89939",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "inference.output_dir": {
+        "result_sha256": "536a05a577f222d3b77731cb88712aca94bfe89507cf80f2911ff8ac67aba47b",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "inference.checkpoint_path": {
+        "result_sha256": "9719e19833b3845b5b865c1c2fad482bbd04705d53006659cbecf0bf0913c519",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "inference.csv_path": {
+        "result_sha256": "0dda69534ffc3817a4f8679e832f39b5b8a8e9dc7a2f794e54424b2c4c3b765a",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "inference.ensemble.model1_path": {
+        "result_sha256": "bd191d8452f6a180d91679f8ac72da3bfc6dedbbd7936b26459c540ac935c3dc",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "evaluation.csv_path": {
+        "result_sha256": "09f6d2675d5d18d15e9c60d72da81ffdae8af4e39c70c87c5ab8da22445503a9",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "evaluation.output_dir": {
+        "result_sha256": "ed191fc4fe1275e62f8a2ec020cdb0ef5cd12d3356d97d78d3f937d8df34af76",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "export.checkpoint_path": {
+        "result_sha256": "204791f43fdc9f21f4ecce39cc910177aa25a53f1f9c542f6cfdc92beab4dcfa",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "export.output_dir": {
+        "result_sha256": "16f38506ff6d6d438a3de1265aefa47b788bed244210e2b0f0d01051a2ed3544",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "export.output_name": {
+        "result_sha256": "920cacbfe96ad68cfc55f4ebca9e0af0138afa8b950e3edcf008e5de5b50b21a",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "export.height": {
+        "result_sha256": "8488b90d0e00400f773dbe26f5c4df76a69eca677313b3183a4cda5a024286b9",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "export.width": {
+        "result_sha256": "becd4641fa7034cf3dfa956a63e0dfec6abab34200c971b351812f6937f14d5b",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "training.lora.target_modules": {
+        "result_sha256": "77ad3ceda83abb664cc631aa96384baf32a62fe660f8b5809d0ba42bd91ac38b",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "training.lora.modules_to_save": {
+        "result_sha256": "87e4b56f02a10661c15655a33100fb3fa2e059578b794ccfcfb1e164bbb71b98",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "pipeline.config.tile_bsize": {
+        "result_sha256": "180b5c27e5e059e25afa239653eedb3b0322c41920ad8f7152519815b9b35443",
+        "warnings": [],
+        "device_probe_calls": []
+      }
+    },
+    "types": {
+      "0:training.batch_size": {
+        "exception": "ValueError",
+        "message": "training.batch_size cannot be null",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "1:training.batch_size": {
+        "exception": "ValueError",
+        "message": "training.batch_size has an invalid boolean value",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "2:training.batch_size": {
+        "exception": "ValueError",
+        "message": "training.batch_size has invalid type float; expected <class 'int'>",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "3:training.batch_size": {
+        "exception": "ValueError",
+        "message": "training.batch_size has invalid type str; expected <class 'int'>",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "4:training.use_amp": {
+        "exception": "ValueError",
+        "message": "training.use_amp has invalid type int; expected <class 'bool'>",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "5:training.use_amp": {
+        "exception": "ValueError",
+        "message": "training.use_amp cannot be null",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "6:training.optimizer.lr": {
+        "exception": "ValueError",
+        "message": "training.optimizer.lr has an invalid boolean value",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "7:training.optimizer.lr": {
+        "exception": "ValueError",
+        "message": "training.optimizer.lr has invalid type str; expected (<class 'int'>, <class 'float'>)",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "8:training.optimizer.lr": {
+        "exception": "ValueError",
+        "message": "training.optimizer.lr must be finite",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "9:training.optimizer.lr": {
+        "exception": "ValueError",
+        "message": "training.optimizer.lr must be finite",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "10:seed": {
+        "exception": "ValueError",
+        "message": "seed has an invalid boolean value",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "11:seed": {
+        "exception": "ValueError",
+        "message": "seed has invalid type float; expected <class 'int'>",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "12:training.epoch_samples": {
+        "exception": "ValueError",
+        "message": "training.epoch_samples has invalid type str; expected <class 'int'>",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "13:transform.target_size": {
+        "exception": "ValueError",
+        "message": "transform.target_size has an invalid boolean value",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "14:transform.target_size": {
+        "result_sha256": "2f12072ec4050276834b3d422d8bb6bb071f3a34d5a23b4d49cd4b529bb4b90f",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "15:transform.rescale": {
+        "result_sha256": "db995c73db77170199a2ebeb483430c0cc79c92d577e1f7cdebe5005896610fe",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "16:transform.rescale": {
+        "exception": "ValueError",
+        "message": "transform.rescale has invalid type tuple; expected (<class 'int'>, <class 'float'>, <class 'list'>)",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "17:model.depths": {
+        "result_sha256": "ee165ad4e0d24d2400ac5f0676e323ce523575d8514bd1cd7c56a0194eb8b781",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "18:training.lora.target_modules": {
+        "exception": "ValueError",
+        "message": "training.lora.target_modules must contain strings",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "19:wandb.tags": {
+        "result_sha256": "e1fda7273164a3a6e36cfdbd759cb3cd7a9f4c2d7fe2e345f7e3aeb634498f6b",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "20:wandb.tags": {
+        "exception": "ValueError",
+        "message": "wandb.tags must contain strings",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "21:csv.filter_config": {
+        "result_sha256": "06074de1c14541d3d8223651227441be068687e50437d3a2cd3594a0e32bc035",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "22:csv.filter_config": {
+        "exception": "ValueError",
+        "message": "csv.filter_config must be a mapping",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "23:training.batch_szie": {
+        "exception": "ValueError",
+        "message": "Unknown configuration field: training.batch_szie",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "24:training": {
+        "exception": "ValueError",
+        "message": "training must be a mapping",
+        "warnings": [],
+        "device_probe_calls": []
+      }
+    },
+    "ranges": {
+      "training.epochs-zero": {
+        "exception": "ValueError",
+        "message": "training.epochs must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "training.batch_size-zero": {
+        "exception": "ValueError",
+        "message": "training.batch_size must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "training.accumulation_steps-zero": {
+        "exception": "ValueError",
+        "message": "training.accumulation_steps must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "training.optimizer.lr-zero": {
+        "exception": "ValueError",
+        "message": "training.optimizer.lr must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "csv.repeat-zero": {
+        "exception": "ValueError",
+        "message": "csv.repeat must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "cache.maxsize-zero": {
+        "exception": "ValueError",
+        "message": "cache.maxsize must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "cache.memory_mb-zero": {
+        "exception": "ValueError",
+        "message": "cache.memory_mb must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "validation.frequency-zero": {
+        "exception": "ValueError",
+        "message": "validation.frequency must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "early_stopping.patience-zero": {
+        "exception": "ValueError",
+        "message": "early_stopping.patience must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "checkpoint.save_frequency-zero": {
+        "exception": "ValueError",
+        "message": "checkpoint.save_frequency must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "checkpoint.max_checkpoints-zero": {
+        "exception": "ValueError",
+        "message": "checkpoint.max_checkpoints must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "logging.step_frequency-zero": {
+        "exception": "ValueError",
+        "message": "logging.step_frequency must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "logging.epoch_frequency-zero": {
+        "exception": "ValueError",
+        "message": "logging.epoch_frequency must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "inference.tile_batch_size-zero": {
+        "exception": "ValueError",
+        "message": "inference.tile_batch_size must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "pipeline.config.tile_bsize-zero": {
+        "exception": "ValueError",
+        "message": "pipeline.config.tile_bsize must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "export.batch_size-zero": {
+        "exception": "ValueError",
+        "message": "export.batch_size must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "export.opset-zero": {
+        "exception": "ValueError",
+        "message": "export.opset must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "lr_scheduler.config.step_size-zero": {
+        "exception": "ValueError",
+        "message": "lr_scheduler.config.step_size must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "lr_scheduler.config.T_max-zero": {
+        "exception": "ValueError",
+        "message": "lr_scheduler.config.T_max must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "lr_scheduler.config.T_0-zero": {
+        "exception": "ValueError",
+        "message": "lr_scheduler.config.T_0 must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "lr_scheduler.config.T_mult-zero": {
+        "exception": "ValueError",
+        "message": "lr_scheduler.config.T_mult must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "training.lora.r-zero": {
+        "exception": "ValueError",
+        "message": "training.lora.r must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "training.epoch_samples-zero": {
+        "exception": "ValueError",
+        "message": "training.epoch_samples must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "training.max_grad_norm-zero": {
+        "exception": "ValueError",
+        "message": "training.max_grad_norm must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "training.prefetch_factor-zero": {
+        "exception": "ValueError",
+        "message": "training.prefetch_factor must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "training.optimizer.differential_lr.encoder-zero": {
+        "exception": "ValueError",
+        "message": "training.optimizer.differential_lr.encoder must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "training.optimizer.differential_lr.decoder-zero": {
+        "exception": "ValueError",
+        "message": "training.optimizer.differential_lr.decoder must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "lr_scheduler.config.max_epochs-zero": {
+        "exception": "ValueError",
+        "message": "lr_scheduler.config.max_epochs must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "export.height-zero": {
+        "exception": "ValueError",
+        "message": "export.height must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "export.width-zero": {
+        "exception": "ValueError",
+        "message": "export.width must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "visualization.log_frequency-zero": {
+        "exception": "ValueError",
+        "message": "visualization.log_frequency must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "visualization.max_images-zero": {
+        "exception": "ValueError",
+        "message": "visualization.max_images must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "training.num_workers-negative": {
+        "exception": "ValueError",
+        "message": "training.num_workers cannot be negative",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "training.num_workers-zero": {
+        "result_sha256": "fc26716aa1e72a311308ab1b21b18c92d79db5f5cda462b39e366a5e2c6f7fa4",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "csv.mix_ratio-negative": {
+        "exception": "ValueError",
+        "message": "csv.mix_ratio cannot be negative",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "csv.mix_ratio-zero": {
+        "result_sha256": "34e6310df4e6d800dc31756a4b43ffda63ab6fabed0686030892ce1a0856e69e",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "training.optimizer.weight_decay-negative": {
+        "exception": "ValueError",
+        "message": "training.optimizer.weight_decay cannot be negative",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "training.optimizer.weight_decay-zero": {
+        "result_sha256": "ad626c69f2daf6a75ae3c971b33113fdf27a0229ca4401f892dd916e467ca94e",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "early_stopping.min_delta-negative": {
+        "exception": "ValueError",
+        "message": "early_stopping.min_delta cannot be negative",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "early_stopping.min_delta-zero": {
+        "result_sha256": "e2ebabdafb761fb112f2349f0e56e7eb8de922485216e1eba839447647497905",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "inference.context_pad-negative": {
+        "exception": "ValueError",
+        "message": "inference.context_pad cannot be negative",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "inference.context_pad-zero": {
+        "result_sha256": "8512fdd6fc8818fb43d92978fc1ba60f3f69a8298a0bf7f651b0436372e9af06",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "evaluation.min_pixels-negative": {
+        "exception": "ValueError",
+        "message": "evaluation.min_pixels cannot be negative",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "evaluation.min_pixels-zero": {
+        "result_sha256": "ece2609ecdc45458fb337db299c11affa711ed446895790e19de8fb4d51576d5",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "evaluation.max_plots-negative": {
+        "exception": "ValueError",
+        "message": "evaluation.max_plots cannot be negative",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "evaluation.max_plots-zero": {
+        "result_sha256": "c130b4007f9b9ad00af2b2bbedc69780d522b3063401eb0e66f8b1328d5443c1",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "seed:-1": {
+        "exception": "ValueError",
+        "message": "seed must be null or an integer in [0,2**32)",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "seed:0": {
+        "result_sha256": "d06fc95fd0ac3bbeef004a64cdaa93b8a6137794a89b73522798fe0f951dede3",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "seed:4294967295": {
+        "result_sha256": "a9831df17515a638e0243e9706df3b5c6b5b1fd536d4b060fd089305005fde7b",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "seed:4294967296": {
+        "exception": "ValueError",
+        "message": "seed must be null or an integer in [0,2**32)",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "inference.tile_overlap:-0.1": {
+        "exception": "ValueError",
+        "message": "inference.tile_overlap must be in [0,1]",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "inference.tile_overlap:0": {
+        "result_sha256": "f512445cfa1471bacc25d1114058e4bdb56ba1e076267b3c5a407a61c68ea735",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "inference.tile_overlap:1": {
+        "result_sha256": "09493fff17d7445b7a29b423062df3df129083e949ecb14da1f1577cc72a4c30",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "inference.tile_overlap:1.1": {
+        "exception": "ValueError",
+        "message": "inference.tile_overlap must be in [0,1]",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "evaluation.threshold:-0.1": {
+        "exception": "ValueError",
+        "message": "evaluation.threshold must be in [0,1]",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "evaluation.threshold:0": {
+        "result_sha256": "5dc235b6e074f4b99c87c20468027ba5c31b6a038a360780313038fe7d4e11a0",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "evaluation.threshold:1": {
+        "result_sha256": "3f803e28fc0e0371d6ef5a9c61c4fcbbc4cea3b8377eda65ffacd55d74a50844",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "evaluation.threshold:1.1": {
+        "exception": "ValueError",
+        "message": "evaluation.threshold must be in [0,1]",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "evaluation.iou_threshold:-0.1": {
+        "exception": "ValueError",
+        "message": "evaluation.iou_threshold must be in [0,1]",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "evaluation.iou_threshold:0": {
+        "result_sha256": "672b7883807f10c7a5ebd62eaba1d2c194a4d850c7109ab2caba549efbf6dca3",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "evaluation.iou_threshold:1": {
+        "result_sha256": "c7cc51e38bb460fd985d443777e6089a91491c7b0b338ee5b045463b2b5ceeec",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "evaluation.iou_threshold:1.1": {
+        "exception": "ValueError",
+        "message": "evaluation.iou_threshold must be in [0,1]",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "evaluation.bad_case_threshold:-0.1": {
+        "exception": "ValueError",
+        "message": "evaluation.bad_case_threshold must be in [0,1]",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "evaluation.bad_case_threshold:0": {
+        "result_sha256": "bd4c2af6e50b973526c5ef2b5a9edfd8c84dcac0967425e0934c5b4b3bda3a88",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "evaluation.bad_case_threshold:1": {
+        "result_sha256": "bf74a384474cde4aee8ec82ab956bb90ac51224aa9f9c675b352d854bdcc27ea",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "evaluation.bad_case_threshold:1.1": {
+        "exception": "ValueError",
+        "message": "evaluation.bad_case_threshold must be in [0,1]",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "legacy-unrestricted:transform.degradation.prob": {
+        "result_sha256": "cb5036aa3c3f0dc866bf1a3855ee8cf911a23f1f8cbb2f99d7f1cfe551ba1760",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "legacy-unrestricted:training.lora.lora_dropout": {
+        "result_sha256": "0c4cf4772fbeeb272f33da2f1cd76dca9e9afd893a0995859516bf54a27c594a",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "legacy-unrestricted:lr_scheduler.config.gamma": {
+        "result_sha256": "b029f81076bded603ae0202b85e35146568c74a0aebe43678412c9225f8feae2",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "legacy-unrestricted:model.cnn_encoder_sz": {
+        "result_sha256": "7e452002a99976a4c561a07c5614c8ff348fd6d881f65ba67efe3cb25800dce8",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "legacy-unrestricted:model.n_channels": {
+        "result_sha256": "58ad3095240d53760f36c37e479673d2b92851d5ff5efcc2ff5a05ae20436932",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "legacy-unrestricted:pipeline.config.min_size": {
+        "result_sha256": "9dfde70488284cf2c5d44f02e6708f7b5d6b785693b7fba148a5bc3e08b52d37",
+        "warnings": [],
+        "device_probe_calls": []
+      }
+    },
+    "enums": {
+      "training.optimizer.type:adam": {
+        "result_sha256": "20ec9b4df8f6e326baa3c80c44d122a93cb47798ceeffcb2c214335f79e6e8f1",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "training.optimizer.type:adamw": {
+        "result_sha256": "658d21725f8c8405411c9c7cb52bc4d665aaff87abac978e62e6947cd02e197e",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "training.optimizer.type:sgd": {
+        "result_sha256": "cdb09ca566ca62007ad4cd96b47a26a4131f3e6e20576dc8528956152ef57bd7",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "training.optimizer.type:INVALID": {
+        "exception": "ValueError",
+        "message": "training.optimizer.type must be one of ('adam', 'adamw', 'sgd')",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "early_stopping.mode:min": {
+        "result_sha256": "e1c28a1b0abcc14012c3b1709a90a3260b3832194af75b8f52dd9f082aacabd1",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "early_stopping.mode:max": {
+        "result_sha256": "73295d6ab3844b18c4edbdae41d7e7fb258b951fe04982db1cb471a8498d74e6",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "early_stopping.mode:INVALID": {
+        "exception": "ValueError",
+        "message": "early_stopping.mode must be one of ('min', 'max')",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "checkpoint.monitor_mode:min": {
+        "result_sha256": "0cabe227ce58800c8f0565b737cff8d1ec6ca0a1f225510fbf39b18934b5bdb2",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "checkpoint.monitor_mode:max": {
+        "result_sha256": "48b43286b04017d8e7108431e82ed3b470cde82fee03c3fe4076616743125f6e",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "checkpoint.monitor_mode:INVALID": {
+        "exception": "ValueError",
+        "message": "checkpoint.monitor_mode must be one of ('min', 'max')",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "evaluation.mode:instance": {
+        "result_sha256": "1a96437b7499704c52edd2d539bae1857bef5c18815be42c5b36c11c010d9fe1",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "evaluation.mode:binary": {
+        "result_sha256": "9f3e2bc5511aefcfc3cd272cf079e501c24d057b969718afbd514d1a0ac0f2b4",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "evaluation.mode:INVALID": {
+        "exception": "ValueError",
+        "message": "evaluation.mode must be one of ('instance', 'binary')",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "evaluation.split:train": {
+        "result_sha256": "2d382d9cd753675dc5c290e573a46856931378d7ff45c22d334a402e69ed2ded",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "evaluation.split:val": {
+        "result_sha256": "e4f9dd9794822d526665ee1fef9ba5efc19491492653ffd89cf54e6e5bed5e3b",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "evaluation.split:test": {
+        "result_sha256": "40908e967e61eb72e0e59feee7b0ffbeb8fe265655c1a6ec934b17b30757fc3e",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "evaluation.split:INVALID": {
+        "exception": "ValueError",
+        "message": "evaluation.split must be one of ('train', 'val', 'test')",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "inference.weights:current": {
+        "result_sha256": "1225e627b7ab0d46c190bed4f204eef644e00978ed566807bf3b4c98077cf47e",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "inference.weights:best": {
+        "result_sha256": "24f32b4b9cc3c588b62ea34f19b35ff9a262c9bc0c3f0bd6fce4ac8481449755",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "inference.weights:INVALID": {
+        "exception": "ValueError",
+        "message": "inference.weights must be one of ('current', 'best')",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "wandb.mode:online": {
+        "result_sha256": "324dc63d72ee0cac1d39e3d55e3a146aa642f1e384d0a5781fbb26647b0d9df5",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "wandb.mode:offline": {
+        "result_sha256": "0d1f64de518ef8c8a62aff3a713287ef739310a92af0c90917afde402d78e591",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "wandb.mode:disabled": {
+        "result_sha256": "441493faed7c42c5d2e73f70347c6737110250b8e4530731c8300a697787e17d",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "wandb.mode:INVALID": {
+        "exception": "ValueError",
+        "message": "wandb.mode must be one of ('online', 'offline', 'disabled')",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "training.compile_mode:default": {
+        "result_sha256": "ae08ebbdf7e713091023e9fdaf8a0278b0c808b462aae765374b2e339238d201",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "training.compile_mode:reduce-overhead": {
+        "result_sha256": "d8772574629c0c44ac376fa311acf81168e951dbb46b32e7229e43c218c4a55a",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "training.compile_mode:max-autotune": {
+        "result_sha256": "2015c8a84665a2fda9e6d2b92be78ba32c633b9eb1beead735892919cab52bb3",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "training.compile_mode:INVALID": {
+        "exception": "ValueError",
+        "message": "training.compile_mode must be one of ('default', 'reduce-overhead', 'max-autotune')",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "lr_scheduler.type:step": {
+        "result_sha256": "883ea6d8499e3973470744644412154c8b856d0fbf6610477d7548a4a207f8ce",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "lr_scheduler.type:multistep": {
+        "result_sha256": "8d28396dfec165f9b29ba36322a24e956e5533c6ef7124339b7b6c2ffcf9c2d6",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "lr_scheduler.type:exponential": {
+        "result_sha256": "687bc72ec131ae6c75ff4d13cace691bd45439397fbcc6d613bdb82aaa77d87c",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "lr_scheduler.type:cosine": {
+        "result_sha256": "c2ed610792027115a0b08093b242e595279031e6f814eb5b094b95e5a31242ec",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "lr_scheduler.type:plateau": {
+        "result_sha256": "c4b8c620e49b876f331aa767210b6647f73628f7e133470d5ffe931a727ed414",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "lr_scheduler.type:cosine_warm_restarts": {
+        "result_sha256": "7432172ea5e0e40ef5e6ab025b7b012572cd4e63360da2b47cb6c238481a68e1",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "lr_scheduler.type:linear_with_warmup": {
+        "result_sha256": "26fed5d4d5bd1be9e8c0ba03dcc2202f38341dea0361b0f5e3bd7a45e2b63bb2",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "lr_scheduler.type:linear_warmup_cosine_decay": {
+        "result_sha256": "7319847f5769eac64a90066f56738c8ad0232a3a4d4ef98b4c577867192ef694",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "lr_scheduler.type:cellpose": {
+        "result_sha256": "3a676565c9efecddd336c2688c35aa4d488f3d86eeabe8643ae2ac2487931659",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "lr_scheduler.type:diff_warmup_cosine": {
+        "result_sha256": "0ae921e7a0aed6e21c14583a79e89d12c447eeac08772de368b2fd08179c31c7",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "lr_scheduler.type:INVALID": {
+        "exception": "ValueError",
+        "message": "lr_scheduler.type must be one of ('step', 'multistep', 'exponential', 'cosine', 'plateau', 'cosine_warm_restarts', 'linear_with_warmup', 'linear_warmup_cosine_decay', 'cellpose', 'diff_warmup_cosine')",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "logging.level:DEBUG": {
+        "result_sha256": "65b655127bdf22e9d05473682ea59c6009e2e55355bde2d81abaebc862765856",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "logging.level:INFO": {
+        "result_sha256": "79880a1c08f6eef8c3498ba4457bb60ad15ba9306a866a31ad822a26da781a31",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "logging.level:WARNING": {
+        "result_sha256": "2a4d4acb75c46a578f919f1ce5fd8cd9833b7dd8c7ff9d87659e5281daf729ff",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "logging.level:ERROR": {
+        "result_sha256": "da4f73c77c91fc931b86489b34e09f0097789899d39cc6e7a77e01b1b6cf00e0",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "logging.level:CRITICAL": {
+        "result_sha256": "312bc966e516ef996289b66d51a6f54c6233121da374dfe1fc6d856525d48ba8",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "logging.level:INVALID": {
+        "exception": "ValueError",
+        "message": "logging.level must be DEBUG/INFO/WARNING/ERROR/CRITICAL",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "device:cpu": {
+        "result_sha256": "0d333fc7b1b70e8313a1ae5afbc9af62077eba40b79020ed41c9a79efadeb606",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "device:cuda": {
+        "result_sha256": "fdecbae3ecd52a0b0c717a7b299de228a74a6864fbd576e1b3401645722c56c6",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "device:cuda:0": {
+        "result_sha256": "3af3309b731571182e58d395441442132081204da0f8457bb805e972cec5eabd",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "device:mps": {
+        "result_sha256": "2c63d2f80795ec8fb886425c52857c63fcf356acc7ced7fbfb2166d7a646909b",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "device:INVALID": {
+        "exception": "ValueError",
+        "message": "device must be null, cpu, cuda[:index], or mps",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "data.type:csv": {
+        "result_sha256": "599cfd003a51884ea1c37deb49d0f8282e278f99fd6ac5a9e603b8fae33e780a",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "data.type:INVALID": {
+        "exception": "ValueError",
+        "message": "Only data.type=csv is supported",
+        "warnings": [],
+        "device_probe_calls": []
+      }
+    },
+    "semantics": {
+      "target-list-invalid": {
+        "exception": "ValueError",
+        "message": "transform.target_size must be a positive integer or [height,width]",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "target-empty": {
+        "exception": "ValueError",
+        "message": "transform.target_size must be a positive integer or [height,width]",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "target-bool-dimension": {
+        "exception": "ValueError",
+        "message": "transform.target_size must be a positive integer or [height,width]",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "betas-bool": {
+        "exception": "ValueError",
+        "message": "training.optimizer.betas must contain two numbers in [0,1)",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "betas-length": {
+        "exception": "ValueError",
+        "message": "training.optimizer.betas must contain two numbers in [0,1)",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "betas-one": {
+        "exception": "ValueError",
+        "message": "training.optimizer.betas must contain two numbers in [0,1)",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "quantiles-reversed": {
+        "exception": "ValueError",
+        "message": "inference.output_quantiles must be [low,high] in [0,1]",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "quantiles-bool": {
+        "exception": "ValueError",
+        "message": "inference.output_quantiles must be [low,high] in [0,1]",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "amp-conflict": {
+        "exception": "ValueError",
+        "message": "Choose either FP16 use_amp or use_bfloat16, not both",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "aux-missing-path": {
+        "exception": "ValueError",
+        "message": "Auxiliary model requires inference.ensemble.model1_path",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "aux-model-unknown": {
+        "exception": "ValueError",
+        "message": "Unknown inference.ensemble.model1_type",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "aux-unet-unknown-field": {
+        "exception": "ValueError",
+        "message": "Unknown configuration field: model.bsize",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "aux-cellpose-legacy-negative-bsize": {
+        "result_sha256": "d328a7b7b30ba00544296ed4c40d0844ba88ff83deb4653797a6bdfb0fc819ec",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "prediction-path-mapping": {
+        "result_sha256": "118cb27458373e972f33045f339ece450358a0f4cfea663e0d11cc27c0ed657d",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "filters-unknown-keys": {
+        "result_sha256": "5e1b01d2dec80f4e7aa6e66247faa607a4e986d2f6b31226452399e3b70761a9",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "checkpoint-path-required": {
+        "exception": "ValueError",
+        "message": "checkpoint.load_checkpoint.path is required when enabled",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "no-target:api": {
+        "result_sha256": "5e5c4201eab5937a5f537211c40baefa157e4e6137f66f01c458f8a0db2c2147",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "load-no-path:api": {
+        "exception": "ValueError",
+        "message": "checkpoint.load_checkpoint.path is required when enabled",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "no-target:train": {
+        "exception": "ValueError",
+        "message": "Training requires transform.target_size; full images use inference tiling",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "load-no-path:train": {
+        "exception": "ValueError",
+        "message": "Training requires csv.csv_path",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "no-target:predict": {
+        "result_sha256": "5e5c4201eab5937a5f537211c40baefa157e4e6137f66f01c458f8a0db2c2147",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "load-no-path:predict": {
+        "result_sha256": "1934e2a5173883fa55ee8d82a64c197875b5a0f8fad10aaad7eeb4b992016f38",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "no-target:export": {
+        "result_sha256": "5e5c4201eab5937a5f537211c40baefa157e4e6137f66f01c458f8a0db2c2147",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "load-no-path:export": {
+        "result_sha256": "1934e2a5173883fa55ee8d82a64c197875b5a0f8fad10aaad7eeb4b992016f38",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "no-target:evaluate": {
+        "result_sha256": "5e5c4201eab5937a5f537211c40baefa157e4e6137f66f01c458f8a0db2c2147",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "load-no-path:evaluate": {
+        "result_sha256": "1934e2a5173883fa55ee8d82a64c197875b5a0f8fad10aaad7eeb4b992016f38",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "cellpose-bsize-zero": {
+        "exception": "ValueError",
+        "message": "model.bsize must be positive",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "cellpose-tile-mismatch": {
+        "exception": "ValueError",
+        "message": "pipeline.config.tile_bsize must match Cellpose model.bsize, or be null for automatic sizing",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "cellpose-target-train-mismatch": {
+        "exception": "ValueError",
+        "message": "Cellpose training target_size must match model.bsize",
+        "warnings": [],
+        "device_probe_calls": []
+      }
+    },
+    "cli": {
+      "scientific": {
+        "result_sha256": "b42515ceb79fd56c696beb8604108fb60ace0cf1a443ed59148ab1afbfa7749e",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "null-false-zero-empty": {
+        "result_sha256": "7bb5b2a482ef5c08e2e45363b7d75d05d7764219ded76f9a4259ba3ec16691ea",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "mapping": {
+        "result_sha256": "4ba5be3e4dbc7fc66a315a00d8482a8e9a72f258e1af96bd56f032d9a09fab6b",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "duplicate-equal": {
+        "result_sha256": "de4adb75ba73644de3d2c0f45f74ee1f77e1c40802e0e4802beec7c4b147762c",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "duplicate-conflict": {
+        "exception": "ValueError",
+        "message": "Conflicting CLI values for training.batch_size",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "parent-child": {
+        "exception": "ValueError",
+        "message": "Overlapping CLI overrides: training, training.batch_size; use leaf paths",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "child-parent": {
+        "exception": "ValueError",
+        "message": "Overlapping CLI overrides: training.batch_size, training; use leaf paths",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "invalid-path": {
+        "exception": "ValueError",
+        "message": "Expected --set path=value, got 'training..epochs=2'",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "missing-equals": {
+        "exception": "ValueError",
+        "message": "Expected --set path=value, got 'training.epochs'",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "legacy-set-alias": {
+        "result_sha256": "14aac5f38b6de82b22223048124f42b4e0db27036eb23494011be0876dd5121d",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "named-same": {
+        "result_sha256": "e23f3a984796c8234ee8441c58a754fd4260f7154d83d1cb5fd1ece85adbb910",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "named-conflict": {
+        "exception": "ValueError",
+        "message": "Conflicting CLI values for training.batch_size",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "parent-mapping-merge": {
+        "result_sha256": "992357fe7557bb0f094ba693c5ca72fedd97f5f5073908cc4922c1021f7e4346",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "aliases-and-warning": {
+        "result_sha256": "274afe8ce3a543961caab869021e12dcffed834f5d0240225aa4ab6798f87da9",
+        "warnings": [
+          {
+            "type": "FutureWarning",
+            "message": "model.device is deprecated; use device"
+          },
+          {
+            "type": "FutureWarning",
+            "message": "checkpoint.save_every_n_epochs is deprecated; use checkpoint.save_frequency"
+          },
+          {
+            "type": "FutureWarning",
+            "message": "loader.batch_size is deprecated; use training.batch_size"
+          }
+        ],
+        "device_probe_calls": []
+      },
+      "alias-conflict": {
+        "exception": "ValueError",
+        "message": "Conflicting configuration: model.device and device",
+        "warnings": [],
+        "device_probe_calls": []
+      }
+    },
+    "yaml": {
+      "duplicate-key": {
+        "exception": "ValueError",
+        "message": "Duplicate YAML key 'seed' at line 2",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "empty": {
+        "result_sha256": "b1f1b0ff4ac9c8ec714aab43788ce39508b2ad8d0e661126751e778da18711b0",
+        "warnings": [],
+        "device_probe_calls": [
+          "cuda.is_available"
+        ]
+      },
+      "null-root": {
+        "result_sha256": "200a4c64aad8250d8ebb4df5ccea8224ea59a664afa9d365bc2305fc70c29d27",
+        "warnings": [],
+        "device_probe_calls": [
+          "cuda.is_available"
+        ]
+      },
+      "nonmapping": {
+        "exception": "ValueError",
+        "message": "Experiment YAML must contain a mapping",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "science-provenance": {
+        "result_sha256": "f4b2419244fac3066d301d711c9c6b2f4a3729f790c32551a9ded5479726a80d",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "alias-provenance": {
+        "result_sha256": "66dd9635d62f9390d324206668b297fe2fafd9a2fa1a68fa94d11dc8add9ccb3",
+        "warnings": [
+          {
+            "type": "FutureWarning",
+            "message": "model.device is deprecated; use device"
+          },
+          {
+            "type": "FutureWarning",
+            "message": "loader.batch_size is deprecated; use training.batch_size"
+          }
+        ],
+        "device_probe_calls": []
+      },
+      "variable-expansion": {
+        "result_sha256": "92556b823fc60ef00d39e577382dae1bbf42d021d37b8f4e2f6f181b24a6287d",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "missing-variable": {
+        "exception": "ValueError",
+        "message": "Unresolved configuration variable: ${P106_MISSING_VARIABLE}",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "data-root-default": {
+        "result_sha256": "81b90571c2e49280cf71e756eb48c30c4eb3f22ee57fae7fa2925c0431157c70",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "data-root-relative": {
+        "result_sha256": "e0ac51476e25060eaf6992d9db009cc7bef5d1ee18c95c12c6ec6cb5754636a3",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "config-and-supplied-conflict": {
+        "exception": "ValueError",
+        "message": "Provide either config_path or supplied, not both",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "repository:configs/unet.yaml": {
+        "result_sha256": "23706a55283d0fdec4dcb69212719c2f9cb14e9dcf371c4a076b6d2b95c5f6c3",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "repository:configs/unet_cnnnet.yaml": {
+        "result_sha256": "bc820f6ca049d8119ab535461b833c5ffbf24e3e40214c656bed319abcfde4c0",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "repository:configs/cellpose_sam2.yaml": {
+        "result_sha256": "ed6248d56f19fec76b0354afad38e443f8b0c876ff83fbbee7d8724635f73d03",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "repository:src/models/unet/config.yaml": {
+        "result_sha256": "e2d9de34087176a947446bd2567cf0c2e75aa3ddfa2b28aad046577a246919ce",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "repository:src/models/cellpose/config.yaml": {
+        "result_sha256": "89033bb6e8690874c1493522e36754063be799fe93006ae0ae8b6a7799ab94d2",
+        "warnings": [],
+        "device_probe_calls": []
+      }
+    },
+    "optimization": {
+      "differential-leaf-conflict": {
+        "exception": "ValueError",
+        "message": "Base learning-rate override conflicts with fixed group LRs; set encoder/decoder LRs, set them to null, or disable differential_lr",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "differential-mapping-conflict": {
+        "exception": "ValueError",
+        "message": "Base learning-rate override conflicts with fixed group LRs; set encoder/decoder LRs, set them to null, or disable differential_lr",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "differential-null-derive": {
+        "result_sha256": "392cfb644ea3d5d2ba611f7861d85f86501da512cf2e79dd6aff239c6d83fa2e",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "differential-fixed-explicit": {
+        "result_sha256": "95aac06023a5956a1cdc47c6c9f96272aff74f8a8d75c786d43831d5b834eb12",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "scheduler-derived": {
+        "result_sha256": "e81ea351b35c8c240da40162c03c617839cdf87f0313ec4b61e1d712ccbc3c0a",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "scheduler-explicit": {
+        "result_sha256": "14621c70f1f30dd9a6d52cd10831bd171a5b0f22c90fac6cbacc557be609f39f",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "worker-zero": {
+        "result_sha256": "fc26716aa1e72a311308ab1b21b18c92d79db5f5cda462b39e366a5e2c6f7fa4",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "worker-null-prefetch": {
+        "result_sha256": "5c36015cbbf612831732febabd769d4e440d426429a021c1766540a966ef099f",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "resume-cli:training.optimizer.lr": {
+        "exception": "ValueError",
+        "message": "Full resume restores optimizer/scheduler state; conflicting CLI optimization overrides are not allowed. Load weights only for a new optimization run.",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "resume-cli:training.lora.enabled": {
+        "exception": "ValueError",
+        "message": "Full resume restores optimizer/scheduler state; conflicting CLI optimization overrides are not allowed. Load weights only for a new optimization run.",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "resume-cli:lr_scheduler.type": {
+        "exception": "ValueError",
+        "message": "Full resume restores optimizer/scheduler state; conflicting CLI optimization overrides are not allowed. Load weights only for a new optimization run.",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "resume-auto-epoch": {
+        "result_sha256": "094314433101861ac568c92be8c83219f5640be99e3e64deb315c87c76f988fc",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "weights-only-optimization": {
+        "result_sha256": "35c5f13059dad2887da3f2d9789e9af3f573063d8ec17f5cb0450e2e782505b6",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "saved-optimizer-conflict": {
+        "exception": "ValueError",
+        "message": "Resume configuration conflicts with checkpoint at training.optimizer.lr: 0.2 -> 0.001; use weights-only initialization for a new optimization run",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "saved-optimizer-weights-only": {
+        "result_sha256": "fb0eb49c3e395b2ff06a259c1f1c775f1dc49c3dd9b25651a46b45617f0ff080",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "saved-scheduler-conflict": {
+        "exception": "ValueError",
+        "message": "Resume configuration conflicts with checkpoint at lr_scheduler.enabled: True -> False; use weights-only initialization for a new optimization run",
+        "warnings": [],
+        "device_probe_calls": []
+      },
+      "legacy-no-config": {
+        "result_sha256": "fb0eb49c3e395b2ff06a259c1f1c775f1dc49c3dd9b25651a46b45617f0ff080",
+        "warnings": [
+          {
+            "type": "UserWarning",
+            "message": "Legacy checkpoint has no configuration; optimization compatibility cannot be checked"
+          }
+        ],
+        "device_probe_calls": []
+      }
+    }
+  }
+}

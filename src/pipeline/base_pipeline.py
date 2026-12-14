@@ -16,6 +16,7 @@ from ..training.checkpoint_manager import CheckpointManager
 from ..training.lora_utils import get_lora_config, apply_lora_to_model, is_peft_model
 from ..dataloader.csv_data_manager import CSVDataManager
 from ..training.experiment_logger import ExperimentLogger
+from ..utils.local_paths import io_path
 
 # 在类中动态创建logger，使用具体的子类名
 # 配置代理（如果需要）
@@ -202,7 +203,7 @@ class BasePipeline(ABC):
             raise ValueError("检查点加载已启用但未指定路径")
 
         # 检查文件是否存在
-        if not Path(checkpoint_path).exists():
+        if not io_path(checkpoint_path).exists():
             raise FileNotFoundError(f"检查点文件不存在: {checkpoint_path}")
 
         # 等待模型设置完成后再加载
@@ -363,7 +364,7 @@ class BasePipeline(ABC):
                 else:
                     raise ValueError("Cannot resolve best checkpoint without its source directory")
             self._best_checkpoint_path = str(best_path.resolve())
-            if not best_path.is_file():
+            if not io_path(best_path).is_file():
                 self.logger.warning("Restored best checkpoint is missing: %s", best_path)
         elif "best_checkpoint_path" not in state:
             self.logger.warning("Legacy training state has no best checkpoint reference; use an explicit inference.checkpoint_path")
@@ -734,20 +735,152 @@ class BasePipeline(ABC):
         return {"loss_tensor": loss, "predictions": predictions}
 
 
+    def set_execution_sink(self, sink=None):
+        """Attach an optional local ``sink(type, scalar_payload)`` before train.
+
+        No transport or Workbench dependency is introduced into the Pipeline.
+        None (the CLI default) leaves observation hooks disabled.
+        """
+        if sink is not None and not callable(sink):
+            raise TypeError("Execution sink must be callable or None")
+        if getattr(self, "_execution_active", False):
+            raise RuntimeError("Cannot replace the execution sink during training")
+        self._execution_sink = sink
+
+    def set_execution_control(self, control=None):
+        """Optional local cooperative control; no CLI/config rule is added."""
+        from ..training.execution_hooks import ExecutionControl
+        if control is not None and (not isinstance(control, ExecutionControl) or control.sealed):
+            raise TypeError("Use a fresh ExecutionControl or None")
+        if getattr(self, "_execution_active", False):
+            raise RuntimeError("Cannot replace execution control during training")
+        self._execution_control = control
+
+    def _poll_stop(self, boundary):
+        control = getattr(self, "_execution_control", None)
+        return control.poll(boundary) if control is not None else None
+
+    def _save_boundary_checkpoint(self):
+        state = self._safe_epoch_context
+        self.checkpoint_manager.save_checkpoint(
+            self.model, self.optimizer, self.lr_scheduler, state["epoch"], state["metrics"],
+            additional_info={"config": dict(self.config), "training_state": self._capture_training_state(
+                state["best_metric"], state["patience_counter"], state["train_history"], state["val_history"])})
+        commit = self.checkpoint_manager.last_commit
+        observer = getattr(self, "_execution_observer", None)
+        if observer is not None:
+            observer.checkpoint_committed(commit)
+        return commit
+
+    def _stop_at_boundary(self, boundary, *, inference=False):
+        request = self._poll_stop(boundary)
+        if request is None:
+            return False
+        control = self._execution_control
+        if control.applied is not None:
+            return True
+        commit = None
+        if not request.save_checkpoint:
+            status = "not_requested"
+        elif self._safe_epoch_context is None:
+            status = "not_started"
+        elif not self.config["checkpoint"]["enabled"] or self.checkpoint_manager is None:
+            status = "checkpoint_disabled"
+        else:
+            commit = self._inference_anchor if inference else self._save_boundary_checkpoint()
+            if commit is None:
+                raise RuntimeError("No consistent training checkpoint available during inference")
+            status = "saved"
+        from uuid import UUID
+        from ..utils.run_record import write_record
+        receipt = control.receipt(boundary, status,
+            checkpoint_path=str(Path(commit["manifest_path"]).parent / commit["manifest"]["entrypoint"]) if commit else None,
+            checkpoint_artifact_id=str(UUID(hex=commit["manifest"]["version"])) if commit else None)
+        # Persist the local safe-point evidence before exposing it to an adapter.
+        write_record(self.run_dir, "stop_receipt.json", receipt.to_dict())
+        control.apply(receipt)
+        return True
+
+    def _cancelled_result(self, result=None):
+        result = dict(result or {"epochs_trained": 0, "train_loss_history": [], "val_metrics": []})
+        result.update(outcome="cancelled", completion_reason="boundary_stop",
+                      stop=self._execution_control.applied.to_dict())
+        if self._inference_reports:
+            result["partial_inference"] = dict(self._inference_reports)
+        return result
+
+    def _cleanup_execution(self):
+        from ..training.execution_hooks import close_loaders
+        errors = []
+        operations = [lambda: close_loaders(self._execution_loaders, self._execution_iterators.values())]
+        if self._training_mode_active and self.data_manager is not None:
+            operations.append(lambda: self.data_manager.set_training_mode(False))
+        if self.tracker.run is not None:
+            operations.append(self.tracker.finish)
+        observer = getattr(self, "_execution_observer", None)
+        if observer is not None:
+            operations.append(observer.close)
+        for operation in operations:
+            try:
+                operation()
+            except BaseException as error:
+                errors.append(error)
+        self._training_mode_active = False
+        self._execution_observer = None
+        self._execution_iterators.clear()
+        if errors:
+            raise RuntimeError("Pipeline cleanup failed") from errors[0]
+
     def train(self, config=None):
         """Execute with the constructor's resolved config and an immutable input snapshot."""
         from ..utils.run_record import create_run, finish_run
-        if not hasattr(self, "run_dir"):
-            self.run_dir = create_run(self.config, "train")
-        if self.checkpoint_manager is None:
-            self._init_checkpoint_manager()
+        control = getattr(self, "_execution_control", None)
+        if getattr(self, "_execution_active", False) or (control is not None and control.sealed):
+            raise RuntimeError("Execution is active or this control has already finished")
+        self._execution_active = True
+        self._execution_observer = None
+        self._execution_iterators = {}
+        self._execution_loaders = [getattr(self.data_manager, name, None) for name in ("train_loader", "val_loader", "test_loader")]
+        self._training_mode_active = False
+        self._safe_epoch_context = self._inference_anchor = None
+        self._inference_reports = {}
+        observer = None
         try:
-            result = self._train_impl(self.config)
-            finish_run(self.run_dir)
+            try:
+                if not hasattr(self, "run_dir"):
+                    self.run_dir = create_run(self.config, "train")
+                if self._stop_at_boundary("before_initialization"):
+                    result = self._cancelled_result()
+                else:
+                    if self.checkpoint_manager is None:
+                        self._init_checkpoint_manager()
+                    sink = getattr(self, "_execution_sink", None)
+                    if sink is not None:
+                        from ..training.execution_hooks import ExecutionObserver
+                        observer = ExecutionObserver(sink, self.optimizer, self.step_callback_frequency)
+                        observer.attach()
+                    self._execution_observer = observer
+                    result = self._train_impl(self.config)
+                    if observer is not None:
+                        observer.progress("finalizing", stage="pipeline_returned", pipeline_global_step=self.global_step)
+            finally:
+                import sys
+                original_error = sys.exc_info()[1]
+                try:
+                    self._cleanup_execution()
+                except BaseException as cleanup_error:
+                    if original_error is None:
+                        raise
+                    original_error.add_note(f"Additional cleanup failure: {cleanup_error}")
+            finish_run(self.run_dir, outcome="cancelled" if result.get("outcome") == "cancelled" else None,
+                       stop=result.get("stop"))
             return result
-        except Exception as error:
-            finish_run(self.run_dir, error)
+        except BaseException as error:
+            if hasattr(self, "run_dir"):
+                finish_run(self.run_dir, error)
             raise
+        finally:
+            self._execution_active = False
 
     def _train_impl(self, config: Dict[str, Any]) -> Dict[str, Any]:
         """完整的训练流程
@@ -766,6 +899,7 @@ class BasePipeline(ABC):
         """
 
         config = self.config
+        observer = getattr(self, "_execution_observer", None)
         if self.model is None:
             raise ValueError("模型未初始化，请先调用setup_model方法")
 
@@ -773,6 +907,12 @@ class BasePipeline(ABC):
             raise ValueError("数据管理器未初始化")
 
         train_loader, val_loader, test_loader = self.get_data_loaders()
+        self._execution_loaders.extend((train_loader, val_loader, test_loader))
+        from ..training.execution_hooks import TrackedLoader
+        train_loader = TrackedLoader(train_loader, self._execution_iterators)
+        if val_loader is not None:
+            val_loader = TrackedLoader(val_loader, self._execution_iterators)
+        self._training_mode_active = True
         self.data_manager.set_training_mode(True)
         epochs = self.training_config.get("epochs", 100)
         validation_config = config.get("validation", {})
@@ -811,6 +951,8 @@ class BasePipeline(ABC):
             val_loss_history = list(self._resume_state.get("val_loss_history", []))
         else:
             self._set_global_seed()
+        if self._stop_at_boundary("after_initialization"):
+            return self._cancelled_result()
         if hasattr(self, "run_dir"):
             from ..utils.run_record import write_record
             write_record(self.run_dir, "training_start_state.json", {
@@ -827,6 +969,10 @@ class BasePipeline(ABC):
         )
         total_batches = len(train_loader)
         start_epoch = getattr(self, 'start_epoch', 0)
+        if observer is not None:
+            observer.progress("training", stage="start", start_epoch=start_epoch, epochs=epochs,
+                              pipeline_global_step=self.global_step,
+                              metric_step_frequency=self.step_callback_frequency)
         if start_epoch > 0:
             self.logger.info(f"从检查点恢复训练，从epoch {start_epoch}开始")
         self.logger.info(f"开始训练，共 {epochs} 个epoch (从epoch {start_epoch}到{epochs-1})")
@@ -854,6 +1000,9 @@ class BasePipeline(ABC):
         training_start_time = time.time()
 
         for epoch in range(start_epoch, epochs):
+            if self._stop_at_boundary("before_epoch"):
+                epoch -= 1
+                break
             self.epoch = epoch
             epoch_start_time = time.time()
             self.on_epoch_start(epoch)
@@ -865,11 +1014,16 @@ class BasePipeline(ABC):
             self.model.train()
             num_batches = 0
             epoch_loss_accumulator = 0.0
+            if observer is not None:
+                observer.begin_epoch(epoch, self.global_step)
             for batch_idx, batch in enumerate(train_loader):
                 step_output = self.train_step(batch)
                 loss = step_output["loss_tensor"]
                 current_loss_val = loss.item()
                 epoch_loss_accumulator += current_loss_val
+                self._poll_stop("training_batch")  # Observe only; finish this epoch's consistency boundary.
+                if observer is not None:
+                    observer.batch(batch, current_loss_val)
                 loss = loss / self.accumulation_steps
 
                 if self.grad_scaler is not None:
@@ -878,6 +1032,8 @@ class BasePipeline(ABC):
                     loss.backward()
 
                 if (batch_idx + 1) % self.accumulation_steps == 0 or (batch_idx + 1) == len(train_loader):
+                    if observer is not None:
+                        observer.before_update()
                     if self.grad_scaler is not None:
                         if self.max_grad_norm is not None:
                             self.grad_scaler.unscale_(self.optimizer)
@@ -906,6 +1062,8 @@ class BasePipeline(ABC):
                             if self.step_callback_frequency >= 100:
                                 step_metrics["predictions"] = step_output["predictions"].detach()
                         self.on_step_callback(self.global_step, batch, step_metrics)
+                    if observer is not None:
+                        observer.after_update(self.global_step)
 
                 num_batches += 1
 
@@ -917,15 +1075,13 @@ class BasePipeline(ABC):
             if (epoch + 1) % validation_frequency == 0:
                 self.model.eval()
                 if validate_train:
-                    train_metrics = self.validate_epoch(
-                        train_loader, split="train"
-                    )
+                    train_metrics = (observer.validate(self.validate_epoch, train_loader, "train")
+                                     if observer is not None else self.validate_epoch(train_loader, split="train"))
                 else:
                     train_metrics = {"loss": epoch_loss_accumulator / num_batches}
                 if validate_val:
-                    val_metrics = self.validate_epoch(
-                        val_loader, split="val"
-                    )
+                    val_metrics = (observer.validate(self.validate_epoch, val_loader, "val")
+                                   if observer is not None else self.validate_epoch(val_loader, split="val"))
                 if "loss" in val_metrics:
                     val_loss_history.append(val_metrics["loss"])
                 if "loss" in train_metrics:
@@ -977,6 +1133,8 @@ class BasePipeline(ABC):
                             best_metric, patience_counter, train_loss_history, val_loss_history)},
                     )
                     self._best_checkpoint_path = best_checkpoint_path
+                    if observer is not None:
+                        observer.checkpoint_committed(self.checkpoint_manager.last_commit)
                     self.logger.info(f"最佳模型已保存: {best_checkpoint_path}")
 
                 if self.checkpoint_manager.should_save(epoch, epoch == epochs - 1):
@@ -991,6 +1149,16 @@ class BasePipeline(ABC):
                             best_metric, patience_counter, train_loss_history, val_loss_history)},
                     )
                     self.logger.info(f"定期检查点已保存: {regular_checkpoint_path}")
+                    if observer is not None:
+                        observer.checkpoint_committed(self.checkpoint_manager.last_commit)
+
+            if observer is not None:
+                observer.end_epoch(epoch_loss_accumulator, epoch_time, self.global_step)
+
+            self._safe_epoch_context = {"epoch": epoch, "metrics": dict(val_metrics), "best_metric": best_metric,
+                "patience_counter": patience_counter, "train_history": list(train_loss_history), "val_history": list(val_loss_history)}
+            if self._stop_at_boundary("epoch_complete"):
+                break
 
             if use_early_stopping and monitor_metric in val_metrics and patience_counter >= patience:
                 self.logger.info(
@@ -1018,18 +1186,44 @@ class BasePipeline(ABC):
             },
         }
 
+        if observer is not None:
+            observer.training_finished(self.global_step, cancelled=getattr(self, "_execution_control", None) is not None
+                                       and self._execution_control.applied is not None)
+
+        control = getattr(self, "_execution_control", None)
+        if control is not None and control.applied is not None:
+            return self._cancelled_result(final_results)
+        run_after_train = bool(self.inference_config.get("run_after_train", False))
+        if control is not None and run_after_train and self._safe_epoch_context is not None:
+            if self.config["checkpoint"]["enabled"] and self.checkpoint_manager is not None:
+                # Inference can replace model weights and consume RNG. Preserve
+                # the complete training boundary before any inference callback.
+                self._inference_anchor = self._save_boundary_checkpoint()
+        if self._stop_at_boundary("before_training_completion"):
+            return self._cancelled_result(final_results)
+        if control is not None and not run_after_train:
+            control.seal()
+
         if hasattr(self.data_manager, 'log_cache_stats'):
             self.logger.info("训练完成，打印缓存统计:")
             self.data_manager.log_cache_stats()
 
         self.on_training_completion(final_results)
         self.data_manager.set_training_mode(False)
-        run_after_train = bool(self.inference_config.get("run_after_train", False))
+        self._training_mode_active = False
         if run_after_train:
+            if self._stop_at_boundary("before_inference", inference=True):
+                return self._cancelled_result(final_results)
+            if observer is not None:
+                observer.progress("predicting", stage="start", pipeline_global_step=self.global_step)
             if self.inference_config.get("empty_cache_before_run_after_train", True):
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
             self.run_inference()
+            if self._stop_at_boundary("after_inference", inference=True):
+                return self._cancelled_result(final_results)
+            if control is not None:
+                control.seal()
             self.on_inference_completion()
         else:
             self.logger.info(
@@ -1043,6 +1237,8 @@ class BasePipeline(ABC):
         Args:
             model: 模型实例
         """
+        if self._poll_stop("before_model_setup"):
+            return  # train() records a not_started cancellation; no exception through callbacks.
         self.model = model.to(self.device)
 
         if self.ensemble_enabled:
@@ -1136,6 +1332,7 @@ class BasePipeline(ABC):
 
         self.set_optimizer(self.optimizer)
         self._load_pending_checkpoint()
+        self._poll_stop("after_model_setup")
 
     def _init_ensemble_model(self):
         """Optional frozen auxiliary model used by the existing task-specific loss."""
@@ -1175,6 +1372,8 @@ class BasePipeline(ABC):
         Args:
             checkpoint_path: 显式检查点路径；默认使用当前模型，或 inference 中明确选择的权重
         """
+        if getattr(self, "_execution_active", False) and self._stop_at_boundary("before_inference_initialization", inference=True):
+            return
         checkpoint_path = self._resolve_inference_checkpoint(checkpoint_path)
 
         if self.ensemble_enabled and self.model is not None and self.model1 is None:
@@ -1187,7 +1386,7 @@ class BasePipeline(ABC):
 
         if checkpoint_path:
             try:
-                checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+                checkpoint = torch.load(io_path(checkpoint_path), map_location="cpu", weights_only=False)
                 use_lora = checkpoint.get("use_lora", False)
 
                 if use_lora:
@@ -1219,30 +1418,33 @@ class BasePipeline(ABC):
                 load_lr_scheduler=False,
             )
 
+        if getattr(self, "_execution_active", False) and self._stop_at_boundary("after_inference_initialization", inference=True):
+            return
         if self.data_manager:
             self.data_manager.set_inference_mode()
+            if getattr(self, "_execution_active", False):
+                self._execution_loaders.extend(getattr(self.data_manager, name, None)
+                                               for name in ("train_loader", "val_loader", "test_loader"))
 
         self.tracker.start(mode="inference")
 
         self.logger.info("开始统一推理...")
 
         output_dir = Path(self.inference_output_dir)
-        output_dir.mkdir(parents=True, exist_ok=True)
+        io_path(output_dir).mkdir(parents=True, exist_ok=True)
 
-        if self.inference_datasets.get("train", False):
-            self.on_inference_start("train")
-            inference_metrics = self._inference_dataset("train", output_dir)
-            self.on_inference_end("train", inference_metrics)
-
-        if self.inference_datasets.get("val", False):
-            self.on_inference_start("val")
-            inference_metrics = self._inference_dataset("val", output_dir)
-            self.on_inference_end("val", inference_metrics)
-
-        if self.inference_datasets.get("test", False):
-            self.on_inference_start("test")
-            inference_metrics = self._inference_dataset("test", output_dir)
-            self.on_inference_end("test", inference_metrics)
+        for split in ("train", "val", "test"):
+            if not self.inference_datasets.get(split, False):
+                continue
+            if getattr(self, "_execution_active", False) and self._stop_at_boundary("between_inference_datasets", inference=True):
+                return
+            self.on_inference_start(split)
+            inference_metrics = self._inference_dataset(split, output_dir)
+            if getattr(self, "_execution_active", False):
+                self._inference_reports[split] = inference_metrics
+                if self._stop_at_boundary("inference_sample", inference=True):
+                    return
+            self.on_inference_end(split, inference_metrics)
 
         self.logger.info(f"统一推理完成，结果保存在: {output_dir}")
 
@@ -1274,9 +1476,11 @@ class BasePipeline(ABC):
         if not data_loader:
             self.logger.warning(f"{dataset_name} 数据加载器未创建")
             return None
+        if getattr(self, "_execution_active", False):
+            self._execution_loaders.append(data_loader)
 
         dataset_output_dir = output_dir / dataset_name
-        dataset_output_dir.mkdir(parents=True, exist_ok=True)
+        io_path(dataset_output_dir).mkdir(parents=True, exist_ok=True)
 
         inference_results = self.inference_dataset(dataset_name, data_loader, dataset_output_dir)
 
@@ -1293,6 +1497,9 @@ class BasePipeline(ABC):
     def inference_dataset(self, dataset_name, data_loader, output_dir):
         from ..inference.predictor import Predictor
         predictor = Predictor(self.model, self.config, auxiliary_model=self.model1)
+        if getattr(self, "_execution_control", None) is not None and getattr(self, "_execution_active", False):
+            return predictor.predict_loader(data_loader, output_dir,
+                                            stop_requested=lambda: self._poll_stop("inference_sample") is not None)
         return predictor.predict_loader(data_loader, output_dir)
 
 

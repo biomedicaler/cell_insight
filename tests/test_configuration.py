@@ -105,6 +105,37 @@ class ConfigurationContracts(unittest.TestCase):
         self.assertEqual(a['lr_scheduler']['config']['max_epochs'],37)
         self.assertEqual(b['lr_scheduler']['config']['max_epochs'],12)
 
+    def test_resolved_config_reuse_preserves_identity_and_authored_provenance(self):
+        supplied={'device':'cpu','training':{'batch_size':7}}
+        overrides={'training.batch_size':2}
+        config=resolve_config('unet',supplied,overrides=overrides)
+        self.assertIs(resolve_config('unet',config),config)
+        self.assertEqual(config.supplied,supplied)
+        self.assertEqual(config.overrides,overrides)
+        self.assertEqual(config['training']['batch_size'],2)
+        self.assertIsNone(config.source)
+        self.assertIsNone(config.input_bytes)
+
+    def test_shared_field_migration_does_not_add_new_scalar_or_list_restrictions(self):
+        # These fields had type-only validation before P1-06. UI schemas must
+        # not independently tighten their ranges or infer item rules from defaults.
+        config=resolve_config('unet',{'device':'cpu'},overrides={
+            'transform.degradation.prob':2.0,'model.cnn_encoder_sz':-1,
+            'transform.rescale':[None,'legacy-untyped-item'],
+            'training.lora.target_modules':None})
+        self.assertEqual(config['transform']['degradation']['prob'],2.0)
+        self.assertEqual(config['model']['cnn_encoder_sz'],-1)
+        self.assertEqual(config['transform']['rescale'],[None,'legacy-untyped-item'])
+        self.assertIsNone(config['training']['lora']['target_modules'])
+
+    def test_auxiliary_model_mapping_keeps_its_legacy_partial_tree_scope(self):
+        config=resolve_config('unet',{'device':'cpu','inference':{'ensemble':{
+            'model1_type':'cellpose','model1_config':{'bsize':-1}}}})
+        self.assertEqual(config['inference']['ensemble']['model1_config'],{'bsize':-1})
+        with self.assertRaisesRegex(ValueError,'invalid boolean'):
+            resolve_config('unet',{'device':'cpu','inference':{'ensemble':{
+                'model1_type':'cellpose','model1_config':{'bsize':False}}}})
+
     def test_fixed_model_tile_size_cannot_be_silently_overridden(self):
         with self.assertRaisesRegex(ValueError,'tile_bsize must match'):
             resolve_config('cellpose',{'device':'cpu'},overrides={'pipeline.config.tile_bsize':128})

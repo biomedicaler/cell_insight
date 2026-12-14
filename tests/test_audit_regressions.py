@@ -363,15 +363,20 @@ class AuditRegressions(unittest.TestCase):
                     self.assertEqual(resumed.start_epoch, 1)
                     resumed.train(resumed.config)
                     best = Path(resumed._resolve_inference_checkpoint())
-                    self.assertEqual(best, moved / "best_model.pth")
+                    # P1-10 binds the selected immutable version, not the
+                    # mutable root alias; relocation retains its exact bytes.
+                    best.relative_to(moved / "checkpoint_versions")
                     self.assertEqual(best.read_bytes(), best_bytes)
                     self.assertEqual(resumed.checkpoint_manager.best_metric, 0.25)
                     self.assertFalse((output_dir / "best_model.pth").exists())
                     # The next regular checkpoint must retain the same reference
                     # even when continuation writes into another directory.
                     next_path = output_dir / "checkpoint_epoch_0001.pth"
-                    next_state = torch.load(next_path)["additional_info"]["training_state"]
-                    self.assertEqual((output_dir / next_state["best_checkpoint_path"]).resolve(), best)
+                    next_checkpoint = resumed.checkpoint_manager.load_checkpoint(next_path, resumed.model, load_weight=False)
+                    next_state = next_checkpoint["additional_info"]["training_state"]
+                    next_best = Path(next_state["best_checkpoint_path"])
+                    next_best.relative_to(output_dir / "checkpoint_versions")
+                    self.assertEqual(next_best.read_bytes(), best_bytes)
                     self.assertEqual(next_state["global_step"], 2)
 
     def test_missing_or_legacy_best_reference_never_selects_arbitrary_weights(self):

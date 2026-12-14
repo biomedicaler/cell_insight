@@ -1,6 +1,27 @@
 # CellInsight
 
-面向细胞图像的模型训练、整图推理、离线评估和 ONNX 导出项目。当前定位是**模块化训练与推理项目**；尚未实现部署服务、任务调度平台或模型注册中心。
+面向细胞图像的模型训练、整图推理、离线评估和 ONNX 导出项目，并提供 Windows 本地 Web Training Workbench 管理现有 Pipeline。Workbench 面向个人、单机单 GPU，采用 React / FastAPI、独立 Worker、SQLite 与本地文件系统。
+
+Workbench Phase 1 已提供配置、任务、实时监控、Checkpoint pin / 恢复和结果查询。**实际 Cellpose SAM ViT-L、BF16 + LoRA、batch size 1 的 GPU 训练 / 安全停止 / full 与 weights-only 恢复已通过。** 验证限于该组合，全参数训练、FP16 AMP 及其他 backbone 尚未验证。详见 [GPU 验证报告](docs/WORKBENCH_G5_CELLPOSE_VALIDATION.md)、[操作手册](docs/WORKBENCH_PHASE1_OPERATIONS.md) 和 [P1-17 验证记录](docs/WORKBENCH_P1_17_IMPLEMENTATION.md)。
+
+## 本地 Training Workbench
+
+使用安装了候选 wheel 及 `workbench` extra 的直接 Conda Python：
+
+```powershell
+python -B -m workbench --workspace C:\CellInsight\workspace --enable-task-management --serve-ui
+```
+
+打开 `http://127.0.0.1:8765/`，输入启动终端的本地会话密钥。关闭页面 / API 不会取消训练；安全停止、Checkpoint pin 和新恢复 Run 均在 UI 显式操作。源码开发模式及构建候选包见[前端说明](frontend/README.md)。本机 Windows venv redirector 不满足进程身份核验，启动器会明确拒绝，使用直接 Conda `python.exe`。
+
+工作区恢复必须同时保留数据库与运行文件，使用显式离线命令，详见操作手册：
+
+```powershell
+python -B -m workbench inspect --workspace C:\CellInsight\workspace
+python -B -m workbench backup --workspace C:\CellInsight\workspace --destination D:\CellInsightBackups\snapshot-001
+```
+
+备份前完成 / 取消任务、等待资源释放并关闭 API。还原拒绝覆盖，只恢复到原绝对工作区路径。当前提供本地候选包，未发布到外部包仓库。
 
 ## 支持范围
 

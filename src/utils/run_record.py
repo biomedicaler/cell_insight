@@ -8,6 +8,8 @@ from pathlib import Path
 from uuid import uuid4
 import yaml
 from .config import PROJECT_ROOT
+from .atomic_files import atomic_bytes
+from .local_paths import io_path
 
 
 def _git(*args):
@@ -22,7 +24,7 @@ def create_run(config, mode, command=None):
     safe_name = ''.join(c if c.isalnum() or c in '-_' else '_' for c in name)
     run_id = f"{datetime.now(timezone.utc):%Y%m%dT%H%M%S.%fZ}_{mode}_{safe_name}_{uuid4().hex[:8]}"
     run_dir = Path(config['experiment']['output_dir']) / run_id
-    run_dir.mkdir(parents=True, exist_ok=False)
+    io_path(run_dir).mkdir(parents=True, exist_ok=False)
     for section, key, suffix in [('checkpoint','save_dir','checkpoints'),
                                  ('logging','log_dir','logs'),
                                  ('inference','output_dir','predictions'),
@@ -34,12 +36,12 @@ def create_run(config, mode, command=None):
         config['wandb']['name'] = run_id
     source = getattr(config, 'source', None)
     if source:
-        (run_dir/'input_config.yaml').write_bytes(config.input_bytes)
+        atomic_bytes(run_dir/'input_config.yaml', config.input_bytes)
     else:
-        (run_dir/'input_config.yaml').write_text(yaml.safe_dump(getattr(config,'supplied',{}),
-                allow_unicode=True, sort_keys=False), encoding='utf-8')
-    (run_dir/'resolved_config.yaml').write_text(yaml.safe_dump(dict(config),
-                allow_unicode=True, sort_keys=False), encoding='utf-8')
+        atomic_bytes(run_dir/'input_config.yaml', yaml.safe_dump(getattr(config,'supplied',{}),
+                allow_unicode=True, sort_keys=False).encode('utf-8'))
+    atomic_bytes(run_dir/'resolved_config.yaml', yaml.safe_dump(dict(config),
+                allow_unicode=True, sort_keys=False).encode('utf-8'))
     # Hash source/config files, including untracked files; no weights or datasets.
     paths = (_git('ls-files','-c','-o','--exclude-standard') or '').splitlines()
     hashes = {}
@@ -59,14 +61,32 @@ def create_run(config, mode, command=None):
 
 
 def write_record(run_dir, filename, value):
-    (Path(run_dir)/filename).write_text(json.dumps(value,ensure_ascii=False,indent=2,default=str),encoding='utf-8')
+    atomic_bytes(Path(run_dir)/filename, json.dumps(value,ensure_ascii=False,indent=2,default=str).encode('utf-8'))
 
 
-def finish_run(run_dir, error=None):
+def finish_run(run_dir, error=None, *, outcome=None, stop=None):
+    """Persist a local outcome; a cooperative stop is not ordinary completion.
+
+    Legacy callers may finalize twice. A later no-argument completion cannot
+    erase a cancellation or failure; a subsequent error still makes FAILED.
+    Worker ack/result/exit evidence is owned by the Workbench adapter.
+    """
+    if outcome not in (None, 'completed', 'cancelled'):
+        raise ValueError('Unsupported Run outcome')
+    if outcome == 'cancelled' and (error is not None or not isinstance(stop, dict)):
+        raise ValueError('Cancellation requires safe-point evidence and no error')
     path=Path(run_dir)/'run.json'
-    record=json.loads(path.read_text(encoding='utf-8'))
-    record.update(status='failed' if error else 'completed',
+    record=json.loads(io_path(path).read_text(encoding='utf-8'))
+    if error is not None or record.get('status') == 'failed':
+        status = 'failed'
+    elif outcome == 'cancelled' or record.get('status') == 'cancelled':
+        status = 'cancelled'
+    else:
+        status = 'completed'
+    record.update(status=status,
                   finished_at=datetime.now(timezone.utc).isoformat())
-    if error:
+    if stop is not None:
+        record['stop'] = stop
+    if error is not None:
         record['error']=str(error)
     write_record(run_dir,'run.json',record)

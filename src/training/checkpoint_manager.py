@@ -6,7 +6,12 @@
 import os
 import torch
 import pickle
+import shutil
+from uuid import uuid4
 from .weight_loading import load_model_weights
+from .checkpoint_bundle import commit_manifest, resolve_checkpoint, file_info, safe_path, verify_bundle, read_manifest
+from ..utils.atomic_files import atomic_write, atomic_bytes
+from ..utils.local_paths import io_path, plain_path
 from pathlib import Path
 from typing import Dict, Any, Optional, Union
 import logging
@@ -28,7 +33,7 @@ class CheckpointManager:
         self.config = config
         self.save_dir = Path(config["save_dir"] if config.get("save_dir") is not None else "./checkpoints")
         if create_directory:
-            self.save_dir.mkdir(parents=True, exist_ok=True)
+            io_path(self.save_dir).mkdir(parents=True, exist_ok=True)
 
         # 保存配置
         # 支持 save_frequency 和 save_every_n_epochs 两种参数名
@@ -98,13 +103,17 @@ class CheckpointManager:
         # 确定文件名和LoRA目录名
         if is_best:
             filename = "best_model.pth"
-            lora_dirname = "best_model_lora"
         else:
             filename = f"checkpoint_epoch_{epoch:04d}.pth"
-            lora_dirname = f"checkpoint_epoch_{epoch:04d}_lora"
 
         filepath = self.save_dir / filename
-        lora_dir = self.save_dir / lora_dirname
+        version = uuid4().hex
+        versions = io_path(self.save_dir / "checkpoint_versions")
+        versions.mkdir(exist_ok=True)
+        pending = io_path(versions / (".pending-" + version))
+        pending.mkdir()
+        committed = io_path(versions / version)
+        lora_dir = pending / "adapter"
 
         # 准备检查点数据
         checkpoint = {
@@ -113,21 +122,18 @@ class CheckpointManager:
             "metrics": metrics,
             "config": self.config,
             "use_lora": is_peft,  # 标记是否使用LoRA
+            "commit_version": version,
         }
 
         # 如果使用LoRA，使用peft的保存方式
         if is_peft:
             # 保存LoRA权重
-            try:
-                model.save_pretrained(str(lora_dir))
-                checkpoint["lora_dir"] = str(lora_dirname)  # 保存相对路径
-                logger.info(f"LoRA权重已保存: {lora_dir}")
-            except Exception as e:
-                logger.error(f"保存LoRA权重失败: {e}")
-                # 如果peft保存失败，回退到标准保存方式
-                checkpoint["model_state_dict"] = model.state_dict()
-                checkpoint["use_lora"] = False
-                logger.warning("回退到标准模型保存方式")
+            model.save_pretrained(str(lora_dir))
+            checkpoint["lora_dir"] = "adapter"
+            # Preserve the actual base (including randomly initialized/fine-
+            # tuned parameters), not a mutable external pretrained pathname.
+            atomic_write(pending / "base_state.pth", lambda stream: torch.save(model.state_dict(), stream))
+            checkpoint["base_state"] = "base_state.pth"
         else:
             # 标准保存方式
             checkpoint["model_state_dict"] = model.state_dict()
@@ -148,15 +154,50 @@ class CheckpointManager:
                     # pipeline receives the return value of this save.
                     training_state["best_checkpoint_path"] = filepath.name
                 elif best_path:
-                    try:
-                        training_state["best_checkpoint_path"] = os.path.relpath(best_path, filepath.parent.resolve())
-                    except ValueError:
-                        # Windows paths on different drives cannot be relative.
-                        training_state["best_checkpoint_path"] = str(Path(best_path).resolve())
+                    source = io_path(Path(best_path).resolve())
+                    best_data = torch.load(source, map_location="cpu", weights_only=False)
+                    source = resolve_checkpoint(source, best_data)
+                    if best_data.get("commit_version"):
+                        # A best bundle points only to itself, not an ever-
+                        # growing chain of earlier periodic checkpoints.
+                        if best_data.get("additional_info", {}).get("training_state", {}).get("best_checkpoint_path") not in (None, source.name):
+                            raise ValueError("Best reference must identify a best snapshot")
+                        best_manifest, best_raw = read_manifest(source.parent / "manifest.json")
+                        (pending / "best").mkdir()
+                        for item in best_manifest["files"]:
+                            destination = safe_path(pending / "best", item["path"])
+                            destination.parent.mkdir(parents=True, exist_ok=True)
+                            def copy_member(stream, item=item):
+                                info = file_info(safe_path(source.parent, item["path"]), copy_to=stream)
+                                if info != {key: item[key] for key in ("size_bytes", "sha256")}:
+                                    raise ValueError("Best snapshot changed during copy")
+                            atomic_write(destination, copy_member)
+                        atomic_bytes(pending / "best" / "manifest.json", best_raw)
+                        verify_bundle(pending / "best" / "manifest.json")
+                        verify_bundle(source.parent / "manifest.json")
+                    else:
+                        if best_data.get("use_lora"):
+                            raise ValueError("Legacy LoRA best must be converted to a complete bundle")
+                        (pending / "best").mkdir()
+                        before_copy = file_info(source)
+                        shutil.copyfile(source, pending / "best" / source.name)
+                        if file_info(pending / "best" / source.name) != before_copy or file_info(source) != before_copy:
+                            raise ValueError("Legacy best changed during copy")
+                    training_state["best_checkpoint_path"] = "best/" + source.name
                 checkpoint["additional_info"]["training_state"] = training_state
 
         # 保存检查点
-        torch.save(checkpoint, filepath)
+        atomic_write(pending / filename, lambda stream: torch.save(checkpoint, stream))
+        manifest = commit_manifest(pending, version=version, entrypoint=filename, use_lora=is_peft,
+                                   runtime_compatibility="UNVERIFIED" if is_peft else "NOT_CHECKED")
+        # Flush adapter/copy files too; directory rename is the visibility gate.
+        for member in manifest["files"]:
+            with safe_path(pending, member["path"]).open("r+b") as stream:
+                os.fsync(stream.fileno())
+        pending.rename(committed)
+        atomic_write(filepath, lambda stream: file_info(committed / filename, copy_to=stream))
+        self.last_commit = {"manifest_path": str(plain_path(committed / "manifest.json")),
+                            "manifest": manifest, **file_info(committed / "manifest.json")}
         logger.info(f"检查点已保存: {filepath}")
 
         # 更新历史记录
@@ -197,11 +238,12 @@ class CheckpointManager:
         Returns:
             Dict[str, Any]: 检查点数据
         """
-        filepath = Path(filepath)
+        filepath = io_path(filepath)
         if not filepath.exists():
             raise FileNotFoundError(f"检查点文件不存在: {filepath}")
 
         checkpoint = torch.load(filepath, map_location="cpu", weights_only=False)
+        filepath = resolve_checkpoint(filepath, checkpoint)
         if expected_config is not None:
             from ..utils.config import validate_resume_config
             validate_resume_config(expected_config, checkpoint.get("additional_info", {}).get("config", {}),
@@ -216,9 +258,12 @@ class CheckpointManager:
         # 加载模型状态
         if load_weight:
             if use_lora and lora_dir:
+                if checkpoint.get("base_state"):
+                    load_model_weights(model, torch.load(safe_path(filepath.parent, checkpoint["base_state"]),
+                                       map_location="cpu", weights_only=True), strict=True)
                 # 使用peft方式加载LoRA权重
                 try:
-                    lora_path = filepath.parent / lora_dir
+                    lora_path = safe_path(filepath.parent, lora_dir)
                     if lora_path.exists():
                         # 检查模型是否为PeftModel
                         if is_peft_model(model):
@@ -306,6 +351,10 @@ class CheckpointManager:
 
         logger.info(f"检查点已加载: {filepath}, epoch={checkpoint.get('epoch', 'Unknown')}")
 
+        if checkpoint.get("commit_version"):
+            state = checkpoint.get("additional_info", {}).get("training_state", {})
+            if state.get("best_checkpoint_path"):
+                state["best_checkpoint_path"] = str(safe_path(filepath.parent, state["best_checkpoint_path"]))
         return checkpoint
 
     def find_best_checkpoint(self) -> Optional[str]:
@@ -314,9 +363,9 @@ class CheckpointManager:
         Returns:
             Optional[str]: 最佳检查点文件路径
         """
-        best_file = self.save_dir / "best_model.pth"
+        best_file = io_path(self.save_dir / "best_model.pth")
         if best_file.exists():
-            return str(best_file)
+            return str(plain_path(best_file))
         return None
 
     def find_latest_checkpoint(self) -> Optional[str]:
@@ -325,13 +374,13 @@ class CheckpointManager:
         Returns:
             Optional[str]: 最新检查点文件路径
         """
-        checkpoint_files = list(self.save_dir.glob("checkpoint_epoch_*.pth"))
+        checkpoint_files = list(io_path(self.save_dir).glob("checkpoint_epoch_*.pth"))
         if not checkpoint_files:
             return None
 
         # 按epoch排序
         checkpoint_files.sort(key=lambda x: int(x.stem.split("_")[-1]))
-        return str(checkpoint_files[-1])
+        return str(plain_path(checkpoint_files[-1]))
 
     def update_best_metric(self, metrics: Dict[str, float]) -> bool:
         """更新最佳指标
@@ -370,7 +419,7 @@ class CheckpointManager:
             return
 
         # 获取所有检查点文件（除了best_model.pth）
-        checkpoint_files = list(self.save_dir.glob("checkpoint_epoch_*.pth"))
+        checkpoint_files = list(io_path(self.save_dir).glob("checkpoint_epoch_*.pth"))
         if len(checkpoint_files) <= self.max_checkpoints:
             return
 
@@ -380,13 +429,14 @@ class CheckpointManager:
         # 删除多余的检查点
         files_to_delete = checkpoint_files[: -self.max_checkpoints]
         for file_path in files_to_delete:
-            file_path.unlink()
+            io_path(file_path).unlink()
             logger.info(f"删除旧检查点: {file_path}")
             
             # 同时删除对应的LoRA目录（如果存在）
             lora_dir = file_path.parent / f"{file_path.stem}_lora"
             if lora_dir.exists() and lora_dir.is_dir():
                 import shutil
+                safe_path(self.save_dir, lora_dir.name).resolve().relative_to(self.save_dir.resolve())
                 shutil.rmtree(lora_dir)
                 logger.info(f"删除旧LoRA目录: {lora_dir}")
 

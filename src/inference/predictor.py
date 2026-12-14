@@ -14,6 +14,7 @@ from ..dataloader.preprocessing import preprocess_image
 from ..models.registry import ModelRegistry
 from ..training.weight_loading import load_model_weights
 from ..utils.net_utils import run_net_tiled
+from ..utils.local_paths import io_path, plain_path
 
 
 class Predictor:
@@ -126,7 +127,7 @@ class Predictor:
 
     @staticmethod
     def save_prediction(prediction, path):
-        path = Path(path)
+        path = io_path(path)
         if path.exists():
             raise FileExistsError(f"Refusing to overwrite prediction: {path}")
         array = np.asarray(prediction)
@@ -134,33 +135,99 @@ class Predictor:
             array = array[..., 0]
         tifffile.imwrite(path, array)
 
-    def predict_loader(self, loader, output_dir):
+    def predict_loader(self, loader, output_dir, *, stop_requested=None):
+        """Finish each saved sample before observing a cooperative stop.
+
+        The optional poller only observes requests. It never writes Worker ack
+        files; the Pipeline applies cancellation after this report is durable.
+        A forward/tiled batch is indivisible; no pause or CUDA interruption.
+        """
         from ..evaluation.instance_metrics import InstanceMetrics
+        from ..utils.atomic_files import atomic_bytes
+        if stop_requested is not None and not callable(stop_requested):
+            raise TypeError("stop_requested must be callable or None")
         output_dir = Path(output_dir)
-        output_dir.mkdir(parents=True, exist_ok=True)
+        io_path(output_dir).mkdir(parents=True, exist_ok=True)
         evaluator = (InstanceMetrics({"metrics": self.config["evaluation"]})
                      if self.task == "cellpose" and self.inference["compute_metrics"] else None)
         samples, elapsed = 0, 0.0
         counts = {"success": 0, "failed": 0, "skipped": 0}
         seen = set()
-        for batch in loader:
-            paths = batch["image_path"]
-            names = [Path(path).stem + ".tif" for path in paths]
-            for name in names:
-                if name in seen:
-                    raise ValueError(f"Duplicate output filename in input: {name}")
-                seen.add(name)
-            result = self.predict_tensor(batch["image"])
-            elapsed += result["elapsed_seconds"]
-            for i, name in enumerate(names):
-                if self.inference.get("save_results", True):
-                    self.save_prediction(result["prediction"][i], output_dir/name)
-                if evaluator is not None and batch.get("mask_path") is not None:
-                    status = evaluator.update_inference_metric_sample(result["prediction"][i], batch["mask_path"][i], result["cellprob"][i], samples)
-                    counts[status] += 1
-                samples += 1
-        metrics = evaluator.compute() if evaluator is not None and evaluator.num_images_used else {}
-        report = {**metrics, "samples": samples, "inference_seconds": elapsed,
-                  **{f"metric_{k}": v for k, v in counts.items()}}
-        (output_dir/"metrics.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
-        return report
+        entries, stopped, iterator = [], False, None
+        manifest_path = output_dir / "predictions_manifest.json"
+
+        def poll():
+            nonlocal stopped
+            if not stopped and stop_requested is not None:
+                stopped = bool(stop_requested())
+            return stopped
+
+        def manifest(status):
+            if stop_requested is not None:
+                atomic_bytes(manifest_path, json.dumps({"schema_version": 1, "status": status,
+                    "samples": samples, "predictions_saved": sum(item["saved"] for item in entries),
+                    "entries": entries}, ensure_ascii=False, allow_nan=False, indent=2).encode("utf-8"))
+
+        try:
+            manifest("running")
+            if not poll():
+                iterator = iter(loader)
+            while iterator is not None and not poll():
+                try:
+                    batch = next(iterator)
+                except StopIteration:
+                    break
+                if poll():
+                    break
+                paths = batch["image_path"]
+                names = [Path(path).stem + ".tif" for path in paths]
+                for name in names:
+                    if name in seen:
+                        raise ValueError(f"Duplicate output filename in input: {name}")
+                    seen.add(name)
+                result = self.predict_tensor(batch["image"])
+                elapsed += result["elapsed_seconds"]
+                for i, name in enumerate(names):
+                    if poll():
+                        break
+                    saved = bool(self.inference.get("save_results", True))
+                    if saved:
+                        self.save_prediction(result["prediction"][i], output_dir/name)
+                    if stop_requested is not None:
+                        entries.append({"index": samples, "source": str(paths[i]),
+                                        "path": name if saved else None, "saved": saved})
+                        manifest("running")  # Preserve completed files even if metric evaluation fails.
+                    if evaluator is not None and batch.get("mask_path") is not None:
+                        status = evaluator.update_inference_metric_sample(result["prediction"][i], batch["mask_path"][i], result["cellprob"][i], samples)
+                        counts[status] += 1
+                    samples += 1
+                if stopped:
+                    break
+            poll()  # Linearization point before declaring this loader complete.
+            metrics = evaluator.compute() if evaluator is not None and evaluator.num_images_used else {}
+            report = {**metrics, "samples": samples, "inference_seconds": elapsed,
+                      **{f"metric_{k}": v for k, v in counts.items()}}
+            if stop_requested is not None:
+                report["prediction_manifest"] = str(plain_path(manifest_path))
+            if stopped:
+                report["outcome"] = "cancelled"
+            atomic_bytes(output_dir / "metrics.json", json.dumps(report, indent=2).encode("utf-8"))
+            manifest("cancelled" if stopped else "completed")
+            return report
+        except BaseException as error:
+            try:
+                manifest("failed")
+            except BaseException as manifest_error:
+                error.add_note(f"Partial prediction manifest failed: {manifest_error}")
+            raise
+        finally:
+            from ..training.execution_hooks import close_iterator
+            import sys
+            original_error = sys.exc_info()[1]
+            try:
+                close_iterator(iterator)
+            except BaseException as cleanup_error:
+                if original_error is None:
+                    manifest("failed")
+                    raise
+                original_error.add_note(f"Prediction iterator cleanup failed: {cleanup_error}")

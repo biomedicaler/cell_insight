@@ -1,0 +1,4939 @@
+{
+  "schema_version": 1,
+  "model_name": "unet",
+  "mode": "train",
+  "pipeline_revision": "component-fixture-only",
+  "schema_scope": "canonical_authored",
+  "input_contract": {
+    "phase": "after_variable_expansion_and_alias_canonicalization",
+    "accepts_raw_yaml_templates": false,
+    "defaults_are_annotations": true
+  },
+  "json_schema": {
+    "type": "object",
+    "default": {
+      "device": null,
+      "seed": 1314,
+      "experiment": {
+        "name": null,
+        "output_dir": "outputs/runs"
+      },
+      "data": {
+        "type": "csv"
+      },
+      "csv": {
+        "csv_path": null,
+        "secondary_csv": null,
+        "mix_ratio": 1.0,
+        "image_key": "image_path",
+        "target_key": "mask_path",
+        "weight_key": "sample_weight",
+        "data_root": null,
+        "label_type": "mask",
+        "repeat": 1,
+        "filter_config": {}
+      },
+      "preprocessing": {
+        "normalize": true,
+        "invert": false
+      },
+      "transform": {
+        "target_size": [
+          256,
+          256
+        ],
+        "enable_augmentation": true,
+        "scale_range": 0.5,
+        "rescale": null,
+        "do_flip": true,
+        "rotate": true,
+        "invert": false,
+        "skip_file_check": true,
+        "channel_augment": {
+          "enabled": false,
+          "copy_zero_channels_prob": 0.1,
+          "brightness_std": 0.2,
+          "contrast_uniform_low": -2.0,
+          "contrast_uniform_high": 2.0
+        },
+        "degradation": {
+          "enabled": false,
+          "batch_level": false,
+          "prob": 0.5,
+          "poisson_noise": true,
+          "poisson_lam_range": [
+            0.5,
+            5.0
+          ],
+          "gaussian_blur": true,
+          "gaussian_sigma_range": [
+            2.0,
+            8.0
+          ],
+          "downsample": true,
+          "downsample_factor_range": [
+            2.0,
+            10.0
+          ],
+          "aniso_blur": true,
+          "aniso_factor_range": [
+            2.0,
+            12.0
+          ]
+        }
+      },
+      "cache": {
+        "enabled": true,
+        "maxsize": 1000,
+        "memory_mb": 2048.0
+      },
+      "training": {
+        "epochs": 100,
+        "batch_size": 4,
+        "accumulation_steps": 1,
+        "epoch_samples": null,
+        "use_bfloat16": false,
+        "use_amp": false,
+        "max_grad_norm": null,
+        "use_compile": false,
+        "compile_mode": "reduce-overhead",
+        "num_workers": 4,
+        "prefetch_factor": 2,
+        "persistent_workers": true,
+        "lora": {
+          "enabled": false,
+          "r": 16,
+          "lora_alpha": 32,
+          "target_modules": [
+            "qkv",
+            "attn.proj",
+            "lin1",
+            "lin2"
+          ],
+          "lora_dropout": 0.1,
+          "bias": "all",
+          "modules_to_save": [
+            "out"
+          ]
+        },
+        "optimizer": {
+          "type": "adam",
+          "lr": 0.001,
+          "weight_decay": 0.0001,
+          "betas": [
+            0.9,
+            0.999
+          ],
+          "momentum": 0.9,
+          "differential_lr": {
+            "enabled": false,
+            "encoder": null,
+            "decoder": null
+          }
+        }
+      },
+      "lr_scheduler": {
+        "enabled": false,
+        "type": "step",
+        "config": {
+          "step_size": 30,
+          "gamma": 0.1,
+          "milestones": [
+            30,
+            60,
+            90
+          ],
+          "T_max": 100,
+          "eta_min": 0.0,
+          "mode": "min",
+          "factor": 0.1,
+          "patience": 10,
+          "threshold": 0.0001,
+          "min_lr": 0.0,
+          "T_0": 10,
+          "T_mult": 1,
+          "warmup_epochs": 10,
+          "max_epochs": null,
+          "target_lr": null,
+          "warmup_start_lr": 0.0,
+          "min_lr_ratio": 0.001,
+          "warmup_start_factor": 0.0
+        }
+      },
+      "validation": {
+        "frequency": 1,
+        "validate_train": false,
+        "validate_val": true
+      },
+      "early_stopping": {
+        "enabled": false,
+        "patience": 20,
+        "min_delta": 0.001,
+        "monitor": "loss",
+        "mode": "min"
+      },
+      "checkpoint": {
+        "enabled": false,
+        "save_dir": null,
+        "save_frequency": 10,
+        "save_last_epoch": true,
+        "save_best": true,
+        "max_checkpoints": 5,
+        "monitor": "loss",
+        "monitor_mode": "min",
+        "load_checkpoint": {
+          "enabled": false,
+          "path": null,
+          "load_weight": true,
+          "load_optimizer": false,
+          "load_lr_scheduler": false,
+          "resume_epoch": false
+        }
+      },
+      "logging": {
+        "level": "INFO",
+        "log_dir": null,
+        "step_frequency": 100,
+        "epoch_frequency": 1
+      },
+      "visualization": {
+        "enabled": false,
+        "log_frequency": 5,
+        "max_images": 4
+      },
+      "wandb": {
+        "enabled": false,
+        "project": "cellinsight",
+        "name": null,
+        "entity": null,
+        "tags": [],
+        "mode": "online"
+      },
+      "pipeline": {
+        "type": "unet",
+        "config": {
+          "tile_bsize": null,
+          "flow_threshold": 0.4,
+          "cellprob_threshold": 0.0,
+          "min_size": 15,
+          "max_size_fraction": 0.4,
+          "niter": 200,
+          "stitch_threshold": 0.0,
+          "do_3D": false,
+          "semantic_ignore_filter": {
+            "ratio_min": 0.5,
+            "ratio_max": 1.1,
+            "coverage_min": 0.9,
+            "ignore_weight": 0.1
+          }
+        }
+      },
+      "inference": {
+        "run_after_train": false,
+        "save_results": true,
+        "compute_metrics": true,
+        "output_dir": null,
+        "checkpoint_path": null,
+        "weights": "current",
+        "datasets": {
+          "train": true,
+          "val": true,
+          "test": true
+        },
+        "images": [],
+        "csv_path": null,
+        "tile_batch_size": 8,
+        "tile_overlap": 0.1,
+        "context_pad": 128,
+        "output_quantiles": [
+          0.1,
+          0.99
+        ],
+        "auxiliary_scale": 0.5,
+        "empty_cache_before_run_after_train": true,
+        "ensemble": {
+          "enabled": false,
+          "model1_type": "unet",
+          "model1_path": null,
+          "model1_config": {}
+        }
+      },
+      "evaluation": {
+        "csv_path": null,
+        "prediction_dirs": {},
+        "output_dir": null,
+        "split": "test",
+        "mode": "instance",
+        "threshold": 0.5,
+        "iou_threshold": 0.5,
+        "min_pixels": 10,
+        "plot_bad_cases": false,
+        "bad_case_threshold": 0.7,
+        "max_plots": 50
+      },
+      "export": {
+        "checkpoint_path": null,
+        "output_dir": null,
+        "output_name": null,
+        "batch_size": 1,
+        "height": null,
+        "width": null,
+        "opset": 17,
+        "dynamic_input": true
+      },
+      "model": {
+        "name": "unet",
+        "architecture": "unet",
+        "n_channels": 1,
+        "n_classes": 1,
+        "bilinear": true,
+        "pretrained_model": null,
+        "depths": [
+          32,
+          64,
+          128,
+          256
+        ],
+        "cnn_encoder_sz": 3,
+        "cnn_residual_on": true
+      }
+    },
+    "x-field-path": "",
+    "x-python-types": [
+      "dict"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "device": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "default": null,
+        "x-field-path": "device",
+        "x-python-types": [
+          "str"
+        ],
+        "pattern": "^(?:(cpu|cuda(?::[0-9]+)?|mps))(?![\\s\\S])"
+      },
+      "seed": {
+        "type": [
+          "integer",
+          "null"
+        ],
+        "default": 1314,
+        "x-field-path": "seed",
+        "x-python-types": [
+          "int"
+        ],
+        "minimum": 0,
+        "exclusiveMaximum": 4294967296
+      },
+      "experiment": {
+        "type": "object",
+        "default": {
+          "name": null,
+          "output_dir": "outputs/runs"
+        },
+        "x-field-path": "experiment",
+        "x-python-types": [
+          "dict"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null,
+            "x-field-path": "experiment.name",
+            "x-python-types": [
+              "str"
+            ]
+          },
+          "output_dir": {
+            "type": "string",
+            "default": "outputs/runs",
+            "x-field-path": "experiment.output_dir",
+            "x-python-types": [
+              "str"
+            ]
+          }
+        }
+      },
+      "data": {
+        "type": "object",
+        "default": {
+          "type": "csv"
+        },
+        "x-field-path": "data",
+        "x-python-types": [
+          "dict"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "type": "string",
+            "default": "csv",
+            "x-field-path": "data.type",
+            "x-python-types": [
+              "str"
+            ],
+            "enum": [
+              "csv"
+            ]
+          }
+        }
+      },
+      "csv": {
+        "type": "object",
+        "default": {
+          "csv_path": null,
+          "secondary_csv": null,
+          "mix_ratio": 1.0,
+          "image_key": "image_path",
+          "target_key": "mask_path",
+          "weight_key": "sample_weight",
+          "data_root": null,
+          "label_type": "mask",
+          "repeat": 1,
+          "filter_config": {}
+        },
+        "x-field-path": "csv",
+        "x-python-types": [
+          "dict"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "csv_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null,
+            "x-field-path": "csv.csv_path",
+            "x-python-types": [
+              "str"
+            ]
+          },
+          "secondary_csv": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null,
+            "x-field-path": "csv.secondary_csv",
+            "x-python-types": [
+              "str"
+            ]
+          },
+          "mix_ratio": {
+            "type": "number",
+            "default": 1.0,
+            "x-field-path": "csv.mix_ratio",
+            "x-python-types": [
+              "int",
+              "float"
+            ],
+            "minimum": 0
+          },
+          "image_key": {
+            "type": "string",
+            "default": "image_path",
+            "x-field-path": "csv.image_key",
+            "x-python-types": [
+              "str"
+            ]
+          },
+          "target_key": {
+            "type": "string",
+            "default": "mask_path",
+            "x-field-path": "csv.target_key",
+            "x-python-types": [
+              "str"
+            ]
+          },
+          "weight_key": {
+            "type": "string",
+            "default": "sample_weight",
+            "x-field-path": "csv.weight_key",
+            "x-python-types": [
+              "str"
+            ]
+          },
+          "data_root": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null,
+            "x-field-path": "csv.data_root",
+            "x-python-types": [
+              "str"
+            ]
+          },
+          "label_type": {
+            "type": "string",
+            "default": "mask",
+            "x-field-path": "csv.label_type",
+            "x-python-types": [
+              "str"
+            ]
+          },
+          "repeat": {
+            "type": "integer",
+            "default": 1,
+            "x-field-path": "csv.repeat",
+            "x-python-types": [
+              "int"
+            ],
+            "exclusiveMinimum": 0
+          },
+          "filter_config": {
+            "type": "object",
+            "default": {},
+            "x-field-path": "csv.filter_config",
+            "x-python-types": [
+              "dict"
+            ],
+            "additionalProperties": true
+          }
+        }
+      },
+      "preprocessing": {
+        "type": "object",
+        "default": {
+          "normalize": true,
+          "invert": false
+        },
+        "x-field-path": "preprocessing",
+        "x-python-types": [
+          "dict"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "normalize": {
+            "type": "boolean",
+            "default": true,
+            "x-field-path": "preprocessing.normalize",
+            "x-python-types": [
+              "bool"
+            ]
+          },
+          "invert": {
+            "type": "boolean",
+            "default": false,
+            "x-field-path": "preprocessing.invert",
+            "x-python-types": [
+              "bool"
+            ]
+          }
+        }
+      },
+      "transform": {
+        "type": "object",
+        "default": {
+          "target_size": [
+            256,
+            256
+          ],
+          "enable_augmentation": true,
+          "scale_range": 0.5,
+          "rescale": null,
+          "do_flip": true,
+          "rotate": true,
+          "invert": false,
+          "skip_file_check": true,
+          "channel_augment": {
+            "enabled": false,
+            "copy_zero_channels_prob": 0.1,
+            "brightness_std": 0.2,
+            "contrast_uniform_low": -2.0,
+            "contrast_uniform_high": 2.0
+          },
+          "degradation": {
+            "enabled": false,
+            "batch_level": false,
+            "prob": 0.5,
+            "poisson_noise": true,
+            "poisson_lam_range": [
+              0.5,
+              5.0
+            ],
+            "gaussian_blur": true,
+            "gaussian_sigma_range": [
+              2.0,
+              8.0
+            ],
+            "downsample": true,
+            "downsample_factor_range": [
+              2.0,
+              10.0
+            ],
+            "aniso_blur": true,
+            "aniso_factor_range": [
+              2.0,
+              12.0
+            ]
+          }
+        },
+        "x-field-path": "transform",
+        "x-python-types": [
+          "dict"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "target_size": {
+            "type": [
+              "integer",
+              "array",
+              "null"
+            ],
+            "default": [
+              256,
+              256
+            ],
+            "x-field-path": "transform.target_size",
+            "x-python-types": [
+              "int",
+              "list",
+              "tuple"
+            ],
+            "items": {}
+          },
+          "enable_augmentation": {
+            "type": "boolean",
+            "default": true,
+            "x-field-path": "transform.enable_augmentation",
+            "x-python-types": [
+              "bool"
+            ]
+          },
+          "scale_range": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": 0.5,
+            "x-field-path": "transform.scale_range",
+            "x-python-types": [
+              "int",
+              "float"
+            ]
+          },
+          "rescale": {
+            "type": [
+              "number",
+              "array",
+              "null"
+            ],
+            "default": null,
+            "x-field-path": "transform.rescale",
+            "x-python-types": [
+              "int",
+              "float",
+              "list"
+            ],
+            "items": {}
+          },
+          "do_flip": {
+            "type": "boolean",
+            "default": true,
+            "x-field-path": "transform.do_flip",
+            "x-python-types": [
+              "bool"
+            ]
+          },
+          "rotate": {
+            "type": "boolean",
+            "default": true,
+            "x-field-path": "transform.rotate",
+            "x-python-types": [
+              "bool"
+            ]
+          },
+          "invert": {
+            "type": "boolean",
+            "default": false,
+            "x-field-path": "transform.invert",
+            "x-python-types": [
+              "bool"
+            ]
+          },
+          "skip_file_check": {
+            "type": "boolean",
+            "default": true,
+            "x-field-path": "transform.skip_file_check",
+            "x-python-types": [
+              "bool"
+            ]
+          },
+          "channel_augment": {
+            "type": "object",
+            "default": {
+              "enabled": false,
+              "copy_zero_channels_prob": 0.1,
+              "brightness_std": 0.2,
+              "contrast_uniform_low": -2.0,
+              "contrast_uniform_high": 2.0
+            },
+            "x-field-path": "transform.channel_augment",
+            "x-python-types": [
+              "dict"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "enabled": {
+                "type": "boolean",
+                "default": false,
+                "x-field-path": "transform.channel_augment.enabled",
+                "x-python-types": [
+                  "bool"
+                ]
+              },
+              "copy_zero_channels_prob": {
+                "type": "number",
+                "default": 0.1,
+                "x-field-path": "transform.channel_augment.copy_zero_channels_prob",
+                "x-python-types": [
+                  "int",
+                  "float"
+                ]
+              },
+              "brightness_std": {
+                "type": "number",
+                "default": 0.2,
+                "x-field-path": "transform.channel_augment.brightness_std",
+                "x-python-types": [
+                  "int",
+                  "float"
+                ]
+              },
+              "contrast_uniform_low": {
+                "type": "number",
+                "default": -2.0,
+                "x-field-path": "transform.channel_augment.contrast_uniform_low",
+                "x-python-types": [
+                  "int",
+                  "float"
+                ]
+              },
+              "contrast_uniform_high": {
+                "type": "number",
+                "default": 2.0,
+                "x-field-path": "transform.channel_augment.contrast_uniform_high",
+                "x-python-types": [
+                  "int",
+                  "float"
+                ]
+              }
+            }
+          },
+          "degradation": {
+            "type": "object",
+            "default": {
+              "enabled": false,
+              "batch_level": false,
+              "prob": 0.5,
+              "poisson_noise": true,
+              "poisson_lam_range": [
+                0.5,
+                5.0
+              ],
+              "gaussian_blur": true,
+              "gaussian_sigma_range": [
+                2.0,
+                8.0
+              ],
+              "downsample": true,
+              "downsample_factor_range": [
+                2.0,
+                10.0
+              ],
+              "aniso_blur": true,
+              "aniso_factor_range": [
+                2.0,
+                12.0
+              ]
+            },
+            "x-field-path": "transform.degradation",
+            "x-python-types": [
+              "dict"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "enabled": {
+                "type": "boolean",
+                "default": false,
+                "x-field-path": "transform.degradation.enabled",
+                "x-python-types": [
+                  "bool"
+                ]
+              },
+              "batch_level": {
+                "type": "boolean",
+                "default": false,
+                "x-field-path": "transform.degradation.batch_level",
+                "x-python-types": [
+                  "bool"
+                ]
+              },
+              "prob": {
+                "type": "number",
+                "default": 0.5,
+                "x-field-path": "transform.degradation.prob",
+                "x-python-types": [
+                  "int",
+                  "float"
+                ]
+              },
+              "poisson_noise": {
+                "type": "boolean",
+                "default": true,
+                "x-field-path": "transform.degradation.poisson_noise",
+                "x-python-types": [
+                  "bool"
+                ]
+              },
+              "poisson_lam_range": {
+                "type": "array",
+                "default": [
+                  0.5,
+                  5.0
+                ],
+                "x-field-path": "transform.degradation.poisson_lam_range",
+                "x-python-types": [
+                  "list"
+                ],
+                "items": {}
+              },
+              "gaussian_blur": {
+                "type": "boolean",
+                "default": true,
+                "x-field-path": "transform.degradation.gaussian_blur",
+                "x-python-types": [
+                  "bool"
+                ]
+              },
+              "gaussian_sigma_range": {
+                "type": "array",
+                "default": [
+                  2.0,
+                  8.0
+                ],
+                "x-field-path": "transform.degradation.gaussian_sigma_range",
+                "x-python-types": [
+                  "list"
+                ],
+                "items": {}
+              },
+              "downsample": {
+                "type": "boolean",
+                "default": true,
+                "x-field-path": "transform.degradation.downsample",
+                "x-python-types": [
+                  "bool"
+                ]
+              },
+              "downsample_factor_range": {
+                "type": "array",
+                "default": [
+                  2.0,
+                  10.0
+                ],
+                "x-field-path": "transform.degradation.downsample_factor_range",
+                "x-python-types": [
+                  "list"
+                ],
+                "items": {}
+              },
+              "aniso_blur": {
+                "type": "boolean",
+                "default": true,
+                "x-field-path": "transform.degradation.aniso_blur",
+                "x-python-types": [
+                  "bool"
+                ]
+              },
+              "aniso_factor_range": {
+                "type": "array",
+                "default": [
+                  2.0,
+                  12.0
+                ],
+                "x-field-path": "transform.degradation.aniso_factor_range",
+                "x-python-types": [
+                  "list"
+                ],
+                "items": {}
+              }
+            }
+          }
+        }
+      },
+      "cache": {
+        "type": "object",
+        "default": {
+          "enabled": true,
+          "maxsize": 1000,
+          "memory_mb": 2048.0
+        },
+        "x-field-path": "cache",
+        "x-python-types": [
+          "dict"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "default": true,
+            "x-field-path": "cache.enabled",
+            "x-python-types": [
+              "bool"
+            ]
+          },
+          "maxsize": {
+            "type": "integer",
+            "default": 1000,
+            "x-field-path": "cache.maxsize",
+            "x-python-types": [
+              "int"
+            ],
+            "exclusiveMinimum": 0
+          },
+          "memory_mb": {
+            "type": "number",
+            "default": 2048.0,
+            "x-field-path": "cache.memory_mb",
+            "x-python-types": [
+              "int",
+              "float"
+            ],
+            "exclusiveMinimum": 0
+          }
+        }
+      },
+      "training": {
+        "type": "object",
+        "default": {
+          "epochs": 100,
+          "batch_size": 4,
+          "accumulation_steps": 1,
+          "epoch_samples": null,
+          "use_bfloat16": false,
+          "use_amp": false,
+          "max_grad_norm": null,
+          "use_compile": false,
+          "compile_mode": "reduce-overhead",
+          "num_workers": 4,
+          "prefetch_factor": 2,
+          "persistent_workers": true,
+          "lora": {
+            "enabled": false,
+            "r": 16,
+            "lora_alpha": 32,
+            "target_modules": [
+              "qkv",
+              "attn.proj",
+              "lin1",
+              "lin2"
+            ],
+            "lora_dropout": 0.1,
+            "bias": "all",
+            "modules_to_save": [
+              "out"
+            ]
+          },
+          "optimizer": {
+            "type": "adam",
+            "lr": 0.001,
+            "weight_decay": 0.0001,
+            "betas": [
+              0.9,
+              0.999
+            ],
+            "momentum": 0.9,
+            "differential_lr": {
+              "enabled": false,
+              "encoder": null,
+              "decoder": null
+            }
+          }
+        },
+        "x-field-path": "training",
+        "x-python-types": [
+          "dict"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "epochs": {
+            "type": "integer",
+            "default": 100,
+            "x-field-path": "training.epochs",
+            "x-python-types": [
+              "int"
+            ],
+            "exclusiveMinimum": 0
+          },
+          "batch_size": {
+            "type": "integer",
+            "default": 4,
+            "x-field-path": "training.batch_size",
+            "x-python-types": [
+              "int"
+            ],
+            "exclusiveMinimum": 0
+          },
+          "accumulation_steps": {
+            "type": "integer",
+            "default": 1,
+            "x-field-path": "training.accumulation_steps",
+            "x-python-types": [
+              "int"
+            ],
+            "exclusiveMinimum": 0
+          },
+          "epoch_samples": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "default": null,
+            "x-field-path": "training.epoch_samples",
+            "x-python-types": [
+              "int"
+            ],
+            "exclusiveMinimum": 0
+          },
+          "use_bfloat16": {
+            "type": "boolean",
+            "default": false,
+            "x-field-path": "training.use_bfloat16",
+            "x-python-types": [
+              "bool"
+            ]
+          },
+          "use_amp": {
+            "type": "boolean",
+            "default": false,
+            "x-field-path": "training.use_amp",
+            "x-python-types": [
+              "bool"
+            ]
+          },
+          "max_grad_norm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null,
+            "x-field-path": "training.max_grad_norm",
+            "x-python-types": [
+              "int",
+              "float"
+            ],
+            "exclusiveMinimum": 0
+          },
+          "use_compile": {
+            "type": "boolean",
+            "default": false,
+            "x-field-path": "training.use_compile",
+            "x-python-types": [
+              "bool"
+            ]
+          },
+          "compile_mode": {
+            "type": "string",
+            "default": "reduce-overhead",
+            "x-field-path": "training.compile_mode",
+            "x-python-types": [
+              "str"
+            ],
+            "enum": [
+              "default",
+              "reduce-overhead",
+              "max-autotune"
+            ]
+          },
+          "num_workers": {
+            "type": "integer",
+            "default": 4,
+            "x-field-path": "training.num_workers",
+            "x-python-types": [
+              "int"
+            ],
+            "minimum": 0
+          },
+          "prefetch_factor": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "default": 2,
+            "x-field-path": "training.prefetch_factor",
+            "x-python-types": [
+              "int"
+            ],
+            "exclusiveMinimum": 0
+          },
+          "persistent_workers": {
+            "type": "boolean",
+            "default": true,
+            "x-field-path": "training.persistent_workers",
+            "x-python-types": [
+              "bool"
+            ]
+          },
+          "lora": {
+            "type": "object",
+            "default": {
+              "enabled": false,
+              "r": 16,
+              "lora_alpha": 32,
+              "target_modules": [
+                "qkv",
+                "attn.proj",
+                "lin1",
+                "lin2"
+              ],
+              "lora_dropout": 0.1,
+              "bias": "all",
+              "modules_to_save": [
+                "out"
+              ]
+            },
+            "x-field-path": "training.lora",
+            "x-python-types": [
+              "dict"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "enabled": {
+                "type": "boolean",
+                "default": false,
+                "x-field-path": "training.lora.enabled",
+                "x-python-types": [
+                  "bool"
+                ]
+              },
+              "r": {
+                "type": "integer",
+                "default": 16,
+                "x-field-path": "training.lora.r",
+                "x-python-types": [
+                  "int"
+                ],
+                "exclusiveMinimum": 0
+              },
+              "lora_alpha": {
+                "type": "integer",
+                "default": 32,
+                "x-field-path": "training.lora.lora_alpha",
+                "x-python-types": [
+                  "int"
+                ]
+              },
+              "target_modules": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "default": [
+                  "qkv",
+                  "attn.proj",
+                  "lin1",
+                  "lin2"
+                ],
+                "x-field-path": "training.lora.target_modules",
+                "x-python-types": [
+                  "list"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "lora_dropout": {
+                "type": "number",
+                "default": 0.1,
+                "x-field-path": "training.lora.lora_dropout",
+                "x-python-types": [
+                  "int",
+                  "float"
+                ]
+              },
+              "bias": {
+                "type": "string",
+                "default": "all",
+                "x-field-path": "training.lora.bias",
+                "x-python-types": [
+                  "str"
+                ]
+              },
+              "modules_to_save": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "default": [
+                  "out"
+                ],
+                "x-field-path": "training.lora.modules_to_save",
+                "x-python-types": [
+                  "list"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "optimizer": {
+            "type": "object",
+            "default": {
+              "type": "adam",
+              "lr": 0.001,
+              "weight_decay": 0.0001,
+              "betas": [
+                0.9,
+                0.999
+              ],
+              "momentum": 0.9,
+              "differential_lr": {
+                "enabled": false,
+                "encoder": null,
+                "decoder": null
+              }
+            },
+            "x-field-path": "training.optimizer",
+            "x-python-types": [
+              "dict"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "type": "string",
+                "default": "adam",
+                "x-field-path": "training.optimizer.type",
+                "x-python-types": [
+                  "str"
+                ],
+                "enum": [
+                  "adam",
+                  "adamw",
+                  "sgd"
+                ]
+              },
+              "lr": {
+                "type": "number",
+                "default": 0.001,
+                "x-field-path": "training.optimizer.lr",
+                "x-python-types": [
+                  "int",
+                  "float"
+                ],
+                "exclusiveMinimum": 0
+              },
+              "weight_decay": {
+                "type": "number",
+                "default": 0.0001,
+                "x-field-path": "training.optimizer.weight_decay",
+                "x-python-types": [
+                  "int",
+                  "float"
+                ],
+                "minimum": 0
+              },
+              "betas": {
+                "type": "array",
+                "default": [
+                  0.9,
+                  0.999
+                ],
+                "x-field-path": "training.optimizer.betas",
+                "x-python-types": [
+                  "list"
+                ],
+                "items": {}
+              },
+              "momentum": {
+                "type": "number",
+                "default": 0.9,
+                "x-field-path": "training.optimizer.momentum",
+                "x-python-types": [
+                  "int",
+                  "float"
+                ]
+              },
+              "differential_lr": {
+                "type": "object",
+                "default": {
+                  "enabled": false,
+                  "encoder": null,
+                  "decoder": null
+                },
+                "x-field-path": "training.optimizer.differential_lr",
+                "x-python-types": [
+                  "dict"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "enabled": {
+                    "type": "boolean",
+                    "default": false,
+                    "x-field-path": "training.optimizer.differential_lr.enabled",
+                    "x-python-types": [
+                      "bool"
+                    ]
+                  },
+                  "encoder": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "default": null,
+                    "x-field-path": "training.optimizer.differential_lr.encoder",
+                    "x-python-types": [
+                      "int",
+                      "float"
+                    ],
+                    "exclusiveMinimum": 0
+                  },
+                  "decoder": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "default": null,
+                    "x-field-path": "training.optimizer.differential_lr.decoder",
+                    "x-python-types": [
+                      "int",
+                      "float"
+                    ],
+                    "exclusiveMinimum": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "lr_scheduler": {
+        "type": "object",
+        "default": {
+          "enabled": false,
+          "type": "step",
+          "config": {
+            "step_size": 30,
+            "gamma": 0.1,
+            "milestones": [
+              30,
+              60,
+              90
+            ],
+            "T_max": 100,
+            "eta_min": 0.0,
+            "mode": "min",
+            "factor": 0.1,
+            "patience": 10,
+            "threshold": 0.0001,
+            "min_lr": 0.0,
+            "T_0": 10,
+            "T_mult": 1,
+            "warmup_epochs": 10,
+            "max_epochs": null,
+            "target_lr": null,
+            "warmup_start_lr": 0.0,
+            "min_lr_ratio": 0.001,
+            "warmup_start_factor": 0.0
+          }
+        },
+        "x-field-path": "lr_scheduler",
+        "x-python-types": [
+          "dict"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "default": false,
+            "x-field-path": "lr_scheduler.enabled",
+            "x-python-types": [
+              "bool"
+            ]
+          },
+          "type": {
+            "type": "string",
+            "default": "step",
+            "x-field-path": "lr_scheduler.type",
+            "x-python-types": [
+              "str"
+            ],
+            "enum": [
+              "step",
+              "multistep",
+              "exponential",
+              "cosine",
+              "plateau",
+              "cosine_warm_restarts",
+              "linear_with_warmup",
+              "linear_warmup_cosine_decay",
+              "cellpose",
+              "diff_warmup_cosine"
+            ]
+          },
+          "config": {
+            "type": "object",
+            "default": {
+              "step_size": 30,
+              "gamma": 0.1,
+              "milestones": [
+                30,
+                60,
+                90
+              ],
+              "T_max": 100,
+              "eta_min": 0.0,
+              "mode": "min",
+              "factor": 0.1,
+              "patience": 10,
+              "threshold": 0.0001,
+              "min_lr": 0.0,
+              "T_0": 10,
+              "T_mult": 1,
+              "warmup_epochs": 10,
+              "max_epochs": null,
+              "target_lr": null,
+              "warmup_start_lr": 0.0,
+              "min_lr_ratio": 0.001,
+              "warmup_start_factor": 0.0
+            },
+            "x-field-path": "lr_scheduler.config",
+            "x-python-types": [
+              "dict"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "step_size": {
+                "type": "integer",
+                "default": 30,
+                "x-field-path": "lr_scheduler.config.step_size",
+                "x-python-types": [
+                  "int"
+                ],
+                "exclusiveMinimum": 0
+              },
+              "gamma": {
+                "type": "number",
+                "default": 0.1,
+                "x-field-path": "lr_scheduler.config.gamma",
+                "x-python-types": [
+                  "int",
+                  "float"
+                ]
+              },
+              "milestones": {
+                "type": "array",
+                "default": [
+                  30,
+                  60,
+                  90
+                ],
+                "x-field-path": "lr_scheduler.config.milestones",
+                "x-python-types": [
+                  "list"
+                ],
+                "items": {}
+              },
+              "T_max": {
+                "type": "integer",
+                "default": 100,
+                "x-field-path": "lr_scheduler.config.T_max",
+                "x-python-types": [
+                  "int"
+                ],
+                "exclusiveMinimum": 0
+              },
+              "eta_min": {
+                "type": "number",
+                "default": 0.0,
+                "x-field-path": "lr_scheduler.config.eta_min",
+                "x-python-types": [
+                  "int",
+                  "float"
+                ]
+              },
+              "mode": {
+                "type": "string",
+                "default": "min",
+                "x-field-path": "lr_scheduler.config.mode",
+                "x-python-types": [
+                  "str"
+                ]
+              },
+              "factor": {
+                "type": "number",
+                "default": 0.1,
+                "x-field-path": "lr_scheduler.config.factor",
+                "x-python-types": [
+                  "int",
+                  "float"
+                ]
+              },
+              "patience": {
+                "type": "integer",
+                "default": 10,
+                "x-field-path": "lr_scheduler.config.patience",
+                "x-python-types": [
+                  "int"
+                ]
+              },
+              "threshold": {
+                "type": "number",
+                "default": 0.0001,
+                "x-field-path": "lr_scheduler.config.threshold",
+                "x-python-types": [
+                  "int",
+                  "float"
+                ]
+              },
+              "min_lr": {
+                "type": "number",
+                "default": 0.0,
+                "x-field-path": "lr_scheduler.config.min_lr",
+                "x-python-types": [
+                  "int",
+                  "float"
+                ]
+              },
+              "T_0": {
+                "type": "integer",
+                "default": 10,
+                "x-field-path": "lr_scheduler.config.T_0",
+                "x-python-types": [
+                  "int"
+                ],
+                "exclusiveMinimum": 0
+              },
+              "T_mult": {
+                "type": "integer",
+                "default": 1,
+                "x-field-path": "lr_scheduler.config.T_mult",
+                "x-python-types": [
+                  "int"
+                ],
+                "exclusiveMinimum": 0
+              },
+              "warmup_epochs": {
+                "type": "integer",
+                "default": 10,
+                "x-field-path": "lr_scheduler.config.warmup_epochs",
+                "x-python-types": [
+                  "int"
+                ]
+              },
+              "max_epochs": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "default": null,
+                "x-field-path": "lr_scheduler.config.max_epochs",
+                "x-python-types": [
+                  "int"
+                ],
+                "exclusiveMinimum": 0
+              },
+              "target_lr": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "default": null,
+                "x-field-path": "lr_scheduler.config.target_lr",
+                "x-python-types": [
+                  "int",
+                  "float"
+                ]
+              },
+              "warmup_start_lr": {
+                "type": "number",
+                "default": 0.0,
+                "x-field-path": "lr_scheduler.config.warmup_start_lr",
+                "x-python-types": [
+                  "int",
+                  "float"
+                ]
+              },
+              "min_lr_ratio": {
+                "type": "number",
+                "default": 0.001,
+                "x-field-path": "lr_scheduler.config.min_lr_ratio",
+                "x-python-types": [
+                  "int",
+                  "float"
+                ]
+              },
+              "warmup_start_factor": {
+                "type": "number",
+                "default": 0.0,
+                "x-field-path": "lr_scheduler.config.warmup_start_factor",
+                "x-python-types": [
+                  "int",
+                  "float"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "validation": {
+        "type": "object",
+        "default": {
+          "frequency": 1,
+          "validate_train": false,
+          "validate_val": true
+        },
+        "x-field-path": "validation",
+        "x-python-types": [
+          "dict"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "frequency": {
+            "type": "integer",
+            "default": 1,
+            "x-field-path": "validation.frequency",
+            "x-python-types": [
+              "int"
+            ],
+            "exclusiveMinimum": 0
+          },
+          "validate_train": {
+            "type": "boolean",
+            "default": false,
+            "x-field-path": "validation.validate_train",
+            "x-python-types": [
+              "bool"
+            ]
+          },
+          "validate_val": {
+            "type": "boolean",
+            "default": true,
+            "x-field-path": "validation.validate_val",
+            "x-python-types": [
+              "bool"
+            ]
+          }
+        }
+      },
+      "early_stopping": {
+        "type": "object",
+        "default": {
+          "enabled": false,
+          "patience": 20,
+          "min_delta": 0.001,
+          "monitor": "loss",
+          "mode": "min"
+        },
+        "x-field-path": "early_stopping",
+        "x-python-types": [
+          "dict"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "default": false,
+            "x-field-path": "early_stopping.enabled",
+            "x-python-types": [
+              "bool"
+            ]
+          },
+          "patience": {
+            "type": "integer",
+            "default": 20,
+            "x-field-path": "early_stopping.patience",
+            "x-python-types": [
+              "int"
+            ],
+            "exclusiveMinimum": 0
+          },
+          "min_delta": {
+            "type": "number",
+            "default": 0.001,
+            "x-field-path": "early_stopping.min_delta",
+            "x-python-types": [
+              "int",
+              "float"
+            ],
+            "minimum": 0
+          },
+          "monitor": {
+            "type": "string",
+            "default": "loss",
+            "x-field-path": "early_stopping.monitor",
+            "x-python-types": [
+              "str"
+            ]
+          },
+          "mode": {
+            "type": "string",
+            "default": "min",
+            "x-field-path": "early_stopping.mode",
+            "x-python-types": [
+              "str"
+            ],
+            "enum": [
+              "min",
+              "max"
+            ]
+          }
+        }
+      },
+      "checkpoint": {
+        "type": "object",
+        "default": {
+          "enabled": false,
+          "save_dir": null,
+          "save_frequency": 10,
+          "save_last_epoch": true,
+          "save_best": true,
+          "max_checkpoints": 5,
+          "monitor": "loss",
+          "monitor_mode": "min",
+          "load_checkpoint": {
+            "enabled": false,
+            "path": null,
+            "load_weight": true,
+            "load_optimizer": false,
+            "load_lr_scheduler": false,
+            "resume_epoch": false
+          }
+        },
+        "x-field-path": "checkpoint",
+        "x-python-types": [
+          "dict"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "default": false,
+            "x-field-path": "checkpoint.enabled",
+            "x-python-types": [
+              "bool"
+            ]
+          },
+          "save_dir": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null,
+            "x-field-path": "checkpoint.save_dir",
+            "x-python-types": [
+              "str"
+            ]
+          },
+          "save_frequency": {
+            "type": "integer",
+            "default": 10,
+            "x-field-path": "checkpoint.save_frequency",
+            "x-python-types": [
+              "int"
+            ],
+            "exclusiveMinimum": 0
+          },
+          "save_last_epoch": {
+            "type": "boolean",
+            "default": true,
+            "x-field-path": "checkpoint.save_last_epoch",
+            "x-python-types": [
+              "bool"
+            ]
+          },
+          "save_best": {
+            "type": "boolean",
+            "default": true,
+            "x-field-path": "checkpoint.save_best",
+            "x-python-types": [
+              "bool"
+            ]
+          },
+          "max_checkpoints": {
+            "type": "integer",
+            "default": 5,
+            "x-field-path": "checkpoint.max_checkpoints",
+            "x-python-types": [
+              "int"
+            ],
+            "exclusiveMinimum": 0
+          },
+          "monitor": {
+            "type": "string",
+            "default": "loss",
+            "x-field-path": "checkpoint.monitor",
+            "x-python-types": [
+              "str"
+            ]
+          },
+          "monitor_mode": {
+            "type": "string",
+            "default": "min",
+            "x-field-path": "checkpoint.monitor_mode",
+            "x-python-types": [
+              "str"
+            ],
+            "enum": [
+              "min",
+              "max"
+            ]
+          },
+          "load_checkpoint": {
+            "type": "object",
+            "default": {
+              "enabled": false,
+              "path": null,
+              "load_weight": true,
+              "load_optimizer": false,
+              "load_lr_scheduler": false,
+              "resume_epoch": false
+            },
+            "x-field-path": "checkpoint.load_checkpoint",
+            "x-python-types": [
+              "dict"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "enabled": {
+                "type": "boolean",
+                "default": false,
+                "x-field-path": "checkpoint.load_checkpoint.enabled",
+                "x-python-types": [
+                  "bool"
+                ]
+              },
+              "path": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null,
+                "x-field-path": "checkpoint.load_checkpoint.path",
+                "x-python-types": [
+                  "str"
+                ]
+              },
+              "load_weight": {
+                "type": "boolean",
+                "default": true,
+                "x-field-path": "checkpoint.load_checkpoint.load_weight",
+                "x-python-types": [
+                  "bool"
+                ]
+              },
+              "load_optimizer": {
+                "type": "boolean",
+                "default": false,
+                "x-field-path": "checkpoint.load_checkpoint.load_optimizer",
+                "x-python-types": [
+                  "bool"
+                ]
+              },
+              "load_lr_scheduler": {
+                "type": "boolean",
+                "default": false,
+                "x-field-path": "checkpoint.load_checkpoint.load_lr_scheduler",
+                "x-python-types": [
+                  "bool"
+                ]
+              },
+              "resume_epoch": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "default": false,
+                "x-field-path": "checkpoint.load_checkpoint.resume_epoch",
+                "x-python-types": [
+                  "bool"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "logging": {
+        "type": "object",
+        "default": {
+          "level": "INFO",
+          "log_dir": null,
+          "step_frequency": 100,
+          "epoch_frequency": 1
+        },
+        "x-field-path": "logging",
+        "x-python-types": [
+          "dict"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "level": {
+            "type": "string",
+            "default": "INFO",
+            "x-field-path": "logging.level",
+            "x-python-types": [
+              "str"
+            ],
+            "enum": [
+              "DEBUG",
+              "INFO",
+              "WARNING",
+              "ERROR",
+              "CRITICAL"
+            ]
+          },
+          "log_dir": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null,
+            "x-field-path": "logging.log_dir",
+            "x-python-types": [
+              "str"
+            ]
+          },
+          "step_frequency": {
+            "type": "integer",
+            "default": 100,
+            "x-field-path": "logging.step_frequency",
+            "x-python-types": [
+              "int"
+            ],
+            "exclusiveMinimum": 0
+          },
+          "epoch_frequency": {
+            "type": "integer",
+            "default": 1,
+            "x-field-path": "logging.epoch_frequency",
+            "x-python-types": [
+              "int"
+            ],
+            "exclusiveMinimum": 0
+          }
+        }
+      },
+      "visualization": {
+        "type": "object",
+        "default": {
+          "enabled": false,
+          "log_frequency": 5,
+          "max_images": 4
+        },
+        "x-field-path": "visualization",
+        "x-python-types": [
+          "dict"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "default": false,
+            "x-field-path": "visualization.enabled",
+            "x-python-types": [
+              "bool"
+            ]
+          },
+          "log_frequency": {
+            "type": "integer",
+            "default": 5,
+            "x-field-path": "visualization.log_frequency",
+            "x-python-types": [
+              "int"
+            ],
+            "exclusiveMinimum": 0
+          },
+          "max_images": {
+            "type": "integer",
+            "default": 4,
+            "x-field-path": "visualization.max_images",
+            "x-python-types": [
+              "int"
+            ],
+            "exclusiveMinimum": 0
+          }
+        }
+      },
+      "wandb": {
+        "type": "object",
+        "default": {
+          "enabled": false,
+          "project": "cellinsight",
+          "name": null,
+          "entity": null,
+          "tags": [],
+          "mode": "online"
+        },
+        "x-field-path": "wandb",
+        "x-python-types": [
+          "dict"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "default": false,
+            "x-field-path": "wandb.enabled",
+            "x-python-types": [
+              "bool"
+            ]
+          },
+          "project": {
+            "type": "string",
+            "default": "cellinsight",
+            "x-field-path": "wandb.project",
+            "x-python-types": [
+              "str"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null,
+            "x-field-path": "wandb.name",
+            "x-python-types": [
+              "str"
+            ]
+          },
+          "entity": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null,
+            "x-field-path": "wandb.entity",
+            "x-python-types": [
+              "str"
+            ]
+          },
+          "tags": {
+            "type": "array",
+            "default": [],
+            "x-field-path": "wandb.tags",
+            "x-python-types": [
+              "list"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "mode": {
+            "type": "string",
+            "default": "online",
+            "x-field-path": "wandb.mode",
+            "x-python-types": [
+              "str"
+            ],
+            "enum": [
+              "online",
+              "offline",
+              "disabled"
+            ]
+          }
+        }
+      },
+      "pipeline": {
+        "type": "object",
+        "default": {
+          "type": "unet",
+          "config": {
+            "tile_bsize": null,
+            "flow_threshold": 0.4,
+            "cellprob_threshold": 0.0,
+            "min_size": 15,
+            "max_size_fraction": 0.4,
+            "niter": 200,
+            "stitch_threshold": 0.0,
+            "do_3D": false,
+            "semantic_ignore_filter": {
+              "ratio_min": 0.5,
+              "ratio_max": 1.1,
+              "coverage_min": 0.9,
+              "ignore_weight": 0.1
+            }
+          }
+        },
+        "x-field-path": "pipeline",
+        "x-python-types": [
+          "dict"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "type": "string",
+            "default": "unet",
+            "x-field-path": "pipeline.type",
+            "x-python-types": [
+              "str"
+            ],
+            "enum": [
+              "unet"
+            ]
+          },
+          "config": {
+            "type": "object",
+            "default": {
+              "tile_bsize": null,
+              "flow_threshold": 0.4,
+              "cellprob_threshold": 0.0,
+              "min_size": 15,
+              "max_size_fraction": 0.4,
+              "niter": 200,
+              "stitch_threshold": 0.0,
+              "do_3D": false,
+              "semantic_ignore_filter": {
+                "ratio_min": 0.5,
+                "ratio_max": 1.1,
+                "coverage_min": 0.9,
+                "ignore_weight": 0.1
+              }
+            },
+            "x-field-path": "pipeline.config",
+            "x-python-types": [
+              "dict"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "tile_bsize": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "default": null,
+                "x-field-path": "pipeline.config.tile_bsize",
+                "x-python-types": [
+                  "int"
+                ],
+                "exclusiveMinimum": 0
+              },
+              "flow_threshold": {
+                "type": "number",
+                "default": 0.4,
+                "x-field-path": "pipeline.config.flow_threshold",
+                "x-python-types": [
+                  "int",
+                  "float"
+                ]
+              },
+              "cellprob_threshold": {
+                "type": "number",
+                "default": 0.0,
+                "x-field-path": "pipeline.config.cellprob_threshold",
+                "x-python-types": [
+                  "int",
+                  "float"
+                ]
+              },
+              "min_size": {
+                "type": "integer",
+                "default": 15,
+                "x-field-path": "pipeline.config.min_size",
+                "x-python-types": [
+                  "int"
+                ]
+              },
+              "max_size_fraction": {
+                "type": "number",
+                "default": 0.4,
+                "x-field-path": "pipeline.config.max_size_fraction",
+                "x-python-types": [
+                  "int",
+                  "float"
+                ]
+              },
+              "niter": {
+                "type": "integer",
+                "default": 200,
+                "x-field-path": "pipeline.config.niter",
+                "x-python-types": [
+                  "int"
+                ]
+              },
+              "stitch_threshold": {
+                "type": "number",
+                "default": 0.0,
+                "x-field-path": "pipeline.config.stitch_threshold",
+                "x-python-types": [
+                  "int",
+                  "float"
+                ]
+              },
+              "do_3D": {
+                "type": "boolean",
+                "default": false,
+                "x-field-path": "pipeline.config.do_3D",
+                "x-python-types": [
+                  "bool"
+                ]
+              },
+              "semantic_ignore_filter": {
+                "type": "object",
+                "default": {
+                  "ratio_min": 0.5,
+                  "ratio_max": 1.1,
+                  "coverage_min": 0.9,
+                  "ignore_weight": 0.1
+                },
+                "x-field-path": "pipeline.config.semantic_ignore_filter",
+                "x-python-types": [
+                  "dict"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "ratio_min": {
+                    "type": "number",
+                    "default": 0.5,
+                    "x-field-path": "pipeline.config.semantic_ignore_filter.ratio_min",
+                    "x-python-types": [
+                      "int",
+                      "float"
+                    ]
+                  },
+                  "ratio_max": {
+                    "type": "number",
+                    "default": 1.1,
+                    "x-field-path": "pipeline.config.semantic_ignore_filter.ratio_max",
+                    "x-python-types": [
+                      "int",
+                      "float"
+                    ]
+                  },
+                  "coverage_min": {
+                    "type": "number",
+                    "default": 0.9,
+                    "x-field-path": "pipeline.config.semantic_ignore_filter.coverage_min",
+                    "x-python-types": [
+                      "int",
+                      "float"
+                    ]
+                  },
+                  "ignore_weight": {
+                    "type": "number",
+                    "default": 0.1,
+                    "x-field-path": "pipeline.config.semantic_ignore_filter.ignore_weight",
+                    "x-python-types": [
+                      "int",
+                      "float"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "inference": {
+        "type": "object",
+        "default": {
+          "run_after_train": false,
+          "save_results": true,
+          "compute_metrics": true,
+          "output_dir": null,
+          "checkpoint_path": null,
+          "weights": "current",
+          "datasets": {
+            "train": true,
+            "val": true,
+            "test": true
+          },
+          "images": [],
+          "csv_path": null,
+          "tile_batch_size": 8,
+          "tile_overlap": 0.1,
+          "context_pad": 128,
+          "output_quantiles": [
+            0.1,
+            0.99
+          ],
+          "auxiliary_scale": 0.5,
+          "empty_cache_before_run_after_train": true,
+          "ensemble": {
+            "enabled": false,
+            "model1_type": "unet",
+            "model1_path": null,
+            "model1_config": {}
+          }
+        },
+        "x-field-path": "inference",
+        "x-python-types": [
+          "dict"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "run_after_train": {
+            "type": "boolean",
+            "default": false,
+            "x-field-path": "inference.run_after_train",
+            "x-python-types": [
+              "bool"
+            ]
+          },
+          "save_results": {
+            "type": "boolean",
+            "default": true,
+            "x-field-path": "inference.save_results",
+            "x-python-types": [
+              "bool"
+            ]
+          },
+          "compute_metrics": {
+            "type": "boolean",
+            "default": true,
+            "x-field-path": "inference.compute_metrics",
+            "x-python-types": [
+              "bool"
+            ]
+          },
+          "output_dir": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null,
+            "x-field-path": "inference.output_dir",
+            "x-python-types": [
+              "str"
+            ]
+          },
+          "checkpoint_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null,
+            "x-field-path": "inference.checkpoint_path",
+            "x-python-types": [
+              "str"
+            ]
+          },
+          "weights": {
+            "type": "string",
+            "default": "current",
+            "x-field-path": "inference.weights",
+            "x-python-types": [
+              "str"
+            ],
+            "enum": [
+              "current",
+              "best"
+            ]
+          },
+          "datasets": {
+            "type": "object",
+            "default": {
+              "train": true,
+              "val": true,
+              "test": true
+            },
+            "x-field-path": "inference.datasets",
+            "x-python-types": [
+              "dict"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "train": {
+                "type": "boolean",
+                "default": true,
+                "x-field-path": "inference.datasets.train",
+                "x-python-types": [
+                  "bool"
+                ]
+              },
+              "val": {
+                "type": "boolean",
+                "default": true,
+                "x-field-path": "inference.datasets.val",
+                "x-python-types": [
+                  "bool"
+                ]
+              },
+              "test": {
+                "type": "boolean",
+                "default": true,
+                "x-field-path": "inference.datasets.test",
+                "x-python-types": [
+                  "bool"
+                ]
+              }
+            }
+          },
+          "images": {
+            "type": "array",
+            "default": [],
+            "x-field-path": "inference.images",
+            "x-python-types": [
+              "list"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "csv_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null,
+            "x-field-path": "inference.csv_path",
+            "x-python-types": [
+              "str"
+            ]
+          },
+          "tile_batch_size": {
+            "type": "integer",
+            "default": 8,
+            "x-field-path": "inference.tile_batch_size",
+            "x-python-types": [
+              "int"
+            ],
+            "exclusiveMinimum": 0
+          },
+          "tile_overlap": {
+            "type": "number",
+            "default": 0.1,
+            "x-field-path": "inference.tile_overlap",
+            "x-python-types": [
+              "int",
+              "float"
+            ],
+            "minimum": 0,
+            "maximum": 1
+          },
+          "context_pad": {
+            "type": "integer",
+            "default": 128,
+            "x-field-path": "inference.context_pad",
+            "x-python-types": [
+              "int"
+            ],
+            "minimum": 0
+          },
+          "output_quantiles": {
+            "type": "array",
+            "default": [
+              0.1,
+              0.99
+            ],
+            "x-field-path": "inference.output_quantiles",
+            "x-python-types": [
+              "list"
+            ],
+            "items": {}
+          },
+          "auxiliary_scale": {
+            "type": "number",
+            "default": 0.5,
+            "x-field-path": "inference.auxiliary_scale",
+            "x-python-types": [
+              "int",
+              "float"
+            ]
+          },
+          "empty_cache_before_run_after_train": {
+            "type": "boolean",
+            "default": true,
+            "x-field-path": "inference.empty_cache_before_run_after_train",
+            "x-python-types": [
+              "bool"
+            ]
+          },
+          "ensemble": {
+            "type": "object",
+            "default": {
+              "enabled": false,
+              "model1_type": "unet",
+              "model1_path": null,
+              "model1_config": {}
+            },
+            "x-field-path": "inference.ensemble",
+            "x-python-types": [
+              "dict"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "enabled": {
+                "type": "boolean",
+                "default": false,
+                "x-field-path": "inference.ensemble.enabled",
+                "x-python-types": [
+                  "bool"
+                ]
+              },
+              "model1_type": {
+                "type": "string",
+                "default": "unet",
+                "x-field-path": "inference.ensemble.model1_type",
+                "x-python-types": [
+                  "str"
+                ],
+                "enum": [
+                  "cellpose",
+                  "unet"
+                ]
+              },
+              "model1_path": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null,
+                "x-field-path": "inference.ensemble.model1_path",
+                "x-python-types": [
+                  "str"
+                ]
+              },
+              "model1_config": {
+                "type": "object",
+                "default": {},
+                "x-field-path": "inference.ensemble.model1_config",
+                "x-python-types": [
+                  "dict"
+                ],
+                "additionalProperties": true
+              }
+            }
+          }
+        }
+      },
+      "evaluation": {
+        "type": "object",
+        "default": {
+          "csv_path": null,
+          "prediction_dirs": {},
+          "output_dir": null,
+          "split": "test",
+          "mode": "instance",
+          "threshold": 0.5,
+          "iou_threshold": 0.5,
+          "min_pixels": 10,
+          "plot_bad_cases": false,
+          "bad_case_threshold": 0.7,
+          "max_plots": 50
+        },
+        "x-field-path": "evaluation",
+        "x-python-types": [
+          "dict"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "csv_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null,
+            "x-field-path": "evaluation.csv_path",
+            "x-python-types": [
+              "str"
+            ]
+          },
+          "prediction_dirs": {
+            "type": "object",
+            "default": {},
+            "x-field-path": "evaluation.prediction_dirs",
+            "x-python-types": [
+              "dict"
+            ],
+            "additionalProperties": true
+          },
+          "output_dir": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null,
+            "x-field-path": "evaluation.output_dir",
+            "x-python-types": [
+              "str"
+            ]
+          },
+          "split": {
+            "type": "string",
+            "default": "test",
+            "x-field-path": "evaluation.split",
+            "x-python-types": [
+              "str"
+            ],
+            "enum": [
+              "train",
+              "val",
+              "test"
+            ]
+          },
+          "mode": {
+            "type": "string",
+            "default": "instance",
+            "x-field-path": "evaluation.mode",
+            "x-python-types": [
+              "str"
+            ],
+            "enum": [
+              "instance",
+              "binary"
+            ]
+          },
+          "threshold": {
+            "type": "number",
+            "default": 0.5,
+            "x-field-path": "evaluation.threshold",
+            "x-python-types": [
+              "int",
+              "float"
+            ],
+            "minimum": 0,
+            "maximum": 1
+          },
+          "iou_threshold": {
+            "type": "number",
+            "default": 0.5,
+            "x-field-path": "evaluation.iou_threshold",
+            "x-python-types": [
+              "int",
+              "float"
+            ],
+            "minimum": 0,
+            "maximum": 1
+          },
+          "min_pixels": {
+            "type": "integer",
+            "default": 10,
+            "x-field-path": "evaluation.min_pixels",
+            "x-python-types": [
+              "int"
+            ],
+            "minimum": 0
+          },
+          "plot_bad_cases": {
+            "type": "boolean",
+            "default": false,
+            "x-field-path": "evaluation.plot_bad_cases",
+            "x-python-types": [
+              "bool"
+            ]
+          },
+          "bad_case_threshold": {
+            "type": "number",
+            "default": 0.7,
+            "x-field-path": "evaluation.bad_case_threshold",
+            "x-python-types": [
+              "int",
+              "float"
+            ],
+            "minimum": 0,
+            "maximum": 1
+          },
+          "max_plots": {
+            "type": "integer",
+            "default": 50,
+            "x-field-path": "evaluation.max_plots",
+            "x-python-types": [
+              "int"
+            ],
+            "minimum": 0
+          }
+        }
+      },
+      "export": {
+        "type": "object",
+        "default": {
+          "checkpoint_path": null,
+          "output_dir": null,
+          "output_name": null,
+          "batch_size": 1,
+          "height": null,
+          "width": null,
+          "opset": 17,
+          "dynamic_input": true
+        },
+        "x-field-path": "export",
+        "x-python-types": [
+          "dict"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "checkpoint_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null,
+            "x-field-path": "export.checkpoint_path",
+            "x-python-types": [
+              "str"
+            ]
+          },
+          "output_dir": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null,
+            "x-field-path": "export.output_dir",
+            "x-python-types": [
+              "str"
+            ]
+          },
+          "output_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null,
+            "x-field-path": "export.output_name",
+            "x-python-types": [
+              "str"
+            ]
+          },
+          "batch_size": {
+            "type": "integer",
+            "default": 1,
+            "x-field-path": "export.batch_size",
+            "x-python-types": [
+              "int"
+            ],
+            "exclusiveMinimum": 0
+          },
+          "height": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "default": null,
+            "x-field-path": "export.height",
+            "x-python-types": [
+              "int"
+            ],
+            "exclusiveMinimum": 0
+          },
+          "width": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "default": null,
+            "x-field-path": "export.width",
+            "x-python-types": [
+              "int"
+            ],
+            "exclusiveMinimum": 0
+          },
+          "opset": {
+            "type": "integer",
+            "default": 17,
+            "x-field-path": "export.opset",
+            "x-python-types": [
+              "int"
+            ],
+            "exclusiveMinimum": 0
+          },
+          "dynamic_input": {
+            "type": "boolean",
+            "default": true,
+            "x-field-path": "export.dynamic_input",
+            "x-python-types": [
+              "bool"
+            ]
+          }
+        }
+      },
+      "model": {
+        "type": "object",
+        "default": {
+          "name": "unet",
+          "architecture": "unet",
+          "n_channels": 1,
+          "n_classes": 1,
+          "bilinear": true,
+          "pretrained_model": null,
+          "depths": [
+            32,
+            64,
+            128,
+            256
+          ],
+          "cnn_encoder_sz": 3,
+          "cnn_residual_on": true
+        },
+        "x-field-path": "model",
+        "x-python-types": [
+          "dict"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "default": "unet",
+            "x-field-path": "model.name",
+            "x-python-types": [
+              "str"
+            ],
+            "enum": [
+              "unet"
+            ]
+          },
+          "architecture": {
+            "type": "string",
+            "default": "unet",
+            "x-field-path": "model.architecture",
+            "x-python-types": [
+              "str"
+            ]
+          },
+          "n_channels": {
+            "type": "integer",
+            "default": 1,
+            "x-field-path": "model.n_channels",
+            "x-python-types": [
+              "int"
+            ]
+          },
+          "n_classes": {
+            "type": "integer",
+            "default": 1,
+            "x-field-path": "model.n_classes",
+            "x-python-types": [
+              "int"
+            ]
+          },
+          "bilinear": {
+            "type": "boolean",
+            "default": true,
+            "x-field-path": "model.bilinear",
+            "x-python-types": [
+              "bool"
+            ]
+          },
+          "pretrained_model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null,
+            "x-field-path": "model.pretrained_model",
+            "x-python-types": [
+              "str"
+            ]
+          },
+          "depths": {
+            "type": "array",
+            "default": [
+              32,
+              64,
+              128,
+              256
+            ],
+            "x-field-path": "model.depths",
+            "x-python-types": [
+              "list"
+            ],
+            "items": {}
+          },
+          "cnn_encoder_sz": {
+            "type": "integer",
+            "default": 3,
+            "x-field-path": "model.cnn_encoder_sz",
+            "x-python-types": [
+              "int"
+            ]
+          },
+          "cnn_residual_on": {
+            "type": "boolean",
+            "default": true,
+            "x-field-path": "model.cnn_residual_on",
+            "x-python-types": [
+              "bool"
+            ]
+          }
+        }
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$comment": "Canonical authored configuration, not resolved snapshots. Defaults are annotations; raw YAML aliases and ${variables} require server preprocessing. Merge, Python representation and semantic rules require server validation."
+  },
+  "defaults": {
+    "device": null,
+    "seed": 1314,
+    "experiment": {
+      "name": null,
+      "output_dir": "outputs/runs"
+    },
+    "data": {
+      "type": "csv"
+    },
+    "csv": {
+      "csv_path": null,
+      "secondary_csv": null,
+      "mix_ratio": 1.0,
+      "image_key": "image_path",
+      "target_key": "mask_path",
+      "weight_key": "sample_weight",
+      "data_root": null,
+      "label_type": "mask",
+      "repeat": 1,
+      "filter_config": {}
+    },
+    "preprocessing": {
+      "normalize": true,
+      "invert": false
+    },
+    "transform": {
+      "target_size": [
+        256,
+        256
+      ],
+      "enable_augmentation": true,
+      "scale_range": 0.5,
+      "rescale": null,
+      "do_flip": true,
+      "rotate": true,
+      "invert": false,
+      "skip_file_check": true,
+      "channel_augment": {
+        "enabled": false,
+        "copy_zero_channels_prob": 0.1,
+        "brightness_std": 0.2,
+        "contrast_uniform_low": -2.0,
+        "contrast_uniform_high": 2.0
+      },
+      "degradation": {
+        "enabled": false,
+        "batch_level": false,
+        "prob": 0.5,
+        "poisson_noise": true,
+        "poisson_lam_range": [
+          0.5,
+          5.0
+        ],
+        "gaussian_blur": true,
+        "gaussian_sigma_range": [
+          2.0,
+          8.0
+        ],
+        "downsample": true,
+        "downsample_factor_range": [
+          2.0,
+          10.0
+        ],
+        "aniso_blur": true,
+        "aniso_factor_range": [
+          2.0,
+          12.0
+        ]
+      }
+    },
+    "cache": {
+      "enabled": true,
+      "maxsize": 1000,
+      "memory_mb": 2048.0
+    },
+    "training": {
+      "epochs": 100,
+      "batch_size": 4,
+      "accumulation_steps": 1,
+      "epoch_samples": null,
+      "use_bfloat16": false,
+      "use_amp": false,
+      "max_grad_norm": null,
+      "use_compile": false,
+      "compile_mode": "reduce-overhead",
+      "num_workers": 4,
+      "prefetch_factor": 2,
+      "persistent_workers": true,
+      "lora": {
+        "enabled": false,
+        "r": 16,
+        "lora_alpha": 32,
+        "target_modules": [
+          "qkv",
+          "attn.proj",
+          "lin1",
+          "lin2"
+        ],
+        "lora_dropout": 0.1,
+        "bias": "all",
+        "modules_to_save": [
+          "out"
+        ]
+      },
+      "optimizer": {
+        "type": "adam",
+        "lr": 0.001,
+        "weight_decay": 0.0001,
+        "betas": [
+          0.9,
+          0.999
+        ],
+        "momentum": 0.9,
+        "differential_lr": {
+          "enabled": false,
+          "encoder": null,
+          "decoder": null
+        }
+      }
+    },
+    "lr_scheduler": {
+      "enabled": false,
+      "type": "step",
+      "config": {
+        "step_size": 30,
+        "gamma": 0.1,
+        "milestones": [
+          30,
+          60,
+          90
+        ],
+        "T_max": 100,
+        "eta_min": 0.0,
+        "mode": "min",
+        "factor": 0.1,
+        "patience": 10,
+        "threshold": 0.0001,
+        "min_lr": 0.0,
+        "T_0": 10,
+        "T_mult": 1,
+        "warmup_epochs": 10,
+        "max_epochs": null,
+        "target_lr": null,
+        "warmup_start_lr": 0.0,
+        "min_lr_ratio": 0.001,
+        "warmup_start_factor": 0.0
+      }
+    },
+    "validation": {
+      "frequency": 1,
+      "validate_train": false,
+      "validate_val": true
+    },
+    "early_stopping": {
+      "enabled": false,
+      "patience": 20,
+      "min_delta": 0.001,
+      "monitor": "loss",
+      "mode": "min"
+    },
+    "checkpoint": {
+      "enabled": false,
+      "save_dir": null,
+      "save_frequency": 10,
+      "save_last_epoch": true,
+      "save_best": true,
+      "max_checkpoints": 5,
+      "monitor": "loss",
+      "monitor_mode": "min",
+      "load_checkpoint": {
+        "enabled": false,
+        "path": null,
+        "load_weight": true,
+        "load_optimizer": false,
+        "load_lr_scheduler": false,
+        "resume_epoch": false
+      }
+    },
+    "logging": {
+      "level": "INFO",
+      "log_dir": null,
+      "step_frequency": 100,
+      "epoch_frequency": 1
+    },
+    "visualization": {
+      "enabled": false,
+      "log_frequency": 5,
+      "max_images": 4
+    },
+    "wandb": {
+      "enabled": false,
+      "project": "cellinsight",
+      "name": null,
+      "entity": null,
+      "tags": [],
+      "mode": "online"
+    },
+    "pipeline": {
+      "type": "unet",
+      "config": {
+        "tile_bsize": null,
+        "flow_threshold": 0.4,
+        "cellprob_threshold": 0.0,
+        "min_size": 15,
+        "max_size_fraction": 0.4,
+        "niter": 200,
+        "stitch_threshold": 0.0,
+        "do_3D": false,
+        "semantic_ignore_filter": {
+          "ratio_min": 0.5,
+          "ratio_max": 1.1,
+          "coverage_min": 0.9,
+          "ignore_weight": 0.1
+        }
+      }
+    },
+    "inference": {
+      "run_after_train": false,
+      "save_results": true,
+      "compute_metrics": true,
+      "output_dir": null,
+      "checkpoint_path": null,
+      "weights": "current",
+      "datasets": {
+        "train": true,
+        "val": true,
+        "test": true
+      },
+      "images": [],
+      "csv_path": null,
+      "tile_batch_size": 8,
+      "tile_overlap": 0.1,
+      "context_pad": 128,
+      "output_quantiles": [
+        0.1,
+        0.99
+      ],
+      "auxiliary_scale": 0.5,
+      "empty_cache_before_run_after_train": true,
+      "ensemble": {
+        "enabled": false,
+        "model1_type": "unet",
+        "model1_path": null,
+        "model1_config": {}
+      }
+    },
+    "evaluation": {
+      "csv_path": null,
+      "prediction_dirs": {},
+      "output_dir": null,
+      "split": "test",
+      "mode": "instance",
+      "threshold": 0.5,
+      "iou_threshold": 0.5,
+      "min_pixels": 10,
+      "plot_bad_cases": false,
+      "bad_case_threshold": 0.7,
+      "max_plots": 50
+    },
+    "export": {
+      "checkpoint_path": null,
+      "output_dir": null,
+      "output_name": null,
+      "batch_size": 1,
+      "height": null,
+      "width": null,
+      "opset": 17,
+      "dynamic_input": true
+    },
+    "model": {
+      "name": "unet",
+      "architecture": "unet",
+      "n_channels": 1,
+      "n_classes": 1,
+      "bilinear": true,
+      "pretrained_model": null,
+      "depths": [
+        32,
+        64,
+        128,
+        256
+      ],
+      "cnn_encoder_sz": 3,
+      "cnn_residual_on": true
+    }
+  },
+  "ui_schema": {
+    "groups": [
+      {
+        "id": "general",
+        "label": "基础设置",
+        "order": 0
+      },
+      {
+        "id": "experiment",
+        "label": "运行目录",
+        "order": 1
+      },
+      {
+        "id": "data",
+        "label": "数据来源",
+        "order": 2
+      },
+      {
+        "id": "csv",
+        "label": "数据清单",
+        "order": 3
+      },
+      {
+        "id": "preprocessing",
+        "label": "预处理",
+        "order": 4
+      },
+      {
+        "id": "transform",
+        "label": "变换与增强",
+        "order": 5
+      },
+      {
+        "id": "cache",
+        "label": "缓存",
+        "order": 6
+      },
+      {
+        "id": "training",
+        "label": "训练",
+        "order": 7
+      },
+      {
+        "id": "lr_scheduler",
+        "label": "学习率调度",
+        "order": 8
+      },
+      {
+        "id": "validation",
+        "label": "验证",
+        "order": 9
+      },
+      {
+        "id": "early_stopping",
+        "label": "提前停止",
+        "order": 10
+      },
+      {
+        "id": "checkpoint",
+        "label": "Checkpoint",
+        "order": 11
+      },
+      {
+        "id": "logging",
+        "label": "日志",
+        "order": 12
+      },
+      {
+        "id": "visualization",
+        "label": "训练可视化",
+        "order": 13
+      },
+      {
+        "id": "wandb",
+        "label": "W&B",
+        "order": 14
+      },
+      {
+        "id": "pipeline",
+        "label": "Pipeline",
+        "order": 15
+      },
+      {
+        "id": "inference",
+        "label": "推理",
+        "order": 16
+      },
+      {
+        "id": "evaluation",
+        "label": "评估",
+        "order": 17
+      },
+      {
+        "id": "export",
+        "label": "导出",
+        "order": 18
+      },
+      {
+        "id": "model",
+        "label": "模型",
+        "order": 19
+      }
+    ],
+    "fields": {
+      "device": {
+        "label": "运行设备",
+        "group": "general",
+        "order": 1,
+        "widget": "text",
+        "advanced": false,
+        "description": "留空时由现有 Python resolver 选择设备。"
+      },
+      "seed": {
+        "label": "随机种子",
+        "group": "general",
+        "order": 2,
+        "widget": "number",
+        "advanced": false
+      },
+      "experiment": {
+        "label": "experiment",
+        "group": "experiment",
+        "order": 3,
+        "widget": "object",
+        "advanced": false
+      },
+      "experiment.name": {
+        "label": "实验名称",
+        "group": "experiment",
+        "order": 4,
+        "widget": "text",
+        "advanced": false
+      },
+      "experiment.output_dir": {
+        "label": "运行输出目录",
+        "group": "experiment",
+        "order": 5,
+        "widget": "text",
+        "advanced": false
+      },
+      "data": {
+        "label": "data",
+        "group": "data",
+        "order": 6,
+        "widget": "object",
+        "advanced": false
+      },
+      "data.type": {
+        "label": "type",
+        "group": "data",
+        "order": 7,
+        "widget": "select",
+        "advanced": false
+      },
+      "csv": {
+        "label": "csv",
+        "group": "csv",
+        "order": 8,
+        "widget": "object",
+        "advanced": false
+      },
+      "csv.csv_path": {
+        "label": "主数据清单",
+        "group": "csv",
+        "order": 9,
+        "widget": "text",
+        "advanced": false
+      },
+      "csv.secondary_csv": {
+        "label": "辅助数据清单",
+        "group": "csv",
+        "order": 10,
+        "widget": "text",
+        "advanced": false
+      },
+      "csv.mix_ratio": {
+        "label": "mix ratio",
+        "group": "csv",
+        "order": 11,
+        "widget": "number",
+        "advanced": false
+      },
+      "csv.image_key": {
+        "label": "image key",
+        "group": "csv",
+        "order": 12,
+        "widget": "text",
+        "advanced": false
+      },
+      "csv.target_key": {
+        "label": "target key",
+        "group": "csv",
+        "order": 13,
+        "widget": "text",
+        "advanced": false
+      },
+      "csv.weight_key": {
+        "label": "weight key",
+        "group": "csv",
+        "order": 14,
+        "widget": "text",
+        "advanced": false
+      },
+      "csv.data_root": {
+        "label": "原始数据根目录",
+        "group": "csv",
+        "order": 15,
+        "widget": "text",
+        "advanced": false
+      },
+      "csv.label_type": {
+        "label": "label type",
+        "group": "csv",
+        "order": 16,
+        "widget": "text",
+        "advanced": false
+      },
+      "csv.repeat": {
+        "label": "repeat",
+        "group": "csv",
+        "order": 17,
+        "widget": "number",
+        "advanced": false
+      },
+      "csv.filter_config": {
+        "label": "样本筛选",
+        "group": "csv",
+        "order": 18,
+        "widget": "json",
+        "advanced": true
+      },
+      "preprocessing": {
+        "label": "preprocessing",
+        "group": "preprocessing",
+        "order": 19,
+        "widget": "object",
+        "advanced": false
+      },
+      "preprocessing.normalize": {
+        "label": "normalize",
+        "group": "preprocessing",
+        "order": 20,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "preprocessing.invert": {
+        "label": "invert",
+        "group": "preprocessing",
+        "order": 21,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "transform": {
+        "label": "transform",
+        "group": "transform",
+        "order": 22,
+        "widget": "object",
+        "advanced": false
+      },
+      "transform.target_size": {
+        "label": "目标图像尺寸",
+        "group": "transform",
+        "order": 23,
+        "widget": "json",
+        "advanced": false
+      },
+      "transform.enable_augmentation": {
+        "label": "enable augmentation",
+        "group": "transform",
+        "order": 24,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "transform.scale_range": {
+        "label": "scale range",
+        "group": "transform",
+        "order": 25,
+        "widget": "number",
+        "advanced": false
+      },
+      "transform.rescale": {
+        "label": "重缩放参数",
+        "group": "transform",
+        "order": 26,
+        "widget": "json",
+        "advanced": true
+      },
+      "transform.do_flip": {
+        "label": "do flip",
+        "group": "transform",
+        "order": 27,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "transform.rotate": {
+        "label": "rotate",
+        "group": "transform",
+        "order": 28,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "transform.invert": {
+        "label": "invert",
+        "group": "transform",
+        "order": 29,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "transform.skip_file_check": {
+        "label": "skip file check",
+        "group": "transform",
+        "order": 30,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "transform.channel_augment": {
+        "label": "channel augment",
+        "group": "transform",
+        "order": 31,
+        "widget": "object",
+        "advanced": false
+      },
+      "transform.channel_augment.enabled": {
+        "label": "enabled",
+        "group": "transform",
+        "order": 32,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "transform.channel_augment.copy_zero_channels_prob": {
+        "label": "copy zero channels prob",
+        "group": "transform",
+        "order": 33,
+        "widget": "number",
+        "advanced": false
+      },
+      "transform.channel_augment.brightness_std": {
+        "label": "brightness std",
+        "group": "transform",
+        "order": 34,
+        "widget": "number",
+        "advanced": false
+      },
+      "transform.channel_augment.contrast_uniform_low": {
+        "label": "contrast uniform low",
+        "group": "transform",
+        "order": 35,
+        "widget": "number",
+        "advanced": false
+      },
+      "transform.channel_augment.contrast_uniform_high": {
+        "label": "contrast uniform high",
+        "group": "transform",
+        "order": 36,
+        "widget": "number",
+        "advanced": false
+      },
+      "transform.degradation": {
+        "label": "degradation",
+        "group": "transform",
+        "order": 37,
+        "widget": "object",
+        "advanced": false
+      },
+      "transform.degradation.enabled": {
+        "label": "enabled",
+        "group": "transform",
+        "order": 38,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "transform.degradation.batch_level": {
+        "label": "batch level",
+        "group": "transform",
+        "order": 39,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "transform.degradation.prob": {
+        "label": "prob",
+        "group": "transform",
+        "order": 40,
+        "widget": "number",
+        "advanced": false
+      },
+      "transform.degradation.poisson_noise": {
+        "label": "poisson noise",
+        "group": "transform",
+        "order": 41,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "transform.degradation.poisson_lam_range": {
+        "label": "poisson lam range",
+        "group": "transform",
+        "order": 42,
+        "widget": "array",
+        "advanced": false
+      },
+      "transform.degradation.gaussian_blur": {
+        "label": "gaussian blur",
+        "group": "transform",
+        "order": 43,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "transform.degradation.gaussian_sigma_range": {
+        "label": "gaussian sigma range",
+        "group": "transform",
+        "order": 44,
+        "widget": "array",
+        "advanced": false
+      },
+      "transform.degradation.downsample": {
+        "label": "downsample",
+        "group": "transform",
+        "order": 45,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "transform.degradation.downsample_factor_range": {
+        "label": "downsample factor range",
+        "group": "transform",
+        "order": 46,
+        "widget": "array",
+        "advanced": false
+      },
+      "transform.degradation.aniso_blur": {
+        "label": "aniso blur",
+        "group": "transform",
+        "order": 47,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "transform.degradation.aniso_factor_range": {
+        "label": "aniso factor range",
+        "group": "transform",
+        "order": 48,
+        "widget": "array",
+        "advanced": false
+      },
+      "cache": {
+        "label": "cache",
+        "group": "cache",
+        "order": 49,
+        "widget": "object",
+        "advanced": false
+      },
+      "cache.enabled": {
+        "label": "enabled",
+        "group": "cache",
+        "order": 50,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "cache.maxsize": {
+        "label": "maxsize",
+        "group": "cache",
+        "order": 51,
+        "widget": "number",
+        "advanced": false
+      },
+      "cache.memory_mb": {
+        "label": "memory mb",
+        "group": "cache",
+        "order": 52,
+        "widget": "number",
+        "advanced": false
+      },
+      "training": {
+        "label": "training",
+        "group": "training",
+        "order": 53,
+        "widget": "object",
+        "advanced": false
+      },
+      "training.epochs": {
+        "label": "训练轮数",
+        "group": "training",
+        "order": 54,
+        "widget": "number",
+        "advanced": false
+      },
+      "training.batch_size": {
+        "label": "批大小",
+        "group": "training",
+        "order": 55,
+        "widget": "number",
+        "advanced": false
+      },
+      "training.accumulation_steps": {
+        "label": "梯度累积步数",
+        "group": "training",
+        "order": 56,
+        "widget": "number",
+        "advanced": true
+      },
+      "training.epoch_samples": {
+        "label": "epoch samples",
+        "group": "training",
+        "order": 57,
+        "widget": "number",
+        "advanced": false
+      },
+      "training.use_bfloat16": {
+        "label": "use bfloat16",
+        "group": "training",
+        "order": 58,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "training.use_amp": {
+        "label": "use amp",
+        "group": "training",
+        "order": 59,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "training.max_grad_norm": {
+        "label": "max grad norm",
+        "group": "training",
+        "order": 60,
+        "widget": "number",
+        "advanced": false
+      },
+      "training.use_compile": {
+        "label": "use compile",
+        "group": "training",
+        "order": 61,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "training.compile_mode": {
+        "label": "compile mode",
+        "group": "training",
+        "order": 62,
+        "widget": "select",
+        "advanced": false
+      },
+      "training.num_workers": {
+        "label": "数据加载进程数",
+        "group": "training",
+        "order": 63,
+        "widget": "number",
+        "advanced": false
+      },
+      "training.prefetch_factor": {
+        "label": "prefetch factor",
+        "group": "training",
+        "order": 64,
+        "widget": "number",
+        "advanced": false
+      },
+      "training.persistent_workers": {
+        "label": "persistent workers",
+        "group": "training",
+        "order": 65,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "training.lora": {
+        "label": "LoRA",
+        "group": "training",
+        "order": 66,
+        "widget": "object",
+        "advanced": true
+      },
+      "training.lora.enabled": {
+        "label": "enabled",
+        "group": "training",
+        "order": 67,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "training.lora.r": {
+        "label": "r",
+        "group": "training",
+        "order": 68,
+        "widget": "number",
+        "advanced": false
+      },
+      "training.lora.lora_alpha": {
+        "label": "lora alpha",
+        "group": "training",
+        "order": 69,
+        "widget": "number",
+        "advanced": false
+      },
+      "training.lora.target_modules": {
+        "label": "target modules",
+        "group": "training",
+        "order": 70,
+        "widget": "array",
+        "advanced": false
+      },
+      "training.lora.lora_dropout": {
+        "label": "lora dropout",
+        "group": "training",
+        "order": 71,
+        "widget": "number",
+        "advanced": false
+      },
+      "training.lora.bias": {
+        "label": "bias",
+        "group": "training",
+        "order": 72,
+        "widget": "text",
+        "advanced": false
+      },
+      "training.lora.modules_to_save": {
+        "label": "modules to save",
+        "group": "training",
+        "order": 73,
+        "widget": "array",
+        "advanced": false
+      },
+      "training.optimizer": {
+        "label": "optimizer",
+        "group": "training",
+        "order": 74,
+        "widget": "object",
+        "advanced": false
+      },
+      "training.optimizer.type": {
+        "label": "type",
+        "group": "training",
+        "order": 75,
+        "widget": "select",
+        "advanced": false
+      },
+      "training.optimizer.lr": {
+        "label": "学习率",
+        "group": "training",
+        "order": 76,
+        "widget": "number",
+        "advanced": false
+      },
+      "training.optimizer.weight_decay": {
+        "label": "weight decay",
+        "group": "training",
+        "order": 77,
+        "widget": "number",
+        "advanced": false
+      },
+      "training.optimizer.betas": {
+        "label": "betas",
+        "group": "training",
+        "order": 78,
+        "widget": "array",
+        "advanced": false
+      },
+      "training.optimizer.momentum": {
+        "label": "momentum",
+        "group": "training",
+        "order": 79,
+        "widget": "number",
+        "advanced": false
+      },
+      "training.optimizer.differential_lr": {
+        "label": "分组学习率",
+        "group": "training",
+        "order": 80,
+        "widget": "object",
+        "advanced": true
+      },
+      "training.optimizer.differential_lr.enabled": {
+        "label": "enabled",
+        "group": "training",
+        "order": 81,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "training.optimizer.differential_lr.encoder": {
+        "label": "encoder",
+        "group": "training",
+        "order": 82,
+        "widget": "number",
+        "advanced": false
+      },
+      "training.optimizer.differential_lr.decoder": {
+        "label": "decoder",
+        "group": "training",
+        "order": 83,
+        "widget": "number",
+        "advanced": false
+      },
+      "lr_scheduler": {
+        "label": "lr scheduler",
+        "group": "lr_scheduler",
+        "order": 84,
+        "widget": "object",
+        "advanced": false
+      },
+      "lr_scheduler.enabled": {
+        "label": "enabled",
+        "group": "lr_scheduler",
+        "order": 85,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "lr_scheduler.type": {
+        "label": "type",
+        "group": "lr_scheduler",
+        "order": 86,
+        "widget": "select",
+        "advanced": false
+      },
+      "lr_scheduler.config": {
+        "label": "config",
+        "group": "lr_scheduler",
+        "order": 87,
+        "widget": "object",
+        "advanced": false
+      },
+      "lr_scheduler.config.step_size": {
+        "label": "step size",
+        "group": "lr_scheduler",
+        "order": 88,
+        "widget": "number",
+        "advanced": false
+      },
+      "lr_scheduler.config.gamma": {
+        "label": "gamma",
+        "group": "lr_scheduler",
+        "order": 89,
+        "widget": "number",
+        "advanced": false
+      },
+      "lr_scheduler.config.milestones": {
+        "label": "milestones",
+        "group": "lr_scheduler",
+        "order": 90,
+        "widget": "array",
+        "advanced": false
+      },
+      "lr_scheduler.config.T_max": {
+        "label": "T max",
+        "group": "lr_scheduler",
+        "order": 91,
+        "widget": "number",
+        "advanced": false
+      },
+      "lr_scheduler.config.eta_min": {
+        "label": "eta min",
+        "group": "lr_scheduler",
+        "order": 92,
+        "widget": "number",
+        "advanced": false
+      },
+      "lr_scheduler.config.mode": {
+        "label": "mode",
+        "group": "lr_scheduler",
+        "order": 93,
+        "widget": "text",
+        "advanced": false
+      },
+      "lr_scheduler.config.factor": {
+        "label": "factor",
+        "group": "lr_scheduler",
+        "order": 94,
+        "widget": "number",
+        "advanced": false
+      },
+      "lr_scheduler.config.patience": {
+        "label": "patience",
+        "group": "lr_scheduler",
+        "order": 95,
+        "widget": "number",
+        "advanced": false
+      },
+      "lr_scheduler.config.threshold": {
+        "label": "threshold",
+        "group": "lr_scheduler",
+        "order": 96,
+        "widget": "number",
+        "advanced": false
+      },
+      "lr_scheduler.config.min_lr": {
+        "label": "min lr",
+        "group": "lr_scheduler",
+        "order": 97,
+        "widget": "number",
+        "advanced": false
+      },
+      "lr_scheduler.config.T_0": {
+        "label": "T 0",
+        "group": "lr_scheduler",
+        "order": 98,
+        "widget": "number",
+        "advanced": false
+      },
+      "lr_scheduler.config.T_mult": {
+        "label": "T mult",
+        "group": "lr_scheduler",
+        "order": 99,
+        "widget": "number",
+        "advanced": false
+      },
+      "lr_scheduler.config.warmup_epochs": {
+        "label": "warmup epochs",
+        "group": "lr_scheduler",
+        "order": 100,
+        "widget": "number",
+        "advanced": false
+      },
+      "lr_scheduler.config.max_epochs": {
+        "label": "max epochs",
+        "group": "lr_scheduler",
+        "order": 101,
+        "widget": "number",
+        "advanced": false
+      },
+      "lr_scheduler.config.target_lr": {
+        "label": "target lr",
+        "group": "lr_scheduler",
+        "order": 102,
+        "widget": "number",
+        "advanced": false
+      },
+      "lr_scheduler.config.warmup_start_lr": {
+        "label": "warmup start lr",
+        "group": "lr_scheduler",
+        "order": 103,
+        "widget": "number",
+        "advanced": false
+      },
+      "lr_scheduler.config.min_lr_ratio": {
+        "label": "min lr ratio",
+        "group": "lr_scheduler",
+        "order": 104,
+        "widget": "number",
+        "advanced": false
+      },
+      "lr_scheduler.config.warmup_start_factor": {
+        "label": "warmup start factor",
+        "group": "lr_scheduler",
+        "order": 105,
+        "widget": "number",
+        "advanced": false
+      },
+      "validation": {
+        "label": "validation",
+        "group": "validation",
+        "order": 106,
+        "widget": "object",
+        "advanced": false
+      },
+      "validation.frequency": {
+        "label": "frequency",
+        "group": "validation",
+        "order": 107,
+        "widget": "number",
+        "advanced": false
+      },
+      "validation.validate_train": {
+        "label": "validate train",
+        "group": "validation",
+        "order": 108,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "validation.validate_val": {
+        "label": "validate val",
+        "group": "validation",
+        "order": 109,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "early_stopping": {
+        "label": "early stopping",
+        "group": "early_stopping",
+        "order": 110,
+        "widget": "object",
+        "advanced": false
+      },
+      "early_stopping.enabled": {
+        "label": "enabled",
+        "group": "early_stopping",
+        "order": 111,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "early_stopping.patience": {
+        "label": "patience",
+        "group": "early_stopping",
+        "order": 112,
+        "widget": "number",
+        "advanced": false
+      },
+      "early_stopping.min_delta": {
+        "label": "min delta",
+        "group": "early_stopping",
+        "order": 113,
+        "widget": "number",
+        "advanced": false
+      },
+      "early_stopping.monitor": {
+        "label": "monitor",
+        "group": "early_stopping",
+        "order": 114,
+        "widget": "text",
+        "advanced": false
+      },
+      "early_stopping.mode": {
+        "label": "mode",
+        "group": "early_stopping",
+        "order": 115,
+        "widget": "select",
+        "advanced": false
+      },
+      "checkpoint": {
+        "label": "checkpoint",
+        "group": "checkpoint",
+        "order": 116,
+        "widget": "object",
+        "advanced": false
+      },
+      "checkpoint.enabled": {
+        "label": "enabled",
+        "group": "checkpoint",
+        "order": 117,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "checkpoint.save_dir": {
+        "label": "save dir",
+        "group": "checkpoint",
+        "order": 118,
+        "widget": "text",
+        "advanced": false
+      },
+      "checkpoint.save_frequency": {
+        "label": "save frequency",
+        "group": "checkpoint",
+        "order": 119,
+        "widget": "number",
+        "advanced": false
+      },
+      "checkpoint.save_last_epoch": {
+        "label": "save last epoch",
+        "group": "checkpoint",
+        "order": 120,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "checkpoint.save_best": {
+        "label": "save best",
+        "group": "checkpoint",
+        "order": 121,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "checkpoint.max_checkpoints": {
+        "label": "max checkpoints",
+        "group": "checkpoint",
+        "order": 122,
+        "widget": "number",
+        "advanced": false
+      },
+      "checkpoint.monitor": {
+        "label": "monitor",
+        "group": "checkpoint",
+        "order": 123,
+        "widget": "text",
+        "advanced": false
+      },
+      "checkpoint.monitor_mode": {
+        "label": "monitor mode",
+        "group": "checkpoint",
+        "order": 124,
+        "widget": "select",
+        "advanced": false
+      },
+      "checkpoint.load_checkpoint": {
+        "label": "Checkpoint 加载与恢复",
+        "group": "checkpoint",
+        "order": 125,
+        "widget": "object",
+        "advanced": true
+      },
+      "checkpoint.load_checkpoint.enabled": {
+        "label": "enabled",
+        "group": "checkpoint",
+        "order": 126,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "checkpoint.load_checkpoint.path": {
+        "label": "path",
+        "group": "checkpoint",
+        "order": 127,
+        "widget": "text",
+        "advanced": false
+      },
+      "checkpoint.load_checkpoint.load_weight": {
+        "label": "load weight",
+        "group": "checkpoint",
+        "order": 128,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "checkpoint.load_checkpoint.load_optimizer": {
+        "label": "load optimizer",
+        "group": "checkpoint",
+        "order": 129,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "checkpoint.load_checkpoint.load_lr_scheduler": {
+        "label": "load lr scheduler",
+        "group": "checkpoint",
+        "order": 130,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "checkpoint.load_checkpoint.resume_epoch": {
+        "label": "resume epoch",
+        "group": "checkpoint",
+        "order": 131,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "logging": {
+        "label": "logging",
+        "group": "logging",
+        "order": 132,
+        "widget": "object",
+        "advanced": false
+      },
+      "logging.level": {
+        "label": "level",
+        "group": "logging",
+        "order": 133,
+        "widget": "select",
+        "advanced": false
+      },
+      "logging.log_dir": {
+        "label": "log dir",
+        "group": "logging",
+        "order": 134,
+        "widget": "text",
+        "advanced": false
+      },
+      "logging.step_frequency": {
+        "label": "step frequency",
+        "group": "logging",
+        "order": 135,
+        "widget": "number",
+        "advanced": false
+      },
+      "logging.epoch_frequency": {
+        "label": "epoch frequency",
+        "group": "logging",
+        "order": 136,
+        "widget": "number",
+        "advanced": false
+      },
+      "visualization": {
+        "label": "visualization",
+        "group": "visualization",
+        "order": 137,
+        "widget": "object",
+        "advanced": false
+      },
+      "visualization.enabled": {
+        "label": "enabled",
+        "group": "visualization",
+        "order": 138,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "visualization.log_frequency": {
+        "label": "log frequency",
+        "group": "visualization",
+        "order": 139,
+        "widget": "number",
+        "advanced": false
+      },
+      "visualization.max_images": {
+        "label": "max images",
+        "group": "visualization",
+        "order": 140,
+        "widget": "number",
+        "advanced": false
+      },
+      "wandb": {
+        "label": "wandb",
+        "group": "wandb",
+        "order": 141,
+        "widget": "object",
+        "advanced": false
+      },
+      "wandb.enabled": {
+        "label": "enabled",
+        "group": "wandb",
+        "order": 142,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "wandb.project": {
+        "label": "project",
+        "group": "wandb",
+        "order": 143,
+        "widget": "text",
+        "advanced": false
+      },
+      "wandb.name": {
+        "label": "name",
+        "group": "wandb",
+        "order": 144,
+        "widget": "text",
+        "advanced": false
+      },
+      "wandb.entity": {
+        "label": "entity",
+        "group": "wandb",
+        "order": 145,
+        "widget": "text",
+        "advanced": false
+      },
+      "wandb.tags": {
+        "label": "tags",
+        "group": "wandb",
+        "order": 146,
+        "widget": "array",
+        "advanced": false
+      },
+      "wandb.mode": {
+        "label": "mode",
+        "group": "wandb",
+        "order": 147,
+        "widget": "select",
+        "advanced": false
+      },
+      "pipeline": {
+        "label": "pipeline",
+        "group": "pipeline",
+        "order": 148,
+        "widget": "object",
+        "advanced": false
+      },
+      "pipeline.type": {
+        "label": "type",
+        "group": "pipeline",
+        "order": 149,
+        "widget": "select",
+        "advanced": false
+      },
+      "pipeline.config": {
+        "label": "config",
+        "group": "pipeline",
+        "order": 150,
+        "widget": "object",
+        "advanced": false
+      },
+      "pipeline.config.tile_bsize": {
+        "label": "tile bsize",
+        "group": "pipeline",
+        "order": 151,
+        "widget": "number",
+        "advanced": false
+      },
+      "pipeline.config.flow_threshold": {
+        "label": "flow threshold",
+        "group": "pipeline",
+        "order": 152,
+        "widget": "number",
+        "advanced": false
+      },
+      "pipeline.config.cellprob_threshold": {
+        "label": "cellprob threshold",
+        "group": "pipeline",
+        "order": 153,
+        "widget": "number",
+        "advanced": false
+      },
+      "pipeline.config.min_size": {
+        "label": "min size",
+        "group": "pipeline",
+        "order": 154,
+        "widget": "number",
+        "advanced": false
+      },
+      "pipeline.config.max_size_fraction": {
+        "label": "max size fraction",
+        "group": "pipeline",
+        "order": 155,
+        "widget": "number",
+        "advanced": false
+      },
+      "pipeline.config.niter": {
+        "label": "niter",
+        "group": "pipeline",
+        "order": 156,
+        "widget": "number",
+        "advanced": false
+      },
+      "pipeline.config.stitch_threshold": {
+        "label": "stitch threshold",
+        "group": "pipeline",
+        "order": 157,
+        "widget": "number",
+        "advanced": false
+      },
+      "pipeline.config.do_3D": {
+        "label": "do 3D",
+        "group": "pipeline",
+        "order": 158,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "pipeline.config.semantic_ignore_filter": {
+        "label": "semantic ignore filter",
+        "group": "pipeline",
+        "order": 159,
+        "widget": "object",
+        "advanced": false
+      },
+      "pipeline.config.semantic_ignore_filter.ratio_min": {
+        "label": "ratio min",
+        "group": "pipeline",
+        "order": 160,
+        "widget": "number",
+        "advanced": false
+      },
+      "pipeline.config.semantic_ignore_filter.ratio_max": {
+        "label": "ratio max",
+        "group": "pipeline",
+        "order": 161,
+        "widget": "number",
+        "advanced": false
+      },
+      "pipeline.config.semantic_ignore_filter.coverage_min": {
+        "label": "coverage min",
+        "group": "pipeline",
+        "order": 162,
+        "widget": "number",
+        "advanced": false
+      },
+      "pipeline.config.semantic_ignore_filter.ignore_weight": {
+        "label": "ignore weight",
+        "group": "pipeline",
+        "order": 163,
+        "widget": "number",
+        "advanced": false
+      },
+      "inference": {
+        "label": "inference",
+        "group": "inference",
+        "order": 164,
+        "widget": "object",
+        "advanced": false
+      },
+      "inference.run_after_train": {
+        "label": "run after train",
+        "group": "inference",
+        "order": 165,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "inference.save_results": {
+        "label": "save results",
+        "group": "inference",
+        "order": 166,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "inference.compute_metrics": {
+        "label": "compute metrics",
+        "group": "inference",
+        "order": 167,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "inference.output_dir": {
+        "label": "output dir",
+        "group": "inference",
+        "order": 168,
+        "widget": "text",
+        "advanced": false
+      },
+      "inference.checkpoint_path": {
+        "label": "checkpoint path",
+        "group": "inference",
+        "order": 169,
+        "widget": "text",
+        "advanced": false
+      },
+      "inference.weights": {
+        "label": "weights",
+        "group": "inference",
+        "order": 170,
+        "widget": "select",
+        "advanced": false
+      },
+      "inference.datasets": {
+        "label": "datasets",
+        "group": "inference",
+        "order": 171,
+        "widget": "object",
+        "advanced": false
+      },
+      "inference.datasets.train": {
+        "label": "train",
+        "group": "inference",
+        "order": 172,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "inference.datasets.val": {
+        "label": "val",
+        "group": "inference",
+        "order": 173,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "inference.datasets.test": {
+        "label": "test",
+        "group": "inference",
+        "order": 174,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "inference.images": {
+        "label": "images",
+        "group": "inference",
+        "order": 175,
+        "widget": "array",
+        "advanced": false
+      },
+      "inference.csv_path": {
+        "label": "csv path",
+        "group": "inference",
+        "order": 176,
+        "widget": "text",
+        "advanced": false
+      },
+      "inference.tile_batch_size": {
+        "label": "tile batch size",
+        "group": "inference",
+        "order": 177,
+        "widget": "number",
+        "advanced": false
+      },
+      "inference.tile_overlap": {
+        "label": "tile overlap",
+        "group": "inference",
+        "order": 178,
+        "widget": "number",
+        "advanced": false
+      },
+      "inference.context_pad": {
+        "label": "context pad",
+        "group": "inference",
+        "order": 179,
+        "widget": "number",
+        "advanced": false
+      },
+      "inference.output_quantiles": {
+        "label": "output quantiles",
+        "group": "inference",
+        "order": 180,
+        "widget": "array",
+        "advanced": false
+      },
+      "inference.auxiliary_scale": {
+        "label": "auxiliary scale",
+        "group": "inference",
+        "order": 181,
+        "widget": "number",
+        "advanced": false
+      },
+      "inference.empty_cache_before_run_after_train": {
+        "label": "empty cache before run after train",
+        "group": "inference",
+        "order": 182,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "inference.ensemble": {
+        "label": "ensemble",
+        "group": "inference",
+        "order": 183,
+        "widget": "object",
+        "advanced": false
+      },
+      "inference.ensemble.enabled": {
+        "label": "enabled",
+        "group": "inference",
+        "order": 184,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "inference.ensemble.model1_type": {
+        "label": "model1 type",
+        "group": "inference",
+        "order": 185,
+        "widget": "select",
+        "advanced": false
+      },
+      "inference.ensemble.model1_path": {
+        "label": "model1 path",
+        "group": "inference",
+        "order": 186,
+        "widget": "text",
+        "advanced": false
+      },
+      "inference.ensemble.model1_config": {
+        "label": "辅助模型配置",
+        "group": "inference",
+        "order": 187,
+        "widget": "json",
+        "advanced": true
+      },
+      "evaluation": {
+        "label": "evaluation",
+        "group": "evaluation",
+        "order": 188,
+        "widget": "object",
+        "advanced": false
+      },
+      "evaluation.csv_path": {
+        "label": "csv path",
+        "group": "evaluation",
+        "order": 189,
+        "widget": "text",
+        "advanced": false
+      },
+      "evaluation.prediction_dirs": {
+        "label": "预测结果目录映射",
+        "group": "evaluation",
+        "order": 190,
+        "widget": "json",
+        "advanced": false
+      },
+      "evaluation.output_dir": {
+        "label": "output dir",
+        "group": "evaluation",
+        "order": 191,
+        "widget": "text",
+        "advanced": false
+      },
+      "evaluation.split": {
+        "label": "split",
+        "group": "evaluation",
+        "order": 192,
+        "widget": "select",
+        "advanced": false
+      },
+      "evaluation.mode": {
+        "label": "mode",
+        "group": "evaluation",
+        "order": 193,
+        "widget": "select",
+        "advanced": false
+      },
+      "evaluation.threshold": {
+        "label": "threshold",
+        "group": "evaluation",
+        "order": 194,
+        "widget": "number",
+        "advanced": false
+      },
+      "evaluation.iou_threshold": {
+        "label": "iou threshold",
+        "group": "evaluation",
+        "order": 195,
+        "widget": "number",
+        "advanced": false
+      },
+      "evaluation.min_pixels": {
+        "label": "min pixels",
+        "group": "evaluation",
+        "order": 196,
+        "widget": "number",
+        "advanced": false
+      },
+      "evaluation.plot_bad_cases": {
+        "label": "plot bad cases",
+        "group": "evaluation",
+        "order": 197,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "evaluation.bad_case_threshold": {
+        "label": "bad case threshold",
+        "group": "evaluation",
+        "order": 198,
+        "widget": "number",
+        "advanced": false
+      },
+      "evaluation.max_plots": {
+        "label": "max plots",
+        "group": "evaluation",
+        "order": 199,
+        "widget": "number",
+        "advanced": false
+      },
+      "export": {
+        "label": "export",
+        "group": "export",
+        "order": 200,
+        "widget": "object",
+        "advanced": false
+      },
+      "export.checkpoint_path": {
+        "label": "checkpoint path",
+        "group": "export",
+        "order": 201,
+        "widget": "text",
+        "advanced": false
+      },
+      "export.output_dir": {
+        "label": "output dir",
+        "group": "export",
+        "order": 202,
+        "widget": "text",
+        "advanced": false
+      },
+      "export.output_name": {
+        "label": "output name",
+        "group": "export",
+        "order": 203,
+        "widget": "text",
+        "advanced": false
+      },
+      "export.batch_size": {
+        "label": "batch size",
+        "group": "export",
+        "order": 204,
+        "widget": "number",
+        "advanced": false
+      },
+      "export.height": {
+        "label": "height",
+        "group": "export",
+        "order": 205,
+        "widget": "number",
+        "advanced": false
+      },
+      "export.width": {
+        "label": "width",
+        "group": "export",
+        "order": 206,
+        "widget": "number",
+        "advanced": false
+      },
+      "export.opset": {
+        "label": "opset",
+        "group": "export",
+        "order": 207,
+        "widget": "number",
+        "advanced": false
+      },
+      "export.dynamic_input": {
+        "label": "dynamic input",
+        "group": "export",
+        "order": 208,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "model": {
+        "label": "model",
+        "group": "model",
+        "order": 209,
+        "widget": "object",
+        "advanced": false
+      },
+      "model.name": {
+        "label": "name",
+        "group": "model",
+        "order": 210,
+        "widget": "select",
+        "advanced": false
+      },
+      "model.architecture": {
+        "label": "architecture",
+        "group": "model",
+        "order": 211,
+        "widget": "text",
+        "advanced": false
+      },
+      "model.n_channels": {
+        "label": "n channels",
+        "group": "model",
+        "order": 212,
+        "widget": "number",
+        "advanced": false
+      },
+      "model.n_classes": {
+        "label": "n classes",
+        "group": "model",
+        "order": 213,
+        "widget": "number",
+        "advanced": false
+      },
+      "model.bilinear": {
+        "label": "bilinear",
+        "group": "model",
+        "order": 214,
+        "widget": "checkbox",
+        "advanced": false
+      },
+      "model.pretrained_model": {
+        "label": "预训练权重",
+        "group": "model",
+        "order": 215,
+        "widget": "text",
+        "advanced": false,
+        "description": "保留现有命名权重或本地路径语义。"
+      },
+      "model.depths": {
+        "label": "depths",
+        "group": "model",
+        "order": 216,
+        "widget": "array",
+        "advanced": false
+      },
+      "model.cnn_encoder_sz": {
+        "label": "cnn encoder sz",
+        "group": "model",
+        "order": 217,
+        "widget": "number",
+        "advanced": false
+      },
+      "model.cnn_residual_on": {
+        "label": "cnn residual on",
+        "group": "model",
+        "order": 218,
+        "widget": "checkbox",
+        "advanced": false
+      }
+    }
+  },
+  "server_validation": {
+    "required": true,
+    "entrypoint": "src.utils.config.resolve_config",
+    "rules": [
+      {
+        "id": "optimizer_betas_shape",
+        "description": "Python validates the optimizer beta pair and its component values.",
+        "paths": [
+          "training.optimizer.betas"
+        ],
+        "phase": "validate"
+      },
+      {
+        "id": "target_size_shape",
+        "description": "Python validates target dimensions, including the Python tuple input form.",
+        "paths": [
+          "transform.target_size"
+        ],
+        "phase": "validate"
+      },
+      {
+        "id": "output_quantiles_order",
+        "description": "Python validates quantile shape, component types and ordering.",
+        "paths": [
+          "inference.output_quantiles"
+        ],
+        "phase": "validate"
+      },
+      {
+        "id": "precision_modes",
+        "description": "Python validates compatibility between precision options.",
+        "paths": [
+          "training.use_amp",
+          "training.use_bfloat16"
+        ],
+        "phase": "validate"
+      },
+      {
+        "id": "auxiliary_model_config",
+        "description": "Python validates auxiliary overrides using the selected auxiliary model type tree.",
+        "paths": [
+          "inference.ensemble.model1_type",
+          "inference.ensemble.model1_config"
+        ],
+        "phase": "validate"
+      },
+      {
+        "id": "auxiliary_model_path",
+        "description": "Python checks auxiliary weight input requirements when the ensemble is enabled.",
+        "paths": [
+          "inference.ensemble.enabled",
+          "inference.ensemble.model1_path"
+        ],
+        "phase": "validate"
+      },
+      {
+        "id": "differential_lr_overrides",
+        "description": "Python resolves differential learning rates and rejects conflicting explicit overrides.",
+        "paths": [
+          "training.optimizer"
+        ],
+        "phase": "resolve"
+      },
+      {
+        "id": "derived_defaults",
+        "description": "Python fills automatic values after validating authored configuration.",
+        "paths": [
+          "pipeline.config.tile_bsize",
+          "training.optimizer.differential_lr",
+          "lr_scheduler.config",
+          "checkpoint.load_checkpoint.resume_epoch"
+        ],
+        "phase": "resolve"
+      },
+      {
+        "id": "loader_worker_defaults",
+        "description": "Python normalizes loader options for the selected worker count.",
+        "paths": [
+          "training.num_workers",
+          "training.prefetch_factor",
+          "training.persistent_workers"
+        ],
+        "phase": "resolve"
+      },
+      {
+        "id": "path_and_variable_resolution",
+        "description": "Python expands supported variables and resolves configured paths against the project context.",
+        "paths": [
+          "experiment",
+          "csv",
+          "model",
+          "checkpoint",
+          "logging",
+          "inference",
+          "evaluation",
+          "export"
+        ],
+        "phase": "resolve"
+      },
+      {
+        "id": "training_target_size",
+        "description": "Python applies training-specific target-size requirements.",
+        "paths": [
+          "transform.target_size"
+        ],
+        "phase": "validate"
+      },
+      {
+        "id": "training_csv",
+        "description": "Python checks the training input manifest requirement.",
+        "paths": [
+          "csv.csv_path"
+        ],
+        "phase": "validate"
+      },
+      {
+        "id": "checkpoint_load_path",
+        "description": "Python checks the checkpoint path requirement in this mode.",
+        "paths": [
+          "checkpoint.load_checkpoint.enabled",
+          "checkpoint.load_checkpoint.path"
+        ],
+        "phase": "validate"
+      },
+      {
+        "id": "resume_optimization_overrides",
+        "description": "Python rejects optimization overrides that conflict with full resume.",
+        "paths": [
+          "checkpoint.load_checkpoint",
+          "training.optimizer",
+          "training.lora",
+          "lr_scheduler"
+        ],
+        "phase": "resolve"
+      },
+      {
+        "id": "automatic_device",
+        "description": "Python chooses the available default device when the authored value is null.",
+        "paths": [
+          "device"
+        ],
+        "phase": "resolve"
+      },
+      {
+        "id": "python-representation",
+        "paths": [],
+        "kind": "representation",
+        "description": "Python distinguishes int from float, rejects boolean numeric values and validates finite scalars. JSON Schema integer accepts integral floats; canonical JSON has no tuples, non-string mapping keys or non-finite numbers. Final Python validation is required."
+      }
+    ]
+  },
+  "schema_hash": "2c56892010b43af0c9c069c2d0495efac72afdcd5cf5f80fdd1793adce46c9db"
+}

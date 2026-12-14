@@ -1,12 +1,13 @@
 """Code defaults < one experiment YAML < explicit CLI; no implicit YAML layers."""
 import copy
-import math
 import os
 import re
 import warnings
 from pathlib import Path
 import yaml
 from .defaults import COMMON_DEFAULTS, MODEL_DEFAULTS
+from .config_spec import (ConfigSpecProvider, NULLABLE, NULL_TYPES,
+                          check_tree as _check_tree, code_defaults)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 MISSING = object()
@@ -109,17 +110,6 @@ def canonicalize(config):
     return result
 
 
-def code_defaults(model_name):
-    if model_name not in MODEL_DEFAULTS:
-        raise ValueError(f'Unknown model {model_name!r}; expected {list(MODEL_DEFAULTS)}')
-    result = copy.deepcopy(COMMON_DEFAULTS)
-    result['model'] = copy.deepcopy(MODEL_DEFAULTS[model_name])
-    result['pipeline']['type'] = model_name
-    if model_name == 'cellpose':
-        result['csv'].update(label_type='flow_labels',target_key='flow_path')
-    return result
-
-
 def project_path(value):
     path = Path(value).expanduser()
     return (path if path.is_absolute() else PROJECT_ROOT/path).resolve()
@@ -185,109 +175,20 @@ def _override_leaves(overrides):
     return result
 
 
-NULLABLE = set('''device seed experiment.name csv.csv_path csv.secondary_csv csv.data_root
-training.epoch_samples training.max_grad_norm training.prefetch_factor
-training.optimizer.differential_lr.encoder training.optimizer.differential_lr.decoder
-transform.target_size transform.scale_range transform.rescale checkpoint.save_dir
-checkpoint.load_checkpoint.path checkpoint.load_checkpoint.resume_epoch logging.log_dir
-wandb.name wandb.entity model.pretrained_model model.dino_model_name model.hiera_checkpoint
-lr_scheduler.config.max_epochs lr_scheduler.config.target_lr inference.output_dir
-inference.checkpoint_path inference.csv_path inference.ensemble.model1_path evaluation.csv_path
-evaluation.output_dir export.checkpoint_path export.output_dir export.output_name export.height export.width
-training.lora.target_modules training.lora.modules_to_save pipeline.config.tile_bsize'''.split())
-NULL_TYPES = {p:int for p in ('seed','training.epoch_samples','training.prefetch_factor',
-                             'lr_scheduler.config.max_epochs','export.height','export.width','pipeline.config.tile_bsize')}
-NULL_TYPES.update({p:(int,float) for p in ('training.max_grad_norm','training.optimizer.differential_lr.encoder',
-                                          'training.optimizer.differential_lr.decoder','lr_scheduler.config.target_lr')})
-
-
-def _check_tree(value, template, path=''):
-    if path in ('csv.filter_config','evaluation.prediction_dirs','inference.ensemble.model1_config'):
-        if not isinstance(value,dict):
-            raise ValueError(f'{path} must be a mapping')
-        return
-    if value is None:
-        if path not in NULLABLE:
-            raise ValueError(f'{path} cannot be null')
-        return
-    if isinstance(template,dict):
-        if not isinstance(value,dict):
-            raise ValueError(f'{path} must be a mapping')
-        for key,child in value.items():
-            p=f'{path}.{key}' if path else key
-            if key not in template:
-                raise ValueError(f'Unknown configuration field: {p}')
-            _check_tree(child,template[key],p)
-        return
-    expected=NULL_TYPES.get(path,str) if template is None else type(template)
-    if expected is float:
-        expected=(int,float)
-    if path=='transform.target_size':
-        expected=(int,list,tuple)
-    if path=='transform.rescale':
-        expected=(int,float,list)
-    if isinstance(value,bool) and expected is not bool:
-        raise ValueError(f'{path} has an invalid boolean value')
-    if not isinstance(value,expected):
-        raise ValueError(f'{path} has invalid type {type(value).__name__}; expected {expected}')
-    if isinstance(value,float) and not math.isfinite(value):
-        raise ValueError(f'{path} must be finite')
-
-
 def validate_config(config, model_name, mode='api'):
-    _check_tree(config,code_defaults(model_name))
-    if config['model']['name']!=model_name or config['pipeline']['type']!=model_name:
-        raise ValueError('Selected model conflicts with model.name / pipeline.type')
-    if config['data']['type']!='csv':
-        raise ValueError('Only data.type=csv is supported')
-    positive='''training.epochs training.batch_size training.accumulation_steps training.optimizer.lr
-csv.repeat cache.maxsize cache.memory_mb validation.frequency early_stopping.patience
-checkpoint.save_frequency checkpoint.max_checkpoints logging.step_frequency logging.epoch_frequency
-inference.tile_batch_size pipeline.config.tile_bsize export.batch_size export.opset
-lr_scheduler.config.step_size lr_scheduler.config.T_max lr_scheduler.config.T_0 lr_scheduler.config.T_mult
-training.lora.r training.epoch_samples training.max_grad_norm training.prefetch_factor
-training.optimizer.differential_lr.encoder training.optimizer.differential_lr.decoder
-lr_scheduler.config.max_epochs export.height export.width'''.split()
-    positive += ['visualization.log_frequency','visualization.max_images']
-    for path in positive:
-        value=get_path(config,path)
-        if value is not None and value<=0:
-            raise ValueError(f'{path} must be positive')
-    for path in ('training.num_workers','csv.mix_ratio','training.optimizer.weight_decay',
-                 'early_stopping.min_delta','inference.context_pad','evaluation.min_pixels','evaluation.max_plots'):
-        if get_path(config,path)<0:
-            raise ValueError(f'{path} cannot be negative')
-    if config['seed'] is not None and not 0<=config['seed']<2**32:
-        raise ValueError('seed must be null or an integer in [0,2**32)')
-    if config['device'] is not None and not re.fullmatch(r'(cpu|cuda(?::[0-9]+)?|mps)',config['device']):
-        raise ValueError('device must be null, cpu, cuda[:index], or mps')
-    if config['logging']['level'] not in ('DEBUG','INFO','WARNING','ERROR','CRITICAL'):
-        raise ValueError('logging.level must be DEBUG/INFO/WARNING/ERROR/CRITICAL')
-    for path in ('wandb.tags','inference.images','training.lora.target_modules','training.lora.modules_to_save'):
-        values=get_path(config,path)
-        if values is not None and any(not isinstance(v,str) for v in values):
-            raise ValueError(f'{path} must contain strings')
+    spec = ConfigSpecProvider(model_name)
+    spec.check_tree(config)
+    for group in ('selected_model', 'data', 'positive', 'nonnegative', 'seed', 'device', 'logging', 'string_lists'):
+        spec.validate_group(config, group)
     betas=config['training']['optimizer']['betas']
     if len(betas)!=2 or any(type(v) not in (int,float) or not 0<=v<1 for v in betas):
         raise ValueError('training.optimizer.betas must contain two numbers in [0,1)')
-    choices={'training.optimizer.type':('adam','adamw','sgd'),
-             'early_stopping.mode':('min','max'),'checkpoint.monitor_mode':('min','max'),
-             'evaluation.mode':('instance','binary'),'evaluation.split':('train','val','test'),
-             'inference.weights':('current','best'),'wandb.mode':('online','offline','disabled'),
-             'training.compile_mode':('default','reduce-overhead','max-autotune'),
-             'lr_scheduler.type':('step','multistep','exponential','cosine','plateau','cosine_warm_restarts',
-                                  'linear_with_warmup','linear_warmup_cosine_decay','cellpose','diff_warmup_cosine')}
-    for path,options in choices.items():
-        if get_path(config,path) not in options:
-            raise ValueError(f'{path} must be one of {options}')
-    for path in ('inference.tile_overlap','evaluation.threshold','evaluation.iou_threshold','evaluation.bad_case_threshold'):
-        if not 0<=get_path(config,path)<=1:
-            raise ValueError(f'{path} must be in [0,1]')
+    spec.validate_group(config, 'choices')
+    spec.validate_group(config, 'unit_interval')
     size=config['transform']['target_size']
     tile=config['pipeline']['config']['tile_bsize']
     if model_name=='cellpose':
-        if config['model']['bsize'] <= 0:
-            raise ValueError('model.bsize must be positive')
+        spec.validate_group(config, 'cellpose_bsize')
         if tile is not None and tile != config['model']['bsize']:
             raise ValueError('pipeline.config.tile_bsize must match Cellpose model.bsize, or be null for automatic sizing')
     if size is not None:
@@ -304,8 +205,7 @@ lr_scheduler.config.max_epochs export.height export.width'''.split()
     if config['training']['use_amp'] and config['training']['use_bfloat16']:
         raise ValueError('Choose either FP16 use_amp or use_bfloat16, not both')
     aux=config['inference']['ensemble']
-    if aux['model1_type'] not in MODEL_DEFAULTS:
-        raise ValueError('Unknown inference.ensemble.model1_type')
+    spec.validate_group(config, 'ensemble_model')
     _check_tree(aux['model1_config'],MODEL_DEFAULTS[aux['model1_type']],'model')
     if aux['enabled'] and not aux['model1_path']:
         raise ValueError('Auxiliary model requires inference.ensemble.model1_path')

@@ -5,11 +5,10 @@ import logging
 import os
 from pathlib import Path
 import sys
-import time
 from src.models.registry import ModelRegistry
 from src.utils.config import (MISSING, add_set_argument, code_defaults, merge_configs,
     model_settings, parse_overrides, read_experiment, resolve_config)
-from src.utils.run_record import create_run, finish_run, write_record
+from src.training.runner import run_training, setup_logging
 
 DEFAULT_TRAINING_EPOCHS = 100
 DEFAULT_SEED = 1314
@@ -21,23 +20,12 @@ def load_model_config(model_name):
     return code_defaults(model_name)
 
 
-def setup_logging(config, model_name):
-    directory = Path(config["logging"]["log_dir"])
-    directory.mkdir(parents=True, exist_ok=True)
-    logging.basicConfig(level=getattr(logging, config["logging"]["level"]),
-        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-        handlers=[logging.FileHandler(directory/"training.log", encoding="utf-8"),
-                  logging.StreamHandler(sys.stdout)], force=True)
-    return logging.getLogger(f"{model_name}_trainer")
-
-
 def train_single_model(model_name, base_config=None, output_dir=None, data_dir=None,
         force_config=False, epochs=None, learning_rate=None, batch_size=None, device=None,
         inference_datasets=None, early_stopping=None, patience=None, min_delta=None,
         monitor_metric=None, seed=None, checkpoint_save_dir=None, save_frequency=None,
         checkpoint_monitor=None, resume=None, *, set_values=None, config_path=None,
         encoder_lr=None, decoder_lr=None, command=None):
-    pipeline = None
     run_dir = None
     try:
         named = {key: value for key, value in {
@@ -62,39 +50,16 @@ def train_single_model(model_name, base_config=None, output_dir=None, data_dir=N
         overrides = parse_overrides(set_values, named)
         config = resolve_config(model_name, base_config if config_path is None else None,
                                 config_path=config_path, overrides=overrides, mode="train")
-        run_dir = create_run(config,"train",command)
-        logger = setup_logging(config,model_name)
-        if force_config:
-            logger.warning("--force_config is deprecated; precedence is always defaults < YAML < CLI")
-        logger.info("Run directory: %s",run_dir)
-        logger.info("Resolved device=%s, seed=%s, csv=%s, batch=%s, epochs=%s, scheduler_max_epochs=%s",
-            config["device"],config["seed"],config["csv"]["csv_path"],config["training"]["batch_size"],
-            config["training"]["epochs"],config["lr_scheduler"]["config"]["max_epochs"])
-        pipeline = ModelRegistry.create_pipeline(config["pipeline"]["type"],config)
-        pipeline.run_dir = run_dir
-        model = ModelRegistry.create_model(model_name,model_settings(config))
-        pipeline.setup_model(model)
-        start = time.perf_counter()
-        results = pipeline.train(config)
-        report = {"model_name":model_name,"run_dir":str(run_dir),"training_time":time.perf_counter()-start,
-                  "config":config,"results":results,"timestamp":time.strftime("%Y-%m-%d %H:%M:%S")}
-        write_record(run_dir,"training_results.json",report)
-        finish_run(run_dir)
-        return report
+        def bound(directory, resolved):
+            nonlocal run_dir
+            run_dir = directory
+        return run_training(config, command=command, registry=ModelRegistry,
+                            logging_setup=setup_logging, force_config=force_config, on_run_created=bound)
     except Exception as error:
         logging.exception("Training failed for %s",model_name)
-        if run_dir is not None:
-            finish_run(run_dir,error)
         return {"model_name":model_name,"error":str(error),"success":False,
                 "run_dir":str(run_dir) if run_dir else None}
-    finally:
-        if pipeline is not None and hasattr(pipeline,"tracker"):
-            pipeline.tracker.finish()
-        if run_dir is not None:
-            for handler in list(logging.getLogger().handlers):
-                if isinstance(handler, logging.FileHandler) and Path(handler.baseFilename).parent == Path(config['logging']['log_dir']):
-                    logging.getLogger().removeHandler(handler)
-                    handler.close()
+
 
 
 def create_simple_summary(results, output_dir):

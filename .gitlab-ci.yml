@@ -35,7 +35,7 @@ test_all:
     - conda run -n cellInsight pip install -e . --no-deps
   script:
     - echo "运行所有测试..."
-    - conda run -n cellInsight python tests/run_tests.py --type all --timeout 900
+    - conda run -n cellInsight python tests/run_tests.py
   artifacts:
     when: always
     paths:
@@ -48,7 +48,7 @@ test_all:
     - zhoucan_dev
     - merge_requests
 
-# 文档生成
+# 校验并归档已有文档；仓库没有 generate_test_docs.py。
 generate_docs:
   stage: docs
   image: registry.cn-hangzhou.aliyuncs.com/crxc/cell_insight:1.0
@@ -56,13 +56,12 @@ generate_docs:
     # 激活 conda 环境并安装项目
     - conda run -n cellInsight pip install -e . --no-deps
   script:
-    - echo "生成测试文档..."
-    - conda run -n cellInsight python tests/generate_test_docs.py
-    - echo "测试文档生成完成"
+    - conda run -n cellInsight python -c "from pathlib import Path; paths = ['tests/README.md', 'docs/WORKBENCH_PHASE1_OPERATIONS.md']; assert all(Path(p).is_file() and Path(p).stat().st_size for p in paths)"
   artifacts:
     when: always
     paths:
-      - tests/test_documentation.md
+      - tests/README.md
+      - docs/WORKBENCH_PHASE1_OPERATIONS.md
     expire_in: 1 week
   only:
     - main
